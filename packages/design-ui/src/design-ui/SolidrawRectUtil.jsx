@@ -6,7 +6,7 @@ import {
   T,
   getDefaultColorTheme,
   useEditor,
-} from "@tldraw/editor";
+} from "tldraw";
 
 export const solidrawRectProps = {
   w: T.number,

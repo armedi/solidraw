@@ -3,7 +3,7 @@ import React, { useEffect, useState } from "react";
 import { Tldraw } from "tldraw";
 import "tldraw/tldraw.css";
 import "./design-ui.css";
-import App from "../App";
+import App from "@solidraw/scene";
 import { renderSolidApp, setEditor } from "@solidraw/renderer";
 import { wireCanvasToCode } from "../canvas-sync";
 import { LayersPanel } from "./LayersPanel.jsx";
@@ -45,7 +45,7 @@ export function DesignSurface() {
               mountSolidScene(ed);
               wireCanvasToCode(ed);
               requestAnimationFrame(() => ed.zoomToFit({ animation: { duration: 120 } }));
-              import.meta.hot?.accept("../App.tsx", () => {
+              import.meta.hot?.accept("@solidraw/scene", () => {
                 mountSolidScene(ed);
                 ed.zoomToFit({ animation: { duration: 120 } });
               });

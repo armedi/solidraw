@@ -2,6 +2,13 @@
   "name": "solidraw",
   "version": "0.1.0-poc",
   "exports": "./main.ts",
+  "workspace": [
+    "app",
+    "examples/basic",
+    "packages/design-ui",
+    "packages/solid-tldraw-renderer",
+    "packages/vite-plugin-solid-source"
+  ],
   "nodeModulesDir": "auto",
   "compilerOptions": {
     "jsx": "react-jsx",
@@ -9,7 +16,7 @@
   },
   "tasks": {
     "check": "deno check",
-    "check:shell": "cd app && ./node_modules/.bin/tsc --noEmit -p tsconfig.json",
+    "check:shell": "deno run -A npm:typescript/tsc --noEmit -p app/tsconfig.json",
     "dev": "deno run -A --unstable-detect-cjs main.ts",
     "desktop": "deno desktop -A --hmr --node-modules-dir=none main.ts",
     "desktop:compile": "deno desktop -A --node-modules-dir=none --output solidraw main.ts"
@@ -21,12 +28,14 @@
   },
   "imports": {
     "@std/path": "jsr:@std/path@^1.1.0",
-    "@std/fs": "jsr:@std/fs@^1.0.0"
+    "@std/fs": "jsr:@std/fs@^1.0.0",
+    "typescript": "npm:typescript@^5.9.3"
   },
   "exclude": [
     "SoliDraw.app",
     "app",
     "examples",
+    "packages/design-ui",
     "packages/solid-tldraw-renderer"
   ],
   "fmt": {

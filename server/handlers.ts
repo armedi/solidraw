@@ -2,10 +2,10 @@ import { join, relative, resolve } from "@std/path";
 import type { PatchJsxPropRequest, ProjectUiState } from "../bindings.d.ts";
 import { listProjectFiles, resolveProjectPath } from "./project-files.ts";
 import {
-  startProjectDevServer,
-  stopProjectDevServer,
+  startPreviewDevServer,
+  stopPreviewDevServer,
   type DevServerHandle,
-} from "./project-dev.ts";
+} from "./preview-dev.ts";
 import { patchJsxAttribute } from "./patch-jsx.ts";
 import { inspectJsxElement } from "./inspect-jsx.ts";
 import { inspectJsxElementLayout } from "./inspect-jsx-layout.ts";
@@ -38,25 +38,25 @@ async function writeStructureEdit(
 export type AppContext = {
   repoRoot: string;
   projectRoot: string;
-  projectDev: DevServerHandle | null;
+  previewDev: DevServerHandle | null;
 };
 
 export function createContext(repoRoot: string, initialProject: string): AppContext {
   return {
     repoRoot,
     projectRoot: resolve(initialProject),
-    projectDev: null,
+    previewDev: null,
   };
 }
 
-export async function restartProjectDev(ctx: AppContext) {
-  await stopProjectDevServer(ctx.projectDev);
-  ctx.projectDev = await startProjectDevServer(ctx.projectRoot, ctx.repoRoot);
+export async function restartPreviewDev(ctx: AppContext) {
+  await stopPreviewDevServer(ctx.previewDev);
+  ctx.previewDev = await startPreviewDevServer(ctx.projectRoot, ctx.repoRoot);
 }
 
-async function ensureProjectDev(ctx: AppContext) {
-  if (!ctx.projectDev) await restartProjectDev(ctx);
-  return ctx.projectDev!;
+async function ensurePreviewDev(ctx: AppContext) {
+  if (!ctx.previewDev) await restartPreviewDev(ctx);
+  return ctx.previewDev!;
 }
 
 function normalizeProjectFile(ctx: AppContext, file: string): string {
@@ -74,7 +74,7 @@ export const handlers = {
   async openFolder(ctx: AppContext, path: string) {
     if (!path) throw new Error("Folder path is required");
     ctx.projectRoot = resolve(path);
-    await restartProjectDev(ctx);
+    await restartPreviewDev(ctx);
     return ctx.projectRoot;
   },
 
@@ -93,12 +93,12 @@ export const handlers = {
   },
 
   async getPreviewUrl(ctx: AppContext) {
-    const dev = await ensureProjectDev(ctx);
+    const dev = await ensurePreviewDev(ctx);
     return `${dev.url}/preview.html`;
   },
 
   async getDevServerLog(ctx: AppContext) {
-    const dev = await ensureProjectDev(ctx);
+    const dev = await ensurePreviewDev(ctx);
     return dev.logs;
   },
 

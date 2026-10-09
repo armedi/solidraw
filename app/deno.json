@@ -1,0 +1,13 @@
+{
+  "name": "@solidraw/shell",
+  "version": "0.1.0",
+  "publish": false,
+  "exports": "./src/main.ts",
+  "imports": {
+    "monaco-editor": "npm:monaco-editor@^0.52.2"
+  },
+  "tasks": {
+    "dev": "vite",
+    "build": "vite build"
+  }
+}

@@ -1,6 +1,6 @@
 /* @jsxImportSource react */
 import React from "react";
-import { useValue } from "@tldraw/editor";
+import { useValue } from "tldraw";
 
 const TOOLS = [
   { id: "select", label: "↖", title: "Select / Move" },

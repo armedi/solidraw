@@ -5,9 +5,10 @@ import {
   createContext,
   dispatchHandler,
   type HandlerName,
-  restartProjectDev,
+  restartPreviewDev,
 } from "./server/handlers.ts";
 import { startShellDevServer } from "./server/shell-dev.ts";
+import { viteLocalUrl } from "./server/vite-url.ts";
 
 function isRepoRoot(dir: string): boolean {
   try {
@@ -89,18 +90,16 @@ if (hasDesktop) {
   );
 }
 
-await restartProjectDev(ctx);
+await restartPreviewDev(ctx);
 
 const appRoot = join(repoRoot, "app");
 let shellServer: Awaited<ReturnType<typeof startShellDevServer>> | null = null;
 
 async function getShellOrigin(): Promise<string> {
   if (!shellServer) {
-    shellServer = await startShellDevServer(appRoot);
+    shellServer = await startShellDevServer(appRoot, repoRoot);
   }
-  const addr = shellServer.httpServer?.address();
-  const port = typeof addr === "object" && addr ? addr.port : 5173;
-  return `http://127.0.0.1:${port}`;
+  return viteLocalUrl(shellServer);
 }
 
 async function handleApi(req: Request): Promise<Response> {

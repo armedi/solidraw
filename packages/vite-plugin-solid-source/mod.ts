@@ -1,5 +1,5 @@
-import type { Plugin } from "npm:vite@6.3.5";
-import { transformAsync } from "npm:@babel/core@7.28.4";
+import type { Plugin } from "vite";
+import { transformAsync } from "@babel/core";
 import solidrawBabelPlugin from "./babel-plugin-solidraw-source.ts";
 
 /** Deno-side copy of the Vite plugin (Node projects use index.mjs). */
