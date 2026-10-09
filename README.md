@@ -96,12 +96,28 @@ If `Deno.BrowserWindow` is unavailable (plain `deno run`), the app falls back to
 
 All file mutations go through `server/handlers.ts` → `patchJsxProp` / `writeProjectFile`. A future agent should call the same bindings (or handlers) so Monaco, disk, Vite HMR, and the canvas stay in sync.
 
+## Figma-style preview chrome
+
+The preview iframe (`preview.html`) hides tldraw’s default UI (`hideUi`) and wraps the canvas in a custom **React** shell:
+
+| Region | Role |
+|--------|------|
+| **Layers** (left) | Tree of Solid-mapped shapes (frames → children), select, hover hint, collapse |
+| **Toolbar** (top) | Select / frame / rect / text tools, zoom −/+ and fit, zoom % |
+| **Canvas** (center) | tldraw renderer (Solid scene) |
+| **Design** (right) | Inspector: X/Y/W/H, rotation, fill/stroke, text, frame name; scrub labels on numeric fields |
+
+All inspector edits and canvas drags go through the same **`solidraw:patch` → `patchJsxProp`** path as before. Computed JSX props show as **locked** (click label to reveal source in Monaco). Inline canvas text editing syncs to the `text="..."` attribute when editing finishes.
+
+**Note:** Layer **reorder** does not rewrite JSX sibling order yet. Corner **`r`** is stored in source but not drawn on tldraw geo rects. New shapes from toolbar tools are not inserted into source (tools switch tldraw mode only).
+
 ## Known limitations (PoC)
 
 - Monaco only (not `@codingame/monaco-vscode-api`) — file tree, tabs-lite via open files, TS from Monaco.
 - Native **folder picker** not wired; path prompt / CLI arg only.
 - Elements: `frame`, `rect`, `text` only; no rich tldraw styling props in code yet.
-- Text shape content editing on canvas is not wired back to `text="..."` attributes.
+- Layer reorder in the panel does not update JSX order.
+- Toolbar create tools do not insert new JSX nodes.
 - No multi-file component graph; mapping is per JSX opening tag.
 - `deno desktop` requires Deno 2.9+; Linux CI often runs browser dev mode only.
 - tldraw runs in **React** inside the preview iframe; Solid runs via the universal renderer alongside it (expected).

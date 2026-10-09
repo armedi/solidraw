@@ -21,7 +21,7 @@ export type PatchResult =
   | { ok: true; content: string }
   | { ok: false; error: string; locked?: boolean };
 
-const NUMERIC_PROPS = new Set(["x", "y", "w", "h", "width", "height"]);
+const NUMERIC_PROPS = new Set(["x", "y", "w", "h", "width", "height", "rotation", "r"]);
 
 function literalFromValue(prop: string, value: string | number | boolean) {
   if (typeof value === "boolean") return t.booleanLiteral(value);

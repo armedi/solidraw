@@ -80,19 +80,26 @@ function createShapeForNode(node: SolidrawNode, parentId: TLShapeId) {
         solidrawFile: source?.file ?? "",
         solidrawLine: source?.line ?? 0,
         solidrawColumn: source?.column ?? 0,
+        solidrawTag: node.type.toLowerCase(),
+        solidrawName: String(node.props.name ?? node.props.text ?? ""),
       },
     };
 
+    const rotation = Number(node.props.rotation ?? 0) * (Math.PI / 180);
+
     if (tldType === "geo") {
+      const color = String(node.props.color ?? "blue");
+      const fill = String(node.props.fill ?? "semi");
       editorRef!.createShape({
         ...base,
+        rotation,
         props: {
           geo: "rectangle",
           w,
           h,
-          dash: "draw",
-          color: "blue",
-          fill: "semi",
+          dash: String(node.props.dash ?? node.props.stroke ?? "draw"),
+          color,
+          fill,
           size: "m",
           font: "draw",
           align: "middle",
@@ -105,12 +112,14 @@ function createShapeForNode(node: SolidrawNode, parentId: TLShapeId) {
       });
     } else if (tldType === "text") {
       const label = String(node.props.text ?? node.textChild?.props?.text ?? "Text");
+      const size = String(node.props.fontSize ?? node.props.size ?? "m");
       editorRef!.createShape({
         ...base,
+        rotation,
         props: {
           richText: toRichText(label),
-          color: "blue",
-          size: "m",
+          color: String(node.props.color ?? "blue"),
+          size,
           font: "draw",
           textAlign: "start",
           w: 200,
@@ -121,6 +130,7 @@ function createShapeForNode(node: SolidrawNode, parentId: TLShapeId) {
     } else if (tldType === "frame") {
       editorRef!.createShape({
         ...base,
+        rotation,
         props: {
           w: w || 400,
           h: h || 300,
@@ -142,6 +152,7 @@ function updateShapeForNode(node: SolidrawNode) {
   const y = Number(node.props.y ?? shape.y);
   const w = Number(node.props.w ?? node.props.width ?? (shape.props as { w?: number }).w ?? 120);
   const h = Number(node.props.h ?? node.props.height ?? (shape.props as { h?: number }).h ?? 80);
+  const rotation = Number(node.props.rotation ?? 0) * (Math.PI / 180);
 
   runBatch(() => {
     if (shape.type === "geo") {
@@ -150,11 +161,20 @@ function updateShapeForNode(node: SolidrawNode) {
         type: "geo",
         x,
         y,
+        rotation,
         meta: {
           ...shape.meta,
           solidrawSource: String(node.props["data-solidraw-source"] ?? shape.meta?.solidrawSource ?? ""),
+          solidrawTag: node.type.toLowerCase(),
         },
-        props: { ...(shape.props as object), w, h },
+        props: {
+          ...(shape.props as object),
+          w,
+          h,
+          color: String(node.props.color ?? (shape.props as { color?: string }).color ?? "blue"),
+          fill: String(node.props.fill ?? (shape.props as { fill?: string }).fill ?? "semi"),
+          dash: String(node.props.dash ?? node.props.stroke ?? (shape.props as { dash?: string }).dash ?? "draw"),
+        },
       });
     } else if (shape.type === "frame") {
       editorRef!.updateShape({
@@ -162,8 +182,17 @@ function updateShapeForNode(node: SolidrawNode) {
         type: "frame",
         x,
         y,
-        meta: { ...shape.meta },
-        props: { ...(shape.props as object), w, h },
+        rotation,
+        meta: {
+          ...shape.meta,
+          solidrawName: String(node.props.name ?? shape.meta?.solidrawName ?? ""),
+        },
+        props: {
+          ...(shape.props as object),
+          w,
+          h,
+          name: String(node.props.name ?? (shape.props as { name?: string }).name ?? "Frame"),
+        },
       });
     } else if (shape.type === "text") {
       const label = String(node.props.text ?? "");
@@ -172,7 +201,12 @@ function updateShapeForNode(node: SolidrawNode) {
         type: "text",
         x,
         y,
-        props: { ...(shape.props as object), richText: toRichText(label) },
+        rotation,
+        props: {
+          ...(shape.props as object),
+          richText: toRichText(label),
+          size: String(node.props.fontSize ?? node.props.size ?? (shape.props as { size?: string }).size ?? "m"),
+        },
       });
     }
   });

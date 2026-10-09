@@ -1,5 +1,6 @@
 import { createServer, type ViteDevServer } from "npm:vite@6.3.5";
 import solid from "npm:vite-plugin-solid@2.11.7";
+import react from "npm:@vitejs/plugin-react@4.7.0";
 import { join } from "@std/path";
 import { solidrawSourcePlugin } from "../packages/vite-plugin-solid-source/mod.ts";
 
@@ -35,7 +36,9 @@ export async function startProjectDevServer(
     configFile: false,
     plugins: [
       solidrawSourcePlugin(),
+      react({ include: [/design-ui\/.*\.jsx$/, /preview\.jsx$/] }),
       solid({
+        include: [/App\.tsx$/],
         solid: {
           generate: "universal",
           moduleName: "solid-js/universal",

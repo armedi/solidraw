@@ -7,6 +7,7 @@ import {
   type DevServerHandle,
 } from "./project-dev.ts";
 import { patchJsxAttribute } from "./patch-jsx.ts";
+import { inspectJsxElement } from "./inspect-jsx.ts";
 import { loadUiState, saveUiState } from "./ui-state.ts";
 
 export type AppContext = {
@@ -82,6 +83,16 @@ export const handlers = {
 
   async saveUiState(ctx: AppContext, state: ProjectUiState) {
     await saveUiState(ctx.projectRoot, state);
+  },
+
+  async inspectJsxElement(
+    ctx: AppContext,
+    req: { file: string; line: number; column: number },
+  ) {
+    const rel = normalizeProjectFile(ctx, req.file);
+    const full = resolveProjectPath(ctx.projectRoot, rel);
+    const content = await Deno.readTextFile(full);
+    return inspectJsxElement(content, req.line, req.column);
   },
 
   async patchJsxProp(ctx: AppContext, req: PatchJsxPropRequest) {

@@ -206,13 +206,14 @@ async function openFile(relPath: string) {
   editor.setModel(model);
 }
 
-function applyCanvasPatches(source: SolidrawSource, props: Record<string, number>) {
+function applyCanvasPatches(source: SolidrawSource, props: Record<string, string | number | boolean>) {
   const rel = normalizeFile(source.file);
   const model = state.models.get(rel);
   const propNames = Object.keys(props);
 
   void (async () => {
     for (const prop of propNames) {
+      if (props[prop] === undefined) continue;
       const result = await bindings.patchJsxProp({
         file: rel,
         line: source.line,
@@ -251,11 +252,28 @@ function onPreviewMessage(ev: MessageEvent) {
   const data = ev.data;
   if (!data || typeof data !== "object") return;
   if (data.type === "solidraw:patch") {
-    applyCanvasPatches(data.source as SolidrawSource, data.props as Record<string, number>);
+    applyCanvasPatches(data.source as SolidrawSource, data.props as Record<string, string | number | boolean>);
   }
   if (data.type === "solidraw:select") {
     void revealInEditor(data.source as SolidrawSource);
   }
+  if (data.type === "solidraw:inspect-request") {
+    void handleInspectRequest(data as { id: number; source: SolidrawSource });
+  }
+}
+
+async function handleInspectRequest(msg: { id: number; source: SolidrawSource }) {
+  const rel = normalizeFile(msg.source.file);
+  const result = await bindings.inspectJsxElement({
+    file: rel,
+    line: msg.source.line,
+    column: msg.source.column,
+  });
+  const iframe = document.querySelector("iframe.preview-frame") as HTMLIFrameElement | null;
+  iframe?.contentWindow?.postMessage(
+    { type: "solidraw:inspect-response", id: msg.id, result },
+    "*",
+  );
 }
 
 async function revealInEditor(source: SolidrawSource) {

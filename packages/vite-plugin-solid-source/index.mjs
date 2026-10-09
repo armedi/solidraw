@@ -35,6 +35,7 @@ export function solidrawSourcePlugin() {
     async transform(code, id) {
       if (!/\.(tsx|jsx)$/.test(id)) return null;
       if (id.includes("node_modules")) return null;
+      if (id.includes("/design-ui/") || id.endsWith("/preview.tsx")) return null;
       const result = await transformAsync(code, {
         filename: id,
         plugins: [solidrawSourceBabelPlugin],

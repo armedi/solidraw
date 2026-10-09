@@ -42,6 +42,12 @@ export interface Bindings {
   writeProjectFile(path: string, content: string): Promise<void>;
   getPreviewUrl(): Promise<string>;
   patchJsxProp(req: PatchJsxPropRequest): Promise<PatchJsxPropResult>;
+  inspectJsxElement(req: Pick<SolidrawSource, "file" | "line" | "column">): Promise<{
+    ok: boolean;
+    tag?: string;
+    props?: Array<{ name: string; locked: boolean; value?: string | number | boolean }>;
+    error?: string;
+  }>;
   getUiState(): Promise<ProjectUiState>;
   saveUiState(state: ProjectUiState): Promise<void>;
   getDevServerLog(): Promise<string[]>;

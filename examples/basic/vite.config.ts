@@ -1,12 +1,15 @@
 import { defineConfig } from "vite";
 import solid from "vite-plugin-solid";
+import react from "@vitejs/plugin-react";
 import { resolve } from "node:path";
 import { solidrawSourcePlugin } from "../../packages/vite-plugin-solid-source/index.mjs";
 
 export default defineConfig({
   plugins: [
     solidrawSourcePlugin(),
+    react({ include: [/design-ui\/.*\.jsx$/, /preview\.jsx$/] }),
     solid({
+      include: [/App\.tsx$/],
       solid: {
         generate: "universal",
         moduleName: "solid-js/universal",

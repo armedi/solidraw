@@ -30,6 +30,7 @@ if (hasDesktop) {
     "getUiState",
     "saveUiState",
     "patchJsxProp",
+    "inspectJsxElement",
   ] as HandlerName[]) {
     win.bind(name, (...args: unknown[]) => dispatchHandler(ctx, name, args));
   }

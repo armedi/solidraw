@@ -20,6 +20,7 @@ export const httpBindings: Bindings = {
   writeProjectFile: (path, content) => rpc("writeProjectFile", [path, content]),
   getPreviewUrl: () => rpc("getPreviewUrl"),
   patchJsxProp: (req) => rpc("patchJsxProp", [req]),
+  inspectJsxElement: (req) => rpc("inspectJsxElement", [req]),
   getUiState: () => rpc("getUiState"),
   saveUiState: (state) => rpc("saveUiState", [state]),
   getDevServerLog: () => rpc("getDevServerLog"),
