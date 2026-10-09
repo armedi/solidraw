@@ -16,8 +16,7 @@
     "jsxImportSource": "react"
   },
   "tasks": {
-    "check": "deno check",
-    "check:shell": "deno run -A npm:typescript/tsc --noEmit -p apps/shell/tsconfig.json",
+    "check": "deno check && deno task --cwd apps/shell check && deno task --cwd packages/design-ui check",
     "dev": "deno run -A --unstable-detect-cjs main.ts",
     "desktop": "deno desktop -A --hmr --node-modules-dir=none main.ts",
     "desktop:compile": "deno desktop -A --node-modules-dir=none --output solidraw main.ts"
@@ -35,9 +34,7 @@
   "exclude": [
     "SoliDraw.app",
     "apps/shell",
-    "examples",
-    "packages/design-ui",
-    "packages/solid-tldraw-renderer"
+    "packages/design-ui"
   ],
   "fmt": {
     "exclude": ["node_modules", "apps/shell/dist", "examples"]

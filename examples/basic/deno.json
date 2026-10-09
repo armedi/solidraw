@@ -11,6 +11,9 @@
     "jsxImportSource": "solid-js",
     "lib": ["esnext", "dom", "dom.iterable"]
   },
+  "tasks": {
+    "check": "deno check ."
+  },
   "fmt": {
     "exclude": ["src"]
   }

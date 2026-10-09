@@ -1,5 +1,6 @@
 /* @jsxImportSource react */
-import React, { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
+import type { Editor, TLShape } from "tldraw";
 import { metaFromShape } from "../canvas-sync";
 import { inspectJsx, postPatch, postSelect, richTextToPlain } from "../design-bridge";
 
@@ -7,7 +8,12 @@ const TL_COLORS = ["black", "grey", "blue", "green", "orange", "red", "violet", 
 const TL_FILLS = ["none", "semi", "solid", "pattern"];
 const TL_SIZES = ["s", "m", "l", "xl"];
 
-function ScrubLabel({ label, locked, onScrub, onLockedClick }) {
+function ScrubLabel({ label, locked, onScrub, onLockedClick }: {
+  label: string;
+  locked?: boolean;
+  onScrub: (delta: number) => void;
+  onLockedClick?: () => void;
+}) {
   return (
     <label
       className={locked ? "locked" : undefined}
@@ -18,7 +24,7 @@ function ScrubLabel({ label, locked, onScrub, onLockedClick }) {
         }
         e.preventDefault();
         const startX = e.clientX;
-        const move = (ev) => onScrub(ev.clientX - startX);
+        const move = (ev: MouseEvent) => onScrub(ev.clientX - startX);
         const up = () => {
           window.removeEventListener("mousemove", move);
           window.removeEventListener("mouseup", up);
@@ -32,17 +38,33 @@ function ScrubLabel({ label, locked, onScrub, onLockedClick }) {
   );
 }
 
-function NumField({ label, value, locked, onChange, onLockedClick }) {
+function NumField({ label, value, locked, onChange, onLockedClick }: {
+  label: string;
+  value: number;
+  locked?: boolean;
+  onChange: (value: number) => void;
+  onLockedClick?: () => void;
+}) {
   return (
     <div className="field">
-      <ScrubLabel label={label} locked={locked} onScrub={(d) => !locked && onChange(value + d)} onLockedClick={onLockedClick} />
-      <input type="number" disabled={locked} value={Number.isFinite(value) ? value : 0} onChange={(e) => onChange(Number(e.target.value))} />
+      <ScrubLabel
+        label={label}
+        locked={locked}
+        onScrub={(d) => !locked && onChange(value + d)}
+        onLockedClick={onLockedClick}
+      />
+      <input
+        type="number"
+        disabled={locked}
+        value={Number.isFinite(value) ? value : 0}
+        onChange={(e) => onChange(Number(e.target.value))}
+      />
     </div>
   );
 }
 
-function shapeSnapshot(shape) {
-  const p = shape.props;
+function shapeSnapshot(shape: TLShape) {
+  const p = shape.props as Record<string, unknown>;
   return {
     x: shape.x,
     y: shape.y,
@@ -55,19 +77,18 @@ function shapeSnapshot(shape) {
     text: shape.type === "text" ? richTextToPlain(p.richText) : "",
     fontSize: String(p.size ?? "m"),
     name: String(p.name ?? ""),
-    r: Number(
-      shape.props?.r ?? shape.meta?.solidrawRadius ?? 0,
-    ),
+    r: Number(p.r ?? (shape.meta as Record<string, unknown>)?.solidrawRadius ?? 0),
   };
 }
 
-export function InspectorPanel({ editor, collapsed }) {
-  const [selected, setSelected] = useState(null);
-  const [locks, setLocks] = useState({});
+export function InspectorPanel({ editor, collapsed }: { editor: Editor; collapsed: boolean }) {
+  const [selected, setSelected] = useState<TLShape | null>(null);
+  const [locks, setLocks] = useState<Record<string, boolean>>({});
   const [tag, setTag] = useState("");
 
   useEffect(() => {
-    const sync = () => setSelected(editor.getSelectedShapes().find((s) => s.meta?.solidrawSource) ?? null);
+    const sync = () =>
+      setSelected(editor.getSelectedShapes().find((s) => s.meta?.solidrawSource) ?? null);
     sync();
     return editor.store.listen(sync, { scope: "document" });
   }, [editor]);
@@ -82,14 +103,14 @@ export function InspectorPanel({ editor, collapsed }) {
     void inspectJsx(source).then((res) => {
       if (!res.ok || !res.props) return;
       setTag(res.tag ?? "");
-      const map = {};
+      const map: Record<string, boolean> = {};
       for (const p of res.props) map[p.name] = p.locked;
       setLocks(map);
     });
   }, [selected?.id]);
 
   const commit = useCallback(
-    (prop, value) => {
+    (prop: string, value: string | number) => {
       if (!selected) return;
       const source = metaFromShape(selected.meta);
       if (!source) return;
@@ -115,7 +136,9 @@ export function InspectorPanel({ editor, collapsed }) {
     return (
       <aside className="design-panel right">
         <div className="panel-head"><span>Design</span></div>
-        <div className="panel-body" style={{ padding: 12, color: "#8a8a8a" }}>Select a layer mapped to JSX</div>
+        <div className="panel-body" style={{ padding: 12, color: "#8a8a8a" }}>
+          Select a layer mapped to JSX
+        </div>
       </aside>
     );
   }
@@ -151,7 +174,7 @@ export function InspectorPanel({ editor, collapsed }) {
         </section>
         {isGeo && (
           <section className="inspector-section">
-            <h4>Fill & stroke</h4>
+            <h4>Fill &amp; stroke</h4>
             <div className="field-grid">
               <div className="field">
                 <label className={locks.color ? "locked" : undefined}>Fill</label>
@@ -182,7 +205,12 @@ export function InspectorPanel({ editor, collapsed }) {
             <h4>Text</h4>
             <div className="field full">
               <label className={locks.text ? "locked" : undefined}>Content</label>
-              <input disabled={!!locks.text} value={snap.text} onChange={(e) => commit("text", e.target.value)} onBlur={(e) => commit("text", e.target.value)} />
+              <input
+                disabled={!!locks.text}
+                value={snap.text}
+                onChange={(e) => commit("text", e.target.value)}
+                onBlur={(e) => commit("text", e.target.value)}
+              />
             </div>
             <div className="field">
               <label className={locks.fontSize ? "locked" : undefined}>Size</label>

@@ -1,27 +1,29 @@
 /* @jsxImportSource react */
-import React, { useEffect, useState } from "react";
-import { Tldraw } from "tldraw";
+import { useEffect, useState } from "react";
+import { Tldraw, type Editor } from "tldraw";
 import "tldraw/tldraw.css";
 import "./design-ui.css";
 import App from "@solidraw/scene";
 import { renderSolidApp, setEditor } from "@solidraw/renderer";
 import { wireCanvasToCode } from "../canvas-sync";
-import { LayersPanel } from "./LayersPanel.jsx";
-import { Toolbar } from "./Toolbar.jsx";
-import { InspectorPanel } from "./InspectorPanel.jsx";
-import { SolidrawRectUtil } from "./SolidrawRectUtil.jsx";
+import { LayersPanel } from "./LayersPanel.tsx";
+import { Toolbar } from "./Toolbar.tsx";
+import { InspectorPanel } from "./InspectorPanel.tsx";
+import { SolidrawRectUtil } from "./SolidrawRectUtil.tsx";
 
 const SOLIDRAW_PREFIX = "shape:solidraw-";
 
-function mountSolidScene(editor) {
+function mountSolidScene(editor: Editor) {
   setEditor(editor);
-  const stale = editor.getCurrentPageShapes().filter((s) => String(s.id).startsWith(SOLIDRAW_PREFIX));
+  const stale = editor.getCurrentPageShapes().filter((s) =>
+    String(s.id).startsWith(SOLIDRAW_PREFIX)
+  );
   if (stale.length) editor.deleteShapes(stale.map((s) => s.id));
   renderSolidApp(() => App());
 }
 
 export function DesignSurface() {
-  const [editor, setEd] = useState(null);
+  const [editor, setEd] = useState<Editor | null>(null);
   const [compact, setCompact] = useState(() => window.innerWidth < 720);
 
   useEffect(() => {
@@ -34,7 +36,9 @@ export function DesignSurface() {
     <div className="design-root">
       <Toolbar editor={editor} />
       <div className={`design-body${compact ? " compact" : ""}`}>
-        {editor ? <LayersPanel editor={editor} collapsed={compact} /> : <aside className="design-panel" />}
+        {editor
+          ? <LayersPanel editor={editor} collapsed={compact} />
+          : <aside className="design-panel" />}
         <div className="design-canvas">
           <Tldraw
             hideUi
@@ -52,7 +56,9 @@ export function DesignSurface() {
             }}
           />
         </div>
-        {editor ? <InspectorPanel editor={editor} collapsed={compact} /> : <aside className="design-panel right" />}
+        {editor
+          ? <InspectorPanel editor={editor} collapsed={compact} />
+          : <aside className="design-panel right" />}
       </div>
     </div>
   );

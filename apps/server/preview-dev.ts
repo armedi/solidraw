@@ -76,7 +76,11 @@ export async function startPreviewDevServer(
     configFile: false,
     plugins: [
       solidrawSourcePlugin(),
-      react({ include: [/\.jsx$/] }),
+      // React chrome (`src/**.tsx`), minus the Solid files the `solid` plugin owns.
+      react({
+        include: [/\.tsx$/],
+        exclude: [/App\.tsx$/, /SceneMissing\.tsx$/],
+      }),
       solid({
         include: [/App\.tsx$/, /SceneMissing\.tsx$/],
         solid: {

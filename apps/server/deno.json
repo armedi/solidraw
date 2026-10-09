@@ -5,5 +5,8 @@
   "exports": "./mod.ts",
   "imports": {
     "@std/path": "jsr:@std/path@^1.1.0"
+  },
+  "tasks": {
+    "check": "deno check ."
   }
 }

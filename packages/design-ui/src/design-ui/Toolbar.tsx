@@ -1,15 +1,14 @@
 /* @jsxImportSource react */
-import React from "react";
-import { useValue } from "tldraw";
+import { useValue, type Editor } from "tldraw";
 
 const TOOLS = [
   { id: "select", label: "↖", title: "Select / Move" },
   { id: "frame", label: "▢", title: "Frame tool" },
   { id: "geo", label: "▭", title: "Rectangle" },
   { id: "text", label: "T", title: "Text" },
-];
+] as const;
 
-export function Toolbar({ editor }) {
+export function Toolbar({ editor }: { editor: Editor | null }) {
   const tool = useValue("current-tool", () => editor?.getCurrentToolId() ?? "select", [editor]);
   const zoom = useValue("zoom", () => Math.round((editor?.getZoomLevel() ?? 1) * 100), [editor]);
 
@@ -36,7 +35,11 @@ export function Toolbar({ editor }) {
         <button type="button" onClick={() => editor.zoomOut()} title="Zoom out">−</button>
         <span style={{ minWidth: 44, textAlign: "center" }}>{zoom}%</span>
         <button type="button" onClick={() => editor.zoomIn()} title="Zoom in">+</button>
-        <button type="button" onClick={() => editor.zoomToFit({ animation: { duration: 120 } })} title="Zoom to fit">
+        <button
+          type="button"
+          onClick={() => editor.zoomToFit({ animation: { duration: 120 } })}
+          title="Zoom to fit"
+        >
           Fit
         </button>
       </div>

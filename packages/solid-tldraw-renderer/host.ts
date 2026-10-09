@@ -219,27 +219,30 @@ function removeShapeForNode(node: SolidrawNode) {
 }
 
 const runtime = createRenderer<SolidrawNode>({
-  createElement(type, props) {
+  // The universal runtime's own `RendererOptions` declares `createElement(tag)`,
+  // but the compiled Solid JSX calls it as `createElement(tag, props)` (the same
+  // shape as `solid-js/web`), so `props` stays accepted as an optional second arg.
+  createElement(type: string, props?: Record<string, unknown>) {
     return {
       type: String(type),
-      props: { ...(props as Record<string, unknown>) },
+      props: { ...props },
       children: [],
       parent: null,
     };
   },
-  createTextNode(value) {
+  createTextNode(value: string) {
     return { type: "#text", props: { text: value }, children: [], parent: null };
   },
-  replaceText(textNode, value) {
+  replaceText(textNode: SolidrawNode, value: string) {
     textNode.props.text = value;
     if (textNode.parent) updateShapeForNode(textNode.parent);
   },
-  setProperty(node, name, value) {
+  setProperty(node: SolidrawNode, name: string, value: unknown) {
     if (name === "children" || name === "ref") return;
     node.props[name] = value;
     if (node.shapeId) updateShapeForNode(node);
   },
-  insertNode(parent, node, anchor) {
+  insertNode(parent: SolidrawNode, node: SolidrawNode, anchor?: SolidrawNode) {
     node.parent = parent;
     if (node.type === "#text" && parent.type.toLowerCase() === "text") {
       parent.textChild = node;
@@ -249,19 +252,19 @@ const runtime = createRenderer<SolidrawNode>({
     if (idx >= 0) parent.children.splice(idx, 0, node);
     else parent.children.push(node);
   },
-  isTextNode(node) {
+  isTextNode(node: SolidrawNode) {
     return node.type === "#text";
   },
-  removeNode(_parent, node) {
+  removeNode(_parent: SolidrawNode, node: SolidrawNode) {
     removeShapeForNode(node);
   },
-  getParentNode(node) {
-    return node.parent!;
+  getParentNode(node: SolidrawNode): SolidrawNode | undefined {
+    return node.parent ?? undefined;
   },
-  getFirstChild(node) {
+  getFirstChild(node: SolidrawNode): SolidrawNode | undefined {
     return node.children[0];
   },
-  getNextSibling(node) {
+  getNextSibling(node: SolidrawNode): SolidrawNode | undefined {
     if (!node.parent) return undefined;
     const i = node.parent.children.indexOf(node);
     return node.parent.children[i + 1];
@@ -299,9 +302,11 @@ export function renderSolidApp(component: () => unknown) {
     children: [],
     parent: null,
   };
-  render(component, container);
+  // The universal runtime builds `SolidrawNode`s at runtime, while a Solid scene
+  // is typed as returning `JSX.Element`; bridge the two opaque types here.
+  render(component as () => SolidrawNode, container);
   if (editorRef) {
-    const pageId = editorRef.getCurrentPageId() as TLShapeId;
+    const pageId = editorRef.getCurrentPageId() as unknown as TLShapeId;
     for (const child of container.children) syncNodeShapes(child, pageId);
   }
   return container;

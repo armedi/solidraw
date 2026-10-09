@@ -2,6 +2,7 @@
  * Placeholder scene rendered when the opened project has no `src/App.tsx`.
  * Lives under `design-ui/` so the source transform leaves it unmapped (no patching).
  */
+/* @jsxImportSource solid-js */
 export default function SceneMissing() {
   return (
     <frame name="No src/App.tsx" w={520} h={200}>

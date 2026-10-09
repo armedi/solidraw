@@ -158,20 +158,34 @@ deno test -A --no-check apps/server/patch-jsx.test.ts apps/server/jsx-structure.
 
 ## Type checking
 
-`deno check` type-checks the **Deno graph** (`main.ts`, `apps/server/`, `packages/vite-plugin-solid-source/`, `bindings.d.ts`). These trees are listed in the top-level `exclude` in `deno.json` because Deno cannot resolve their Vite/browser-only imports, so it must not type-check them:
-
-| Excluded | Why |
-|----------|-----|
-| `SoliDraw.app/` | Generated `deno desktop` bundle (contains the vendored webview runtime). |
-| `apps/shell/` | npm/Vite shell UI: `monaco-editor`, `?worker` imports, DOM lib — check with `apps/shell/tsconfig.json`. |
-| `examples/basic/` | Canvas scene (Solid JSX, `jsx.d.ts` element props). |
-| `packages/design-ui/` | React + tldraw preview chrome behind Vite aliases (`@solidraw/renderer`, `@solidraw/scene`). |
-| `packages/solid-tldraw-renderer/` | Browser module behind Vite aliases (`@solidraw/universal-real`, `tldraw`). |
+Every workspace member is type-checkable. One command runs all of them:
 
 ```bash
-deno check        # or: deno task check      — Deno graph
-deno task check:shell                       # apps/shell (Monaco shell, DOM lib)
+deno task check   # deno graph + apps/shell + packages/design-ui
 ```
+
+| Member | Checked by |
+|--------|-----------|
+| `.` (root), `apps/server/`, `packages/vite-plugin-solid-source/`, `packages/solid-tldraw-renderer/`, `examples/basic/` | `deno check` (Deno graph) |
+| `apps/shell/` | `tsc` via `apps/shell/tsconfig.json` |
+| `packages/design-ui/` | `tsc` via `packages/design-ui/tsconfig.json` |
+
+Each member also owns a `check` task, so it can be verified in isolation:
+
+```bash
+deno task --cwd apps/server check
+deno task --cwd apps/shell check
+deno task --cwd examples/basic check
+deno task --cwd packages/design-ui check
+deno task --cwd packages/solid-tldraw-renderer check
+deno task --cwd packages/vite-plugin-solid-source check
+```
+
+Why two tools:
+
+- **`deno check`** covers the Deno graph — `main.ts`, `apps/server/`, `packages/vite-plugin-solid-source/`, `packages/solid-tldraw-renderer/`, `examples/basic/`, `bindings.d.ts`. The renderer and the example scene are checked here because their browser imports (`tldraw`, `solid-js/universal`) are npm specifiers Deno can follow, and `examples/basic/src/jsx.d.ts` declares the `frame` / `rect` / `text` element props.
+- **`tsc`** covers the two Vite/browser members Deno cannot resolve (`?worker`, `.css`, `import.meta.hot`, the `@solidraw/scene` and `@solidraw/renderer` aliases). Each has its own `tsconfig.json` that mirrors those Vite aliases in `paths`; `vite/client` supplies the ambient module declarations, and `skipLibCheck` keeps third-party `.d.ts` noise (e.g. Vite's Node `Buffer` references) from masking our own errors.
+- **`SoliDraw.app/`** stays in the top-level `exclude`: it is the generated `deno desktop` bundle, not source. `apps/shell/` and `packages/design-ui/` are excluded from `deno check` only — `tsc` owns them.
 
 ## Screenshots
 

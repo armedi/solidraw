@@ -9,5 +9,8 @@
   "imports": {
     "@babel/core": "npm:@babel/core@7.28.4",
     "vite": "npm:vite@6.3.5"
+  },
+  "tasks": {
+    "check": "deno check ."
   }
 }

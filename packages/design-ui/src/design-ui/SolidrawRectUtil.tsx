@@ -6,6 +6,7 @@ import {
   T,
   getDefaultColorTheme,
   useEditor,
+  type TLBaseShape,
 } from "tldraw";
 
 export const solidrawRectProps = {
@@ -17,15 +18,38 @@ export const solidrawRectProps = {
   dash: T.string,
 };
 
-export class SolidrawRectUtil extends BaseBoxShapeUtil {
-  static type = "solidraw-rect";
-  static props = solidrawRectProps;
+export type SolidrawRectShape = TLBaseShape<
+  "solidraw-rect",
+  {
+    w: number;
+    h: number;
+    r: number;
+    color: string;
+    fill: string;
+    dash: string;
+  }
+>;
 
-  getDefaultProps() {
+type ColorTheme = ReturnType<typeof getDefaultColorTheme>;
+
+/**
+ * Palette entry for a scene-authored color. Props stay free-form strings (a scene
+ * may pass any value), so unknown names fall back to tldraw's `blue`.
+ */
+function paletteFor(theme: ColorTheme, color: string): ColorTheme["blue"] {
+  const palette = theme as unknown as Record<string, ColorTheme["blue"] | undefined>;
+  return palette[color] ?? theme.blue;
+}
+
+export class SolidrawRectUtil extends BaseBoxShapeUtil<SolidrawRectShape> {
+  static override type = "solidraw-rect";
+  static override props = solidrawRectProps;
+
+  override getDefaultProps(): SolidrawRectShape["props"] {
     return { w: 120, h: 80, r: 0, color: "blue", fill: "semi", dash: "draw" };
   }
 
-  getGeometry(shape) {
+  override getGeometry(shape: SolidrawRectShape) {
     return new Rectangle2d({
       width: shape.props.w,
       height: shape.props.h,
@@ -33,12 +57,11 @@ export class SolidrawRectUtil extends BaseBoxShapeUtil {
     });
   }
 
-  component(shape) {
+  override component(shape: SolidrawRectShape) {
     const editor = useEditor();
     const theme = getDefaultColorTheme({ isDarkMode: editor.user.getIsDarkMode() });
     const { w, h, r, color, fill } = shape.props;
-    const fillColor = theme[color]?.semi ?? theme.blue.semi;
-    const stroke = theme[color]?.solid ?? theme.blue.solid;
+    const { semi: fillColor, solid: stroke } = paletteFor(theme, color);
     const opacity = fill === "none" ? 0 : fill === "semi" ? 0.55 : 0.9;
     return (
       <HTMLContainer style={{ width: w, height: h, pointerEvents: "all" }} id={shape.id}>
@@ -60,7 +83,7 @@ export class SolidrawRectUtil extends BaseBoxShapeUtil {
     );
   }
 
-  indicator(shape) {
+  override indicator(shape: SolidrawRectShape) {
     const { w, h, r } = shape.props;
     return (
       <rect

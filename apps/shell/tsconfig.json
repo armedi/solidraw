@@ -6,7 +6,8 @@
     "strict": true,
     "lib": ["ES2022", "DOM", "DOM.Iterable"],
     "noEmit": true,
-    "allowImportingTsExtensions": true
+    "allowImportingTsExtensions": true,
+    "skipLibCheck": true
   },
-  "include": ["src", "../../bindings.d.ts"]
+  "include": ["src", "../../bindings.d.ts", "vite.config.ts"]
 }

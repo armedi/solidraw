@@ -1,14 +1,25 @@
 /* @jsxImportSource react */
-import React, { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState, type Dispatch, type SetStateAction } from "react";
+import type { Editor, TLShape } from "tldraw";
 import { inspectJsxLayout, postSelect, reorderJsxSibling } from "../design-bridge";
 import { metaFromShape } from "../canvas-sync";
 
-function buildTree(shapes) {
+type LayerNode = {
+  shape: TLShape;
+  depth: number;
+  children: LayerNode[];
+};
+
+/** Per-JSX-source lock state: dynamic children (e.g. `<For>`) cannot be reordered. */
+type LockMap = Partial<Record<string, boolean>>;
+
+function buildTree(shapes: TLShape[]): LayerNode[] {
   const mapped = shapes.filter((s) => s.meta?.solidrawSource);
-  const byId = new Map(mapped.map((s) => [String(s.id), s]));
-  const sortShapes = (list) => [...list].sort((a, b) => (a.index < b.index ? -1 : a.index > b.index ? 1 : 0));
-  const childrenOf = (parentId) => sortShapes(mapped.filter((s) => String(s.parentId) === parentId));
-  const walk = (shape, depth) => ({
+  const byId = new Map<string, TLShape>(mapped.map((s) => [String(s.id), s] as const));
+  const sortShapes = (list: TLShape[]) =>
+    [...list].sort((a, b) => (a.index < b.index ? -1 : a.index > b.index ? 1 : 0));
+  const childrenOf = (parentId: string) => sortShapes(mapped.filter((s) => String(s.parentId) === parentId));
+  const walk = (shape: TLShape, depth: number): LayerNode => ({
     shape,
     depth,
     children: childrenOf(String(shape.id)).map((c) => walk(c, depth + 1)),
@@ -17,36 +28,46 @@ function buildTree(shapes) {
   return roots.map((r) => walk(r, 0));
 }
 
-function layerLabel(shape) {
+function layerLabel(shape: TLShape): string {
+  const props = shape.props as Record<string, unknown>;
   const tag = String(shape.meta?.solidrawTag ?? shape.type);
   const name = String(shape.meta?.solidrawName ?? "");
   if (name) return `${tag} · ${name}`;
   if (shape.type === "solidraw-rect" || shape.type === "geo") {
-    const p = shape.props;
-    return `${tag} · ${Math.round(p.w ?? 0)}×${Math.round(p.h ?? 0)}`;
+    return `${tag} · ${Math.round(Number(props.w ?? 0))}×${Math.round(Number(props.h ?? 0))}`;
   }
   return tag;
 }
 
-function LayerRow({ node, editor, selectedIds, collapsed, onToggle, hoverId, setHoverId, lockMap, setLockMap }) {
+function LayerRow({ node, editor, selectedIds, collapsed, onToggle, hoverId, setHoverId, lockMap, setLockMap }: {
+  node: LayerNode;
+  editor: Editor;
+  selectedIds: Set<string>;
+  collapsed: Set<string>;
+  onToggle: (id: string) => void;
+  hoverId: string | null;
+  setHoverId: (id: string | null) => void;
+  lockMap: LockMap;
+  setLockMap: Dispatch<SetStateAction<LockMap>>;
+}) {
   const { shape, depth, children } = node;
   const id = String(shape.id);
   const hasKids = children.length > 0;
   const isCollapsed = collapsed.has(id);
   const source = metaFromShape(shape.meta);
-  const locked = source ? lockMap[source.id] : false;
+  const locked = source ? lockMap[source.id] ?? false : false;
 
   useEffect(() => {
     if (!source || lockMap[source.id] !== undefined) return;
     void inspectJsxLayout(source).then((res) => {
-      if (res.ok && "childrenLocked" in res) {
-        const locked = res.childrenLocked || res.ownChildrenLocked;
-        setLockMap((prev) => ({ ...prev, [source.id]: locked }));
+      if (res.ok) {
+        const isLocked = res.childrenLocked || res.ownChildrenLocked;
+        setLockMap((prev) => ({ ...prev, [source.id]: isLocked }));
       }
     });
   }, [source?.id]);
 
-  const reorder = (direction) => {
+  const reorder = (direction: "up" | "down") => {
     if (!source || locked) return;
     void reorderJsxSibling(source, direction);
   };
@@ -82,7 +103,10 @@ function LayerRow({ node, editor, selectedIds, collapsed, onToggle, hoverId, set
         {source && (
           <span className="layer-actions" onClick={(e) => e.stopPropagation()}>
             {locked ? (
-              <span className="layer-lock" title="Children are dynamic in source (e.g. &lt;For&gt;) — reorder locked">
+              <span
+                className="layer-lock"
+                title="Children are dynamic in source (e.g. &lt;For&gt;) — reorder locked"
+              >
                 🔒
               </span>
             ) : (
@@ -118,12 +142,12 @@ function LayerRow({ node, editor, selectedIds, collapsed, onToggle, hoverId, set
   );
 }
 
-export function LayersPanel({ editor, collapsed }) {
-  const [folded, setFolded] = useState(() => new Set());
-  const [hoverId, setHoverId] = useState(null);
-  const [shapes, setShapes] = useState([]);
-  const [selectedIds, setSelectedIds] = useState(() => new Set());
-  const [lockMap, setLockMap] = useState({});
+export function LayersPanel({ editor, collapsed }: { editor: Editor; collapsed: boolean }) {
+  const [folded, setFolded] = useState<Set<string>>(() => new Set());
+  const [hoverId, setHoverId] = useState<string | null>(null);
+  const [shapes, setShapes] = useState<TLShape[]>([]);
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
+  const [lockMap, setLockMap] = useState<LockMap>({});
 
   useEffect(() => {
     const sync = () => {

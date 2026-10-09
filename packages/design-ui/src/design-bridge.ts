@@ -1,4 +1,4 @@
-import type { SolidrawSource, StructureEditResult } from "../../../bindings.d.ts";
+import type { Bindings, SolidrawSource, StructureEditResult } from "../../../bindings.d.ts";
 
 export type PatchProps = Record<string, string | number | boolean>;
 
@@ -124,21 +124,17 @@ export function moveJsxToParent(source: SolidrawSource, parent: SolidrawSource) 
   });
 }
 
-export function inspectJsxLayout(source: SolidrawSource) {
+/** Shape of the `inspectJsxElementLayout` binding, kept in sync with `bindings.d.ts`. */
+export type InspectLayoutResponse = Awaited<
+  ReturnType<Bindings["inspectJsxElementLayout"]>
+>;
+
+export function inspectJsxLayout(source: SolidrawSource): Promise<InspectLayoutResponse> {
   return requestStructure("inspectJsxElementLayout", {
     file: source.file,
     line: source.line,
     column: source.column,
-  }) as Promise<
-    | {
-        ok: true;
-        parentLine: number;
-        parentColumn: number;
-        childrenLocked: boolean;
-        siblings: Array<{ line: number; column: number; key: string; tag: string }>;
-      }
-    | { ok: false; error: string }
-  >;
+  }) as Promise<InspectLayoutResponse>;
 }
 
 export function richTextToPlain(richText: unknown): string {
