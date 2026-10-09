@@ -1,0 +1,13 @@
+{
+  "name": "@solidraw/vite-plugin-solid-source",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./index.js"
+  },
+  "dependencies": {
+    "@babel/core": "7.28.4",
+    "vite": "6.3.5"
+  }
+}

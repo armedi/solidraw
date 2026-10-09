@@ -1,0 +1,239 @@
+import { join, relative, resolve } from "@std/path";
+import type { PatchJsxPropRequest, ProjectUiState } from "../../bindings.d.ts";
+import { listProjectFiles, resolveProjectPath } from "./project-files.ts";
+import {
+  startPreviewDevServer,
+  stopPreviewDevServer,
+  type DevServerHandle,
+} from "./preview-dev.ts";
+import { patchJsxAttribute } from "./patch-jsx.ts";
+import { inspectJsxElement } from "./inspect-jsx.ts";
+import { inspectJsxElementLayout } from "./inspect-jsx-layout.ts";
+import {
+  deleteJsxElement,
+  insertJsxChild,
+  moveJsxToParent,
+  reorderJsxChildrenByKeys,
+  reorderJsxSibling,
+} from "./jsx-structure.ts";
+import { loadUiState, saveUiState } from "./ui-state.ts";
+
+export type StructureWriteResult =
+  | { ok: true; newContent: string; line?: number; column?: number }
+  | { ok: false; error: string; locked?: boolean };
+
+async function writeStructureEdit(
+  ctx: AppContext,
+  relPath: string,
+  result: { ok: boolean; content?: string; error?: string; locked?: boolean; line?: number; column?: number },
+): Promise<StructureWriteResult> {
+  if (!result.ok) {
+    return { ok: false, error: result.error ?? "Structure edit failed", locked: result.locked };
+  }
+  const full = resolveProjectPath(ctx.projectRoot, relPath);
+  await Deno.writeTextFile(full, result.content!);
+  return { ok: true, newContent: result.content!, line: result.line, column: result.column };
+}
+
+export type AppContext = {
+  repoRoot: string;
+  projectRoot: string;
+  previewDev: DevServerHandle | null;
+};
+
+export function createContext(repoRoot: string, initialProject: string): AppContext {
+  return {
+    repoRoot,
+    projectRoot: resolve(initialProject),
+    previewDev: null,
+  };
+}
+
+export async function restartPreviewDev(ctx: AppContext) {
+  await stopPreviewDevServer(ctx.previewDev);
+  ctx.previewDev = await startPreviewDevServer(ctx.projectRoot, ctx.repoRoot);
+}
+
+async function ensurePreviewDev(ctx: AppContext) {
+  if (!ctx.previewDev) await restartPreviewDev(ctx);
+  return ctx.previewDev!;
+}
+
+function normalizeProjectFile(ctx: AppContext, file: string): string {
+  if (file.startsWith(ctx.projectRoot)) {
+    return relative(ctx.projectRoot, file);
+  }
+  return file.replace(/^\.\//, "").replace(/^\//, "");
+}
+
+export const handlers = {
+  async getProjectRoot(ctx: AppContext) {
+    return ctx.projectRoot;
+  },
+
+  async openFolder(ctx: AppContext, path: string) {
+    if (!path) throw new Error("Folder path is required");
+    ctx.projectRoot = resolve(path);
+    await restartPreviewDev(ctx);
+    return ctx.projectRoot;
+  },
+
+  async listProjectFiles(ctx: AppContext) {
+    return listProjectFiles(ctx.projectRoot);
+  },
+
+  async readProjectFile(ctx: AppContext, relPath: string) {
+    const full = resolveProjectPath(ctx.projectRoot, relPath);
+    return await Deno.readTextFile(full);
+  },
+
+  async writeProjectFile(ctx: AppContext, relPath: string, content: string) {
+    const full = resolveProjectPath(ctx.projectRoot, relPath);
+    await Deno.writeTextFile(full, content);
+  },
+
+  async getPreviewUrl(ctx: AppContext) {
+    const dev = await ensurePreviewDev(ctx);
+    return `${dev.url}/preview.html`;
+  },
+
+  async getDevServerLog(ctx: AppContext) {
+    const dev = await ensurePreviewDev(ctx);
+    return dev.logs;
+  },
+
+  async getUiState(ctx: AppContext) {
+    return loadUiState(ctx.projectRoot);
+  },
+
+  async saveUiState(ctx: AppContext, state: ProjectUiState) {
+    await saveUiState(ctx.projectRoot, state);
+  },
+
+  async inspectJsxElement(
+    ctx: AppContext,
+    req: { file: string; line: number; column: number },
+  ) {
+    const rel = normalizeProjectFile(ctx, req.file);
+    const full = resolveProjectPath(ctx.projectRoot, rel);
+    const content = await Deno.readTextFile(full);
+    return inspectJsxElement(content, req.line, req.column);
+  },
+
+  async patchJsxProp(ctx: AppContext, req: PatchJsxPropRequest) {
+    const rel = normalizeProjectFile(ctx, req.file);
+    const full = resolveProjectPath(ctx.projectRoot, rel);
+    const original = await Deno.readTextFile(full);
+    const result = patchJsxAttribute(original, req.line, req.column, req.prop, req.value);
+    if (!result.ok) {
+      return { ok: false as const, error: result.error, locked: result.locked };
+    }
+    await Deno.writeTextFile(full, result.content);
+    return { ok: true as const, newContent: result.content };
+  },
+
+  async inspectJsxElementLayout(
+    ctx: AppContext,
+    req: { file: string; line: number; column: number },
+  ) {
+    const rel = normalizeProjectFile(ctx, req.file);
+    const full = resolveProjectPath(ctx.projectRoot, rel);
+    const content = await Deno.readTextFile(full);
+    return inspectJsxElementLayout(content, req.line, req.column);
+  },
+
+  async reorderJsxSibling(
+    ctx: AppContext,
+    req: { file: string; line: number; column: number; direction: "up" | "down" },
+  ) {
+    const rel = normalizeProjectFile(ctx, req.file);
+    const full = resolveProjectPath(ctx.projectRoot, rel);
+    const content = await Deno.readTextFile(full);
+    const result = reorderJsxSibling(content, req.line, req.column, req.direction);
+    return writeStructureEdit(ctx, rel, result);
+  },
+
+  async reorderJsxChildren(
+    ctx: AppContext,
+    req: { file: string; parentLine: number; parentColumn: number; orderedKeys: string[] },
+  ) {
+    const rel = normalizeProjectFile(ctx, req.file);
+    const full = resolveProjectPath(ctx.projectRoot, rel);
+    const content = await Deno.readTextFile(full);
+    const result = reorderJsxChildrenByKeys(
+      content,
+      req.parentLine,
+      req.parentColumn,
+      req.orderedKeys,
+    );
+    return writeStructureEdit(ctx, rel, result);
+  },
+
+  async insertJsxChild(
+    ctx: AppContext,
+    req: {
+      file: string;
+      parentLine: number;
+      parentColumn: number;
+      tag: string;
+      props: Record<string, string | number | boolean>;
+    },
+  ) {
+    const rel = normalizeProjectFile(ctx, req.file);
+    const full = resolveProjectPath(ctx.projectRoot, rel);
+    const content = await Deno.readTextFile(full);
+    const result = insertJsxChild(
+      content,
+      req.parentLine,
+      req.parentColumn,
+      req.tag,
+      req.props,
+    );
+    return writeStructureEdit(ctx, rel, result);
+  },
+
+  async deleteJsxElement(
+    ctx: AppContext,
+    req: { file: string; line: number; column: number },
+  ) {
+    const rel = normalizeProjectFile(ctx, req.file);
+    const full = resolveProjectPath(ctx.projectRoot, rel);
+    const content = await Deno.readTextFile(full);
+    const result = deleteJsxElement(content, req.line, req.column);
+    return writeStructureEdit(ctx, rel, result);
+  },
+
+  async moveJsxToParent(
+    ctx: AppContext,
+    req: {
+      file: string;
+      line: number;
+      column: number;
+      parentLine: number;
+      parentColumn: number;
+    },
+  ) {
+    const rel = normalizeProjectFile(ctx, req.file);
+    const full = resolveProjectPath(ctx.projectRoot, rel);
+    const content = await Deno.readTextFile(full);
+    const result = moveJsxToParent(
+      content,
+      req.line,
+      req.column,
+      req.parentLine,
+      req.parentColumn,
+    );
+    return writeStructureEdit(ctx, rel, result);
+  },
+};
+
+export type HandlerName = keyof typeof handlers;
+
+export async function dispatchHandler(
+  ctx: AppContext,
+  name: HandlerName,
+  args: unknown[],
+): Promise<unknown> {
+  const fn = handlers[name] as (c: AppContext, ...a: unknown[]) => Promise<unknown>;
+  return await fn(ctx, ...args);
+}
