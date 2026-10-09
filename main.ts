@@ -70,6 +70,7 @@ if (hasDesktop) {
       "getUiState",
       "saveUiState",
       "patchJsxProp",
+      "patchJsxProps",
       "inspectJsxElement",
       "inspectJsxElementLayout",
       "reorderJsxSibling",

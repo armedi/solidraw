@@ -50,6 +50,9 @@ export interface ProjectUiState {
 export interface WriteProjectFileResult {
   written: boolean;
   normalizedContent?: string;
+  revision?: number;
+  refused?: boolean;
+  error?: string;
 }
 
 export interface DevSyncMetrics {
@@ -66,6 +69,9 @@ export interface Bindings {
   resetDevSyncMetrics(): Promise<void>;
   getPreviewUrl(): Promise<string>;
   patchJsxProp(req: PatchJsxPropRequest): Promise<PatchJsxPropResult>;
+  patchJsxProps(req: PatchJsxPropRequest & {
+    props: Record<string, string | number | boolean>;
+  }): Promise<PatchJsxPropResult>;
   reorderJsxSibling(req: {
     file: string;
     line: number;

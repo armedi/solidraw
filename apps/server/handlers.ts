@@ -17,30 +17,80 @@ import {
   reorderJsxSibling,
 } from "./jsx-structure.ts";
 import { loadUiState, saveUiState } from "./ui-state.ts";
-import { ensureStableJsxIds, readJsxForEdit } from "./jsx-locator.ts";
-import { writeTextFileIfChanged } from "./project-file-write.ts";
+import { readJsxForEdit } from "./jsx-locator.ts";
+import {
+  commitJsxContent,
+  commitJsxOverwrite,
+  type CommitJsxResult,
+} from "./project-file-store.ts";
 
 export type StructureWriteResult =
   | { ok: true; newContent: string; line?: number; column?: number }
   | { ok: false; error: string; locked?: boolean };
 
-async function writeStructureEdit(
+function logRefusedWrite(ctx: AppContext, message: string) {
+  console.warn(message);
+  void ensurePreviewDev(ctx).then((dev) => {
+    dev.logs.push(message);
+  }).catch(() => {});
+}
+
+function mapCommitToWriteResult(
+  clientContent: string,
+  commit: CommitJsxResult,
+): WriteProjectFileResult {
+  if (!commit.ok) {
+    return { written: false, refused: commit.refusedParse, error: commit.error };
+  }
+  return {
+    written: commit.written,
+    normalizedContent: commit.content !== clientContent ? commit.content : undefined,
+    revision: commit.revision,
+  };
+}
+
+type StructureMutateResult = {
+  ok: boolean;
+  content?: string;
+  error?: string;
+  locked?: boolean;
+  line?: number;
+  column?: number;
+};
+
+async function writeStructureMutation(
   ctx: AppContext,
   relPath: string,
-  result: { ok: boolean; content?: string; error?: string; locked?: boolean; line?: number; column?: number },
+  mutate: (current: string) => StructureMutateResult,
 ): Promise<StructureWriteResult> {
-  if (!result.ok) {
-    return { ok: false, error: result.error ?? "Structure edit failed", locked: result.locked };
-  }
   const full = resolveProjectPath(ctx.projectRoot, relPath);
-  await writeTextFileIfChanged(full, result.content!);
-  return { ok: true, newContent: result.content!, line: result.line, column: result.column };
+  let meta: { line?: number; column?: number } = {};
+  const commit = await commitJsxContent(
+    full,
+    (current) => {
+      const result = mutate(current);
+      if (!result.ok) {
+        return { ok: false as const, error: result.error ?? "Structure edit failed", locked: result.locked };
+      }
+      meta = { line: result.line, column: result.column };
+      return { ok: true as const, content: result.content! };
+    },
+    (msg) => logRefusedWrite(ctx, msg),
+  );
+  if (!commit.ok) {
+    return { ok: false, error: commit.error, locked: commit.locked };
+  }
+  if (commit.written) ctx.devSyncMetrics.projectFileWrites++;
+  return { ok: true, newContent: commit.content, line: meta.line, column: meta.column };
 }
 
 export type WriteProjectFileResult = {
   written: boolean;
   /** Disk text after save (when it differs from the client buffer). */
   normalizedContent?: string;
+  revision?: number;
+  refused?: boolean;
+  error?: string;
 };
 
 export type DevSyncMetrics = {
@@ -107,16 +157,13 @@ export const handlers = {
 
   async writeProjectFile(ctx: AppContext, relPath: string, content: string): Promise<WriteProjectFileResult> {
     const full = resolveProjectPath(ctx.projectRoot, relPath);
-    let toWrite = content;
-    if (/\.(tsx|jsx)$/i.test(relPath)) {
-      toWrite = ensureStableJsxIds(content).content;
-    }
-    const written = await writeTextFileIfChanged(full, toWrite);
-    if (written) ctx.devSyncMetrics.projectFileWrites++;
-    return {
-      written,
-      normalizedContent: toWrite !== content ? toWrite : undefined,
-    };
+    const commit = await commitJsxOverwrite(
+      full,
+      content,
+      (msg) => logRefusedWrite(ctx, msg),
+    );
+    if (commit.ok && commit.written) ctx.devSyncMetrics.projectFileWrites++;
+    return mapCommitToWriteResult(content, commit);
   },
 
   async getDevSyncMetrics(ctx: AppContext): Promise<DevSyncMetrics> {
@@ -158,20 +205,64 @@ export const handlers = {
   async patchJsxProp(ctx: AppContext, req: PatchJsxPropRequest) {
     const rel = normalizeProjectFile(ctx, req.file);
     const full = resolveProjectPath(ctx.projectRoot, rel);
-    const original = await readJsxForEdit(full);
-    const result = patchJsxAttribute(
-      original,
-      req.line,
-      req.column,
-      req.prop,
-      req.value,
-      req.stableId,
+    const commit = await commitJsxContent(
+      full,
+      (current) =>
+        patchJsxAttribute(
+          current,
+          req.line,
+          req.column,
+          req.prop,
+          req.value,
+          req.stableId,
+        ),
+      (msg) => logRefusedWrite(ctx, msg),
     );
-    if (!result.ok) {
-      return { ok: false as const, error: result.error, locked: result.locked };
+    if (!commit.ok) {
+      return { ok: false as const, error: commit.error, locked: commit.locked };
     }
-    await writeTextFileIfChanged(full, result.content);
-    return { ok: true as const, newContent: result.content };
+    if (commit.written) ctx.devSyncMetrics.projectFileWrites++;
+    return { ok: true as const, newContent: commit.content };
+  },
+
+  async patchJsxProps(
+    ctx: AppContext,
+    req: {
+      file: string;
+      line: number;
+      column: number;
+      stableId?: string;
+      props: Record<string, string | number | boolean>;
+    },
+  ) {
+    const rel = normalizeProjectFile(ctx, req.file);
+    const full = resolveProjectPath(ctx.projectRoot, rel);
+    const commit = await commitJsxContent(
+      full,
+      (current) => {
+        let content = current;
+        for (const [prop, value] of Object.entries(req.props)) {
+          if (value === undefined) continue;
+          const result = patchJsxAttribute(
+            content,
+            req.line,
+            req.column,
+            prop,
+            value,
+            req.stableId,
+          );
+          if (!result.ok) return result;
+          content = result.content;
+        }
+        return { ok: true as const, content };
+      },
+      (msg) => logRefusedWrite(ctx, msg),
+    );
+    if (!commit.ok) {
+      return { ok: false as const, error: commit.error, locked: commit.locked };
+    }
+    if (commit.written) ctx.devSyncMetrics.projectFileWrites++;
+    return { ok: true as const, newContent: commit.content };
   },
 
   async inspectJsxElementLayout(
@@ -189,10 +280,8 @@ export const handlers = {
     req: { file: string; line: number; column: number; direction: "up" | "down"; stableId?: string },
   ) {
     const rel = normalizeProjectFile(ctx, req.file);
-    const full = resolveProjectPath(ctx.projectRoot, rel);
-    const content = await readJsxForEdit(full);
-    const result = reorderJsxSibling(content, req.line, req.column, req.direction, req.stableId);
-    return writeStructureEdit(ctx, rel, result);
+    return writeStructureMutation(ctx, rel, (current) =>
+      reorderJsxSibling(current, req.line, req.column, req.direction, req.stableId));
   },
 
   async reorderJsxChildren(
@@ -206,16 +295,14 @@ export const handlers = {
     },
   ) {
     const rel = normalizeProjectFile(ctx, req.file);
-    const full = resolveProjectPath(ctx.projectRoot, rel);
-    const content = await readJsxForEdit(full);
-    const result = reorderJsxChildrenByKeys(
-      content,
-      req.parentLine,
-      req.parentColumn,
-      req.orderedKeys,
-      req.parentStableId,
-    );
-    return writeStructureEdit(ctx, rel, result);
+    return writeStructureMutation(ctx, rel, (current) =>
+      reorderJsxChildrenByKeys(
+        current,
+        req.parentLine,
+        req.parentColumn,
+        req.orderedKeys,
+        req.parentStableId,
+      ));
   },
 
   async insertJsxChild(
@@ -230,17 +317,15 @@ export const handlers = {
     },
   ) {
     const rel = normalizeProjectFile(ctx, req.file);
-    const full = resolveProjectPath(ctx.projectRoot, rel);
-    const content = await readJsxForEdit(full);
-    const result = insertJsxChild(
-      content,
-      req.parentLine,
-      req.parentColumn,
-      req.tag,
-      req.props,
-      req.parentStableId,
-    );
-    return writeStructureEdit(ctx, rel, result);
+    return writeStructureMutation(ctx, rel, (current) =>
+      insertJsxChild(
+        current,
+        req.parentLine,
+        req.parentColumn,
+        req.tag,
+        req.props,
+        req.parentStableId,
+      ));
   },
 
   async deleteJsxElement(
@@ -248,10 +333,8 @@ export const handlers = {
     req: { file: string; line: number; column: number; stableId?: string },
   ) {
     const rel = normalizeProjectFile(ctx, req.file);
-    const full = resolveProjectPath(ctx.projectRoot, rel);
-    const content = await readJsxForEdit(full);
-    const result = deleteJsxElement(content, req.line, req.column, req.stableId);
-    return writeStructureEdit(ctx, rel, result);
+    return writeStructureMutation(ctx, rel, (current) =>
+      deleteJsxElement(current, req.line, req.column, req.stableId));
   },
 
   async moveJsxToParent(
@@ -267,18 +350,16 @@ export const handlers = {
     },
   ) {
     const rel = normalizeProjectFile(ctx, req.file);
-    const full = resolveProjectPath(ctx.projectRoot, rel);
-    const content = await readJsxForEdit(full);
-    const result = moveJsxToParent(
-      content,
-      req.line,
-      req.column,
-      req.parentLine,
-      req.parentColumn,
-      req.stableId,
-      req.parentStableId,
-    );
-    return writeStructureEdit(ctx, rel, result);
+    return writeStructureMutation(ctx, rel, (current) =>
+      moveJsxToParent(
+        current,
+        req.line,
+        req.column,
+        req.parentLine,
+        req.parentColumn,
+        req.stableId,
+        req.parentStableId,
+      ));
   },
 };
 

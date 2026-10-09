@@ -22,6 +22,7 @@ export const httpBindings: Bindings = {
   resetDevSyncMetrics: () => rpc("resetDevSyncMetrics"),
   getPreviewUrl: () => rpc("getPreviewUrl"),
   patchJsxProp: (req) => rpc("patchJsxProp", [req]),
+  patchJsxProps: (req) => rpc("patchJsxProps", [req]),
   reorderJsxSibling: (req) => rpc("reorderJsxSibling", [req]),
   reorderJsxChildren: (req) => rpc("reorderJsxChildren", [req]),
   insertJsxChild: (req) => rpc("insertJsxChild", [req]),

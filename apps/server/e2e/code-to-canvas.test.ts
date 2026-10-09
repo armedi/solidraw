@@ -4,6 +4,7 @@ import { watch } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { sceneEntryPath } from "../scene-entry.ts";
+import { parseAst } from "../jsx-locator.ts";
 import { startPreviewDevServer, stopPreviewDevServer } from "../preview-dev.ts";
 import { scaffoldE2eProject, type E2eProjectPaths } from "./fixtures/scaffold.ts";
 
@@ -314,6 +315,72 @@ Deno.test({
       const fileEvents = watcher.count();
       if (fileEvents > 4) {
         throw new Error(`fs change storm on child file (${fileEvents} events) — likely write loop`);
+      }
+    });
+  } finally {
+    await rm(projectRoot, { recursive: true, force: true });
+  }
+});
+
+function assertSourceParses(source: string, label: string) {
+  const parsed = parseAst(source);
+  if (parsed.error) throw new Error(`${label} does not parse: ${parsed.error}`);
+  if (source.includes('ill={"semi"}')) {
+    throw new Error(`${label} contains duplicated JSX tail fragment`);
+  }
+}
+
+Deno.test({
+  name: "e2e: stress Monaco edits interleaved with canvas patches keeps source parseable",
+  ignore: Deno.env.get("SOLIDRAW_E2E") !== "1",
+}, async () => {
+  const projectRoot = await mkdtemp(join(tmpdir(), "solidraw-e2e-stress-"));
+  try {
+    await scaffoldE2eProject(projectRoot);
+    const rel = "src/SceneRect.tsx";
+    const baseline = await readFile(join(projectRoot, rel), "utf8");
+    const baselineLines = baseline.split("\n").length;
+
+    await withFullShellApp(projectRoot, async ({ page, shellUrl }) => {
+      await page.goto(shellUrl, { waitUntil: "networkidle", timeout: 120_000 });
+      await page.waitForSelector(".monaco-editor", { timeout: 120_000 });
+      await page.locator("button", { hasText: "SceneRect.tsx" }).click();
+      await page.waitForTimeout(400);
+
+      for (let round = 0; round < 12; round++) {
+        await page.evaluate((n) => {
+          const fn = (window as unknown as {
+            __solidrawShellMutateJsxProp?: (prop: string, value: number) => void;
+          }).__solidrawShellMutateJsxProp;
+          fn?.("x", 50 + n);
+        }, round);
+        await page.waitForTimeout(40);
+        await page.evaluate(async (n) => {
+          await fetch("/api/rpc", {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({
+              method: "patchJsxProps",
+              args: [{
+                file: "src/SceneRect.tsx",
+                line: 0,
+                column: 0,
+                stableId: "e2e-child-rect",
+                props: { y: 40 + n, w: 120 + (n % 5) },
+              }],
+            }),
+          });
+        }, round);
+        await page.waitForTimeout(80);
+      }
+
+      await page.waitForTimeout(1200);
+
+      const disk = await readFile(join(projectRoot, rel), "utf8");
+      assertSourceParses(disk, rel);
+      const lines = disk.split("\n").length;
+      if (lines > baselineLines + 20) {
+        throw new Error(`source grew from ${baselineLines} to ${lines} lines — likely append corruption`);
       }
     });
   } finally {

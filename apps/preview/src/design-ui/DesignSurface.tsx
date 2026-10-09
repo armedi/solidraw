@@ -1,5 +1,5 @@
 /* @jsxImportSource react */
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Tldraw, type Editor } from "tldraw";
 import "tldraw/tldraw.css";
 import "./design-ui.css";
@@ -37,6 +37,8 @@ function mountSolidScene(
 export function DesignSurface() {
   const [editor, setEd] = useState<Editor | null>(null);
   const [compact, setCompact] = useState(() => window.innerWidth < 720);
+  const [sceneLoadError, setSceneLoadError] = useState<string | null>(null);
+  const lastGoodSceneRef = useRef<() => unknown>(() => App());
 
   useEffect(() => {
     const ro = new ResizeObserver(() => setCompact(window.innerWidth < 720));
@@ -52,6 +54,13 @@ export function DesignSurface() {
           ? <LayersPanel editor={editor} collapsed={compact} />
           : <aside className="design-panel" />}
         <div className="design-canvas">
+          {sceneLoadError
+            ? (
+              <div className="scene-load-error" role="alert">
+                Scene failed to load — showing last good canvas. {sceneLoadError}
+              </div>
+            )
+            : null}
           <Tldraw
             hideUi
             shapeUtils={[SolidrawRectUtil]}
@@ -66,7 +75,7 @@ export function DesignSurface() {
                 win.__solidrawEditor = ed;
               }
               exposeSolidrawSyncMetricsOnWindow();
-              mountSolidScene(ed, () => App(), { fit: true });
+              mountSolidScene(ed, lastGoodSceneRef.current, { fit: true });
               wireCanvasToCode(ed);
               const sceneHmrUrl = import.meta.env.VITE_SOLIDRAW_SCENE_HMR_URL as string | undefined;
               let remountInFlight = false;
@@ -76,9 +85,15 @@ export function DesignSurface() {
                 bumpRemount();
                 try {
                   const mod = sceneHmrUrl
-                    ? await import(/* @vite-ignore */ sceneHmrUrl)
+                    ? await import(/* @vite-ignore */ sceneHmrUrl + `?t=${Date.now()}`)
                     : await import("@solidraw/scene");
-                  mountSolidScene(ed, () => mod.default());
+                  lastGoodSceneRef.current = () => mod.default();
+                  setSceneLoadError(null);
+                  mountSolidScene(ed, lastGoodSceneRef.current);
+                } catch (e) {
+                  const msg = e instanceof Error ? e.message : String(e);
+                  setSceneLoadError(msg);
+                  console.error("[solidraw] scene remount failed", e);
                 } finally {
                   remountInFlight = false;
                 }

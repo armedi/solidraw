@@ -39,6 +39,27 @@ let suppressModelSync = false;
 let saveDebounce: ReturnType<typeof setTimeout> | null = null;
 const SAVE_DEBOUNCE_MS = 450;
 let userModelChangeCount = 0;
+const shellFileOps = new Map<string, Promise<void>>();
+
+function cancelPendingSave() {
+  if (saveDebounce) {
+    clearTimeout(saveDebounce);
+    saveDebounce = null;
+  }
+}
+
+function enqueueShellFileOp(rel: string, op: () => Promise<void>): Promise<void> {
+  const prev = shellFileOps.get(rel) ?? Promise.resolve();
+  const next = prev.then(op, op);
+  shellFileOps.set(
+    rel,
+    next.then(
+      () => undefined,
+      () => undefined,
+    ),
+  );
+  return next;
+}
 
 const els = {
   app: document.getElementById("app")!,
@@ -200,7 +221,8 @@ function mountEditor(host: HTMLElement) {
     const rel = state.activeFile;
     if (saveDebounce) clearTimeout(saveDebounce);
     saveDebounce = setTimeout(() => {
-      void flushSave(rel).catch((e) => {
+      saveDebounce = null;
+      void enqueueShellFileOp(rel, () => flushSave(rel)).catch((e) => {
         console.warn("[solidraw] save failed", e);
       });
     }, SAVE_DEBOUNCE_MS);
@@ -209,6 +231,10 @@ function mountEditor(host: HTMLElement) {
 
 async function flushSave(rel: string) {
   const result = await bindings.writeProjectFile(rel, editor.getValue());
+  if (result.refused) {
+    showLocked(result.error ?? "Save refused — source would not parse");
+    return;
+  }
   if (result.normalizedContent) {
     applyFullFileToMonaco(rel, result.normalizedContent);
   }
@@ -229,20 +255,37 @@ function replaceInActiveEditor(search: string, replace: string) {
   }]);
 }
 
+function mutateJsxPropInEditor(prop: string, value: number | string) {
+  const model = editor.getModel();
+  if (!model || !state.activeFile) throw new Error("no active editor model");
+  const text = model.getValue();
+  const re = new RegExp(`${prop}=\\{[^}]+\\}`);
+  const lit = typeof value === "number" ? `${prop}={${value}}` : `${prop}={"${value}"}`;
+  const next = text.replace(re, lit);
+  if (next === text) throw new Error(`prop ${prop} not found for mutate`);
+  const idx = text.search(re);
+  const start = model.getPositionAt(idx);
+  const end = model.getPositionAt(idx + text.match(re)![0].length);
+  editor.executeEdits("solidraw-e2e", [{
+    range: new monaco.Range(start.lineNumber, start.column, end.lineNumber, end.column),
+    text: lit,
+  }]);
+}
+
 if (import.meta.env.DEV) {
   const win = window as unknown as {
     __solidrawShellReplaceInEditor?: (search: string, replace: string) => void;
+    __solidrawShellMutateJsxProp?: (prop: string, value: number | string) => void;
     __solidrawShellSaveNow?: () => Promise<void>;
     __solidrawShellMetrics?: () => { userModelChangeCount: number };
   };
   win.__solidrawShellReplaceInEditor = replaceInActiveEditor;
+  win.__solidrawShellMutateJsxProp = mutateJsxPropInEditor;
   win.__solidrawShellSaveNow = async () => {
     if (!state.activeFile) return;
-    if (saveDebounce) {
-      clearTimeout(saveDebounce);
-      saveDebounce = null;
-    }
-    await flushSave(state.activeFile);
+    cancelPendingSave();
+    const rel = state.activeFile;
+    await enqueueShellFileOp(rel, () => flushSave(rel));
   };
   win.__solidrawShellResetMetrics = () => {
     userModelChangeCount = 0;
@@ -266,38 +309,31 @@ async function openFile(relPath: string) {
 function applyFullFileToMonaco(rel: string, content: string) {
   const model = state.models.get(rel);
   if (!model || model.getValue() === content) return;
+  cancelPendingSave();
   suppressModelSync = true;
-  model.pushEditOperations(
-    editor.getSelections(),
-    [{ range: model.getFullModelRange(), text: content }],
-    () => null,
-  );
+  model.setValue(content);
   suppressModelSync = false;
 }
 
 function applyCanvasPatches(source: SolidrawSource, props: Record<string, string | number | boolean>) {
   const rel = normalizeFile(source.file);
-  const model = state.models.get(rel);
-  const propNames = Object.keys(props);
-
-  void (async () => {
-    for (const prop of propNames) {
-      if (props[prop] === undefined) continue;
-      const result = await bindings.patchJsxProp({
-        file: rel,
-        line: source.line,
-        column: source.column,
-        stableId: source.stableId,
-        prop,
-        value: props[prop],
-      });
-      if (!result.ok) {
-        if (result.locked) showLocked(`Locked: ${prop} is computed in source`);
-        continue;
-      }
-      if (result.newContent) applyFullFileToMonaco(rel, result.newContent);
+  const patchProps = { ...props };
+  void enqueueShellFileOp(rel, async () => {
+    cancelPendingSave();
+    const result = await bindings.patchJsxProps({
+      file: rel,
+      line: source.line,
+      column: source.column,
+      stableId: source.stableId,
+      props: patchProps,
+    });
+    if (!result.ok) {
+      if (result.locked) showLocked(result.error ?? "Property locked in source");
+      else if (result.error) showLocked(result.error);
+      return;
     }
-  })();
+    if (result.newContent) applyFullFileToMonaco(rel, result.newContent);
+  });
 }
 
 function normalizeFile(file: string): string {
@@ -340,11 +376,15 @@ async function handleStructureRequest(msg: {
     return;
   }
   try {
-    const result = (await fn(msg.args)) as { ok: boolean; newContent?: string; locked?: boolean; error?: string };
-    if (result.ok && result.newContent && typeof msg.args.file === "string") {
-      const rel = normalizeFile(msg.args.file as string);
-      await openFile(rel);
-      applyFullFileToMonaco(rel, result.newContent);
+    const relForOp = typeof msg.args.file === "string" ? normalizeFile(msg.args.file as string) : null;
+    const result = relForOp
+      ? await enqueueShellFileOp(relForOp, async () =>
+        (await fn(msg.args)) as { ok: boolean; newContent?: string; locked?: boolean; error?: string })
+      : (await fn(msg.args)) as { ok: boolean; newContent?: string; locked?: boolean; error?: string };
+    if (result.ok && result.newContent && relForOp) {
+      cancelPendingSave();
+      await openFile(relForOp);
+      applyFullFileToMonaco(relForOp, result.newContent);
     }
     if (!result.ok && result.locked) {
       showLocked(result.error ?? "Structure edit locked in source");
@@ -476,11 +516,9 @@ window.addEventListener("keydown", (e) => {
     if (e.key === "s" || e.key === "S") {
       e.preventDefault();
       if (state.activeFile) {
-        if (saveDebounce) {
-          clearTimeout(saveDebounce);
-          saveDebounce = null;
-        }
-        void flushSave(state.activeFile);
+        cancelPendingSave();
+        const rel = state.activeFile;
+        void enqueueShellFileOp(rel, () => flushSave(rel));
       }
     }
     return;
