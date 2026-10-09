@@ -38,6 +38,7 @@ let previewUrl = "";
 let suppressModelSync = false;
 let saveDebounce: ReturnType<typeof setTimeout> | null = null;
 const SAVE_DEBOUNCE_MS = 450;
+let userModelChangeCount = 0;
 
 const els = {
   app: document.getElementById("app")!,
@@ -195,15 +196,58 @@ function mountEditor(host: HTMLElement) {
 
   editor.onDidChangeModelContent(() => {
     if (suppressModelSync || !state.activeFile) return;
+    userModelChangeCount++;
     const rel = state.activeFile;
-    const content = editor.getValue();
     if (saveDebounce) clearTimeout(saveDebounce);
     saveDebounce = setTimeout(() => {
-      void bindings.writeProjectFile(rel, content).catch((e) => {
+      void flushSave(rel).catch((e) => {
         console.warn("[solidraw] save failed", e);
       });
     }, SAVE_DEBOUNCE_MS);
   });
+}
+
+async function flushSave(rel: string) {
+  const result = await bindings.writeProjectFile(rel, editor.getValue());
+  if (result.normalizedContent) {
+    applyFullFileToMonaco(rel, result.normalizedContent);
+  }
+}
+
+/** Monaco edit that flows through the same path as typing (for e2e). */
+function replaceInActiveEditor(search: string, replace: string) {
+  const model = editor.getModel();
+  if (!model || !state.activeFile) throw new Error("no active editor model");
+  const text = model.getValue();
+  const idx = text.indexOf(search);
+  if (idx < 0) throw new Error(`search string not found: ${search}`);
+  const start = model.getPositionAt(idx);
+  const end = model.getPositionAt(idx + search.length);
+  editor.executeEdits("solidraw-e2e", [{
+    range: new monaco.Range(start.lineNumber, start.column, end.lineNumber, end.column),
+    text: replace,
+  }]);
+}
+
+if (import.meta.env.DEV) {
+  const win = window as unknown as {
+    __solidrawShellReplaceInEditor?: (search: string, replace: string) => void;
+    __solidrawShellSaveNow?: () => Promise<void>;
+    __solidrawShellMetrics?: () => { userModelChangeCount: number };
+  };
+  win.__solidrawShellReplaceInEditor = replaceInActiveEditor;
+  win.__solidrawShellSaveNow = async () => {
+    if (!state.activeFile) return;
+    if (saveDebounce) {
+      clearTimeout(saveDebounce);
+      saveDebounce = null;
+    }
+    await flushSave(state.activeFile);
+  };
+  win.__solidrawShellResetMetrics = () => {
+    userModelChangeCount = 0;
+  };
+  win.__solidrawShellMetrics = () => ({ userModelChangeCount });
 }
 
 async function openFile(relPath: string) {
@@ -425,10 +469,22 @@ function findFirstTsx(entries: FileEntry[]): string | null {
 }
 
 window.addEventListener("keydown", (e) => {
-  if (!e.metaKey && !e.ctrlKey) return;
-  if (e.key === "1") setViewMode("code");
-  if (e.key === "2") setViewMode("split");
-  if (e.key === "3") setViewMode("preview");
+  if (e.metaKey || e.ctrlKey) {
+    if (e.key === "1") setViewMode("code");
+    if (e.key === "2") setViewMode("split");
+    if (e.key === "3") setViewMode("preview");
+    if (e.key === "s" || e.key === "S") {
+      e.preventDefault();
+      if (state.activeFile) {
+        if (saveDebounce) {
+          clearTimeout(saveDebounce);
+          saveDebounce = null;
+        }
+        void flushSave(state.activeFile);
+      }
+    }
+    return;
+  }
 });
 
 void bootstrap();

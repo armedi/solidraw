@@ -47,12 +47,23 @@ export interface ProjectUiState {
   agentCollapsed: boolean;
 }
 
+export interface WriteProjectFileResult {
+  written: boolean;
+  normalizedContent?: string;
+}
+
+export interface DevSyncMetrics {
+  projectFileWrites: number;
+}
+
 export interface Bindings {
   getProjectRoot(): Promise<string>;
   openFolder(path?: string): Promise<string>;
   listProjectFiles(): Promise<FileEntry[]>;
   readProjectFile(path: string): Promise<string>;
-  writeProjectFile(path: string, content: string): Promise<void>;
+  writeProjectFile(path: string, content: string): Promise<WriteProjectFileResult>;
+  getDevSyncMetrics(): Promise<DevSyncMetrics>;
+  resetDevSyncMetrics(): Promise<void>;
   getPreviewUrl(): Promise<string>;
   patchJsxProp(req: PatchJsxPropRequest): Promise<PatchJsxPropResult>;
   reorderJsxSibling(req: {

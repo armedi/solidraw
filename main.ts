@@ -63,6 +63,8 @@ if (hasDesktop) {
       "listProjectFiles",
       "readProjectFile",
       "writeProjectFile",
+      "getDevSyncMetrics",
+      "resetDevSyncMetrics",
       "getPreviewUrl",
       "getDevServerLog",
       "getUiState",
@@ -143,8 +145,9 @@ async function handleApi(req: Request): Promise<Response> {
 
 function startHttpServer(handler: Deno.ServeHandler) {
   const hostname = "127.0.0.1";
+  const preferredPort = Number(Deno.env.get("SOLIDRAW_HTTP_PORT") ?? "8000");
   try {
-    return Deno.serve({ hostname, port: 8000 }, handler);
+    return Deno.serve({ hostname, port: preferredPort }, handler);
   } catch (error) {
     // `deno desktop` can already own port 8000 for the webview.
     if (!(error instanceof Deno.errors.AddrInUse)) throw error;

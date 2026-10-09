@@ -37,10 +37,21 @@ async function writeStructureEdit(
   return { ok: true, newContent: result.content!, line: result.line, column: result.column };
 }
 
+export type WriteProjectFileResult = {
+  written: boolean;
+  /** Disk text after save (when it differs from the client buffer). */
+  normalizedContent?: string;
+};
+
+export type DevSyncMetrics = {
+  projectFileWrites: number;
+};
+
 export type AppContext = {
   repoRoot: string;
   projectRoot: string;
   previewDev: DevServerHandle | null;
+  devSyncMetrics: DevSyncMetrics;
 };
 
 export function createContext(repoRoot: string, initialProject: string): AppContext {
@@ -48,6 +59,7 @@ export function createContext(repoRoot: string, initialProject: string): AppCont
     repoRoot,
     projectRoot: resolve(initialProject),
     previewDev: null,
+    devSyncMetrics: { projectFileWrites: 0 },
   };
 }
 
@@ -76,6 +88,7 @@ export const handlers = {
   async openFolder(ctx: AppContext, path: string) {
     if (!path) throw new Error("Folder path is required");
     ctx.projectRoot = resolve(path);
+    ctx.devSyncMetrics.projectFileWrites = 0;
     await restartPreviewDev(ctx);
     return ctx.projectRoot;
   },
@@ -86,16 +99,32 @@ export const handlers = {
 
   async readProjectFile(ctx: AppContext, relPath: string) {
     const full = resolveProjectPath(ctx.projectRoot, relPath);
+    if (/\.(tsx|jsx)$/i.test(relPath)) {
+      return await readJsxForEdit(full);
+    }
     return await Deno.readTextFile(full);
   },
 
-  async writeProjectFile(ctx: AppContext, relPath: string, content: string) {
+  async writeProjectFile(ctx: AppContext, relPath: string, content: string): Promise<WriteProjectFileResult> {
     const full = resolveProjectPath(ctx.projectRoot, relPath);
     let toWrite = content;
     if (/\.(tsx|jsx)$/i.test(relPath)) {
       toWrite = ensureStableJsxIds(content).content;
     }
-    await writeTextFileIfChanged(full, toWrite);
+    const written = await writeTextFileIfChanged(full, toWrite);
+    if (written) ctx.devSyncMetrics.projectFileWrites++;
+    return {
+      written,
+      normalizedContent: toWrite !== content ? toWrite : undefined,
+    };
+  },
+
+  async getDevSyncMetrics(ctx: AppContext): Promise<DevSyncMetrics> {
+    return { ...ctx.devSyncMetrics };
+  },
+
+  async resetDevSyncMetrics(ctx: AppContext) {
+    ctx.devSyncMetrics.projectFileWrites = 0;
   },
 
   async getPreviewUrl(ctx: AppContext) {

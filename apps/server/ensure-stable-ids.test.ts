@@ -21,3 +21,9 @@ Deno.test("ensureStableJsxIds is idempotent on its own output", () => {
   if (second.changed) throw new Error("second pass should not change source");
   if (second.content !== first.content) throw new Error("content drift on second pass");
 });
+
+Deno.test("ensureStableJsxIds mints fresh ids when source still lacks them (Monaco save loop risk)", () => {
+  const a = ensureStableJsxIds(sample).content;
+  const b = ensureStableJsxIds(sample).content;
+  if (a === b) throw new Error("expected different ids when re-running on raw source");
+});

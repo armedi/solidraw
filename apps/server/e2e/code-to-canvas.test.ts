@@ -9,6 +9,59 @@ import { scaffoldE2eProject, type E2eProjectPaths } from "./fixtures/scaffold.ts
 
 const repoRoot = "/workspace";
 
+function pickFreePort(): number {
+  const listener = Deno.listen({ hostname: "127.0.0.1", port: 0 });
+  const port = listener.addr.port;
+  listener.close();
+  return port;
+}
+
+async function waitForHealth(url: string, timeoutMs = 90_000) {
+  const base = url.replace(/\/$/, "");
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    try {
+      const res = await fetch(`${base}/health`);
+      if (res.ok) return;
+    } catch {
+      /* retry */
+    }
+    await new Promise((r) => setTimeout(r, 400));
+  }
+  throw new Error(`server not healthy at ${url}`);
+}
+
+async function withFullShellApp(
+  projectRoot: string,
+  fn: (ctx: { page: Page; shellUrl: string }) => Promise<void>,
+) {
+  const httpPort = String(pickFreePort());
+  const proc = new Deno.Command(Deno.execPath(), {
+    args: ["run", "-A", "--unstable-detect-cjs", "main.ts", projectRoot],
+    cwd: repoRoot,
+    stdout: "null",
+    stderr: "null",
+    env: { ...Deno.env.toObject(), SOLIDRAW_HTTP_PORT: httpPort },
+  }).spawn();
+
+  const shellUrl = `http://127.0.0.1:${httpPort}/`;
+  let browser: Browser | null = null;
+  try {
+    await waitForHealth(shellUrl, 120_000);
+    browser = await chromium.launch({ headless: true });
+    const page = await browser.newPage();
+    await fn({ page, shellUrl });
+  } finally {
+    if (browser) await browser.close();
+    try {
+      proc.kill("SIGTERM");
+      await proc.status;
+    } catch {
+      /* already dead */
+    }
+  }
+}
+
 async function rectXByStableId(page: Page, stableId: string): Promise<number | null> {
   return await page.evaluate((id) => {
     const ed = (window as unknown as {
@@ -154,26 +207,96 @@ async function readSyncMetrics(page: Page) {
 }
 
 Deno.test({
-  name: "e2e: one edit settles to a single remount/reconcile (no loop)",
+  name: "e2e: Monaco edit in full shell settles (1 write, 1 remount, no model loop)",
   ignore: Deno.env.get("SOLIDRAW_E2E") !== "1",
 }, async () => {
-  const projectRoot = await mkdtemp(join(tmpdir(), "solidraw-e2e-loop-"));
+  const projectRoot = await mkdtemp(join(tmpdir(), "solidraw-e2e-shell-loop-"));
   try {
     await scaffoldE2eProject(projectRoot);
 
-    await withPreviewProject(projectRoot, async ({ page, paths }) => {
-      await page.waitForTimeout(500);
-      await page.evaluate(() => {
+    await withFullShellApp(projectRoot, async ({ page, shellUrl }) => {
+      await page.goto(shellUrl, { waitUntil: "networkidle", timeout: 120_000 });
+      await page.waitForSelector(".monaco-editor", { timeout: 120_000 });
+
+      const previewFrame = page.frame({ url: /preview\.html/ });
+      if (!previewFrame) throw new Error("preview iframe missing");
+      await previewFrame.waitForFunction(
+        () => (window as unknown as { __solidrawEditor?: unknown }).__solidrawEditor,
+        { timeout: 120_000 },
+      );
+
+      await page.evaluate(() => fetch("/api/rpc", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ method: "resetDevSyncMetrics", args: [] }),
+      }));
+
+      await previewFrame.evaluate(() => {
         (window as unknown as { __solidrawResetSyncMetrics?: () => void }).__solidrawResetSyncMetrics?.();
       });
+      await page.evaluate(() => {
+        (window as unknown as { __solidrawShellResetMetrics?: () => void }).__solidrawShellResetMetrics?.();
+      });
 
+      const paths = {
+        childTsx: join(projectRoot, "src", "SceneRect.tsx"),
+      };
       const watcher = watchFileChanges(paths.childTsx);
-      const childOriginal = await readFile(paths.childTsx, "utf8");
-      await writeFile(paths.childTsx, childOriginal.replace(/x=\{42\}/, "x={120}"));
-      await waitForRectX(page, "e2e-child-rect", 120);
-      await page.waitForTimeout(3000);
 
-      const metrics = await readSyncMetrics(page);
+      await page.locator("button", { hasText: "SceneRect.tsx" }).click();
+      await page.waitForTimeout(400);
+
+      await page.evaluate(() => {
+        const fn = (window as unknown as {
+          __solidrawShellReplaceInEditor?: (s: string, r: string) => void;
+        }).__solidrawShellReplaceInEditor;
+        if (!fn) throw new Error("shell test hook missing");
+        fn("x={42}", "x={120}");
+      });
+
+      await previewFrame.waitForFunction(
+        () => {
+          const ed = (window as unknown as {
+            __solidrawEditor: {
+              getCurrentPageShapes: () => Array<{ meta?: Record<string, unknown>; x: number }>;
+            };
+          }).__solidrawEditor;
+          return ed.getCurrentPageShapes().some(
+            (s) => s.meta?.solidrawStableId === "e2e-child-rect" && Math.abs(s.x - 120) < 0.05,
+          );
+        },
+        { timeout: 20_000 },
+      );
+
+      await page.waitForTimeout(5000);
+
+      const metrics = await previewFrame.evaluate(() => {
+        const fn = (window as unknown as { __solidrawSyncMetrics?: () => Record<string, number> })
+          .__solidrawSyncMetrics;
+        return fn?.() ?? { remountCount: -1, reconcileCount: -1, sceneChangeEvents: -1 };
+      });
+
+      const shellMetrics = await page.evaluate(() => {
+        const fn = (window as unknown as { __solidrawShellMetrics?: () => { userModelChangeCount: number } })
+          .__solidrawShellMetrics;
+        return fn?.() ?? { userModelChangeCount: -1 };
+      });
+
+      const rpcRes = await page.evaluate(async () => {
+        const res = await fetch("/api/rpc", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ method: "getDevSyncMetrics", args: [] }),
+        });
+        const json = await res.json();
+        return json.result as { projectFileWrites: number };
+      });
+
+      watcher.stop();
+
+      if (rpcRes.projectFileWrites !== 1) {
+        throw new Error(`expected 1 project file write, got ${rpcRes.projectFileWrites}`);
+      }
       if (metrics.remountCount !== 1) {
         throw new Error(`expected 1 remount, got ${metrics.remountCount}`);
       }
@@ -183,13 +306,67 @@ Deno.test({
       if (metrics.reconcileCount !== 1) {
         throw new Error(`expected 1 reconcile after reset, got ${metrics.reconcileCount}`);
       }
+      if (shellMetrics.userModelChangeCount !== 1) {
+        throw new Error(
+          `expected 1 user Monaco model change, got ${shellMetrics.userModelChangeCount}`,
+        );
+      }
       const fileEvents = watcher.count();
-      watcher.stop();
-      if (fileEvents > 8) {
+      if (fileEvents > 4) {
         throw new Error(`fs change storm on child file (${fileEvents} events) — likely write loop`);
       }
+    });
+  } finally {
+    await rm(projectRoot, { recursive: true, force: true });
+  }
+});
 
-      await writeFile(paths.childTsx, childOriginal);
+Deno.test({
+  name: "e2e: explicit save (Cmd+S) in shell after Monaco edit — single write",
+  ignore: Deno.env.get("SOLIDRAW_E2E") !== "1",
+}, async () => {
+  const projectRoot = await mkdtemp(join(tmpdir(), "solidraw-e2e-shell-save-"));
+  try {
+    await scaffoldE2eProject(projectRoot);
+
+    await withFullShellApp(projectRoot, async ({ page, shellUrl }) => {
+      await page.goto(shellUrl, { waitUntil: "networkidle", timeout: 120_000 });
+      await page.waitForSelector(".monaco-editor", { timeout: 120_000 });
+
+      await page.evaluate(() => fetch("/api/rpc", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ method: "resetDevSyncMetrics", args: [] }),
+      }));
+
+      await page.locator("button", { hasText: "SceneRect.tsx" }).click();
+      await page.waitForTimeout(400);
+
+      await page.evaluate(() => {
+        (window as unknown as { __solidrawShellResetMetrics?: () => void }).__solidrawShellResetMetrics?.();
+        const fn = (window as unknown as {
+          __solidrawShellReplaceInEditor?: (s: string, r: string) => void;
+        }).__solidrawShellReplaceInEditor;
+        fn!("x={42}", "x={99}");
+      });
+
+      await page.waitForTimeout(200);
+      await page.keyboard.press("Control+S");
+      await page.waitForTimeout(5000);
+
+      const rpcRes = await page.evaluate(async () => {
+        const res = await fetch("/api/rpc", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ method: "getDevSyncMetrics", args: [] }),
+        });
+        const json = await res.json();
+        return json.result as { projectFileWrites: number };
+      });
+
+      if (rpcRes.projectFileWrites !== 1) {
+        throw new Error(`expected 1 explicit save write, got ${rpcRes.projectFileWrites}`);
+      }
     });
   } finally {
     await rm(projectRoot, { recursive: true, force: true });
