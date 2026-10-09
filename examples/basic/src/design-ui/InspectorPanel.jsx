@@ -55,7 +55,9 @@ function shapeSnapshot(shape) {
     text: shape.type === "text" ? richTextToPlain(p.richText) : "",
     fontSize: String(p.size ?? "m"),
     name: String(p.name ?? ""),
-    r: Number(shape.meta?.solidrawRadius ?? 0),
+    r: Number(
+      shape.props?.r ?? shape.meta?.solidrawRadius ?? 0,
+    ),
   };
 }
 
@@ -120,7 +122,7 @@ export function InspectorPanel({ editor, collapsed }) {
 
   const snap = shapeSnapshot(selected);
   const isText = selected.type === "text" || tag === "text";
-  const isGeo = selected.type === "geo" || tag === "rect";
+  const isGeo = selected.type === "geo" || selected.type === "solidraw-rect" || tag === "rect";
 
   return (
     <aside className="design-panel right">

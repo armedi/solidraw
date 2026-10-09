@@ -206,6 +206,18 @@ async function openFile(relPath: string) {
   editor.setModel(model);
 }
 
+function applyFullFileToMonaco(rel: string, content: string) {
+  const model = state.models.get(rel);
+  if (!model || model.getValue() === content) return;
+  suppressModelSync = true;
+  model.pushEditOperations(
+    editor.getSelections(),
+    [{ range: model.getFullModelRange(), text: content }],
+    () => null,
+  );
+  suppressModelSync = false;
+}
+
 function applyCanvasPatches(source: SolidrawSource, props: Record<string, string | number | boolean>) {
   const rel = normalizeFile(source.file);
   const model = state.models.get(rel);
@@ -225,18 +237,7 @@ function applyCanvasPatches(source: SolidrawSource, props: Record<string, string
         if (result.locked) showLocked(`Locked: ${prop} is computed in source`);
         continue;
       }
-      if (result.newContent && model) {
-        suppressModelSync = true;
-        const full = model.getValue();
-        if (full !== result.newContent) {
-          model.pushEditOperations(
-            editor.getSelections(),
-            [{ range: model.getFullModelRange(), text: result.newContent }],
-            () => null,
-          );
-        }
-        suppressModelSync = false;
-      }
+      if (result.newContent) applyFullFileToMonaco(rel, result.newContent);
     }
   })();
 }
@@ -259,6 +260,50 @@ function onPreviewMessage(ev: MessageEvent) {
   }
   if (data.type === "solidraw:inspect-request") {
     void handleInspectRequest(data as { id: number; source: SolidrawSource });
+  }
+  if (data.type === "solidraw:structure-request") {
+    void handleStructureRequest(data as { id: number; method: string; args: Record<string, unknown> });
+  }
+}
+
+async function handleStructureRequest(msg: {
+  id: number;
+  method: string;
+  args: Record<string, unknown>;
+}) {
+  const bindingsApi = bindings as Record<string, (...a: unknown[]) => Promise<unknown>>;
+  const fn = bindingsApi[msg.method];
+  const iframe = document.querySelector("iframe.preview-frame") as HTMLIFrameElement | null;
+  if (!fn) {
+    iframe?.contentWindow?.postMessage(
+      { type: "solidraw:structure-response", id: msg.id, result: { ok: false, error: "Unknown method" } },
+      "*",
+    );
+    return;
+  }
+  try {
+    const result = (await fn(msg.args)) as { ok: boolean; newContent?: string; locked?: boolean; error?: string };
+    if (result.ok && result.newContent && typeof msg.args.file === "string") {
+      const rel = normalizeFile(msg.args.file as string);
+      await openFile(rel);
+      applyFullFileToMonaco(rel, result.newContent);
+    }
+    if (!result.ok && result.locked) {
+      showLocked(result.error ?? "Structure edit locked in source");
+    }
+    iframe?.contentWindow?.postMessage(
+      { type: "solidraw:structure-response", id: msg.id, result },
+      "*",
+    );
+  } catch (e) {
+    iframe?.contentWindow?.postMessage(
+      {
+        type: "solidraw:structure-response",
+        id: msg.id,
+        result: { ok: false, error: e instanceof Error ? e.message : String(e) },
+      },
+      "*",
+    );
   }
 }
 

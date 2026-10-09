@@ -41,7 +41,7 @@ function parseSource(raw: unknown): SolidrawSourceMeta | undefined {
 function shapeTypeForElement(type: string): string | null {
   switch (type.toLowerCase()) {
     case "rect":
-      return "geo";
+      return "solidraw-rect";
     case "text":
       return "text";
     case "frame":
@@ -87,27 +87,24 @@ function createShapeForNode(node: SolidrawNode, parentId: TLShapeId) {
 
     const rotation = Number(node.props.rotation ?? 0) * (Math.PI / 180);
 
-    if (tldType === "geo") {
+    if (tldType === "solidraw-rect") {
       const color = String(node.props.color ?? "blue");
       const fill = String(node.props.fill ?? "semi");
+      const r = Number(node.props.r ?? 0);
       editorRef!.createShape({
         ...base,
         rotation,
+        meta: {
+          ...base.meta,
+          solidrawRadius: r,
+        },
         props: {
-          geo: "rectangle",
           w,
           h,
+          r,
           dash: String(node.props.dash ?? node.props.stroke ?? "draw"),
           color,
           fill,
-          size: "m",
-          font: "draw",
-          align: "middle",
-          verticalAlign: "middle",
-          url: "",
-          scale: 1,
-          growY: 0,
-          richText: toRichText(""),
         },
       });
     } else if (tldType === "text") {
@@ -155,10 +152,11 @@ function updateShapeForNode(node: SolidrawNode) {
   const rotation = Number(node.props.rotation ?? 0) * (Math.PI / 180);
 
   runBatch(() => {
-    if (shape.type === "geo") {
+    if (shape.type === "solidraw-rect") {
+      const r = Number(node.props.r ?? shape.meta?.solidrawRadius ?? (shape.props as { r?: number }).r ?? 0);
       editorRef!.updateShape({
         id: node.shapeId!,
-        type: "geo",
+        type: "solidraw-rect",
         x,
         y,
         rotation,
@@ -166,11 +164,13 @@ function updateShapeForNode(node: SolidrawNode) {
           ...shape.meta,
           solidrawSource: String(node.props["data-solidraw-source"] ?? shape.meta?.solidrawSource ?? ""),
           solidrawTag: node.type.toLowerCase(),
+          solidrawRadius: r,
         },
         props: {
           ...(shape.props as object),
           w,
           h,
+          r,
           color: String(node.props.color ?? (shape.props as { color?: string }).color ?? "blue"),
           fill: String(node.props.fill ?? (shape.props as { fill?: string }).fill ?? "semi"),
           dash: String(node.props.dash ?? node.props.stroke ?? (shape.props as { dash?: string }).dash ?? "draw"),

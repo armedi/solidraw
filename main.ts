@@ -31,6 +31,12 @@ if (hasDesktop) {
     "saveUiState",
     "patchJsxProp",
     "inspectJsxElement",
+    "inspectJsxElementLayout",
+    "reorderJsxSibling",
+    "reorderJsxChildren",
+    "insertJsxChild",
+    "deleteJsxElement",
+    "moveJsxToParent",
   ] as HandlerName[]) {
     win.bind(name, (...args: unknown[]) => dispatchHandler(ctx, name, args));
   }

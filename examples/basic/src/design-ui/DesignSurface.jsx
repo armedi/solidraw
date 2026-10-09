@@ -9,6 +9,7 @@ import { wireCanvasToCode } from "../canvas-sync";
 import { LayersPanel } from "./LayersPanel.jsx";
 import { Toolbar } from "./Toolbar.jsx";
 import { InspectorPanel } from "./InspectorPanel.jsx";
+import { SolidrawRectUtil } from "./SolidrawRectUtil.jsx";
 
 const SOLIDRAW_PREFIX = "shape:solidraw-";
 
@@ -37,6 +38,7 @@ export function DesignSurface() {
         <div className="design-canvas">
           <Tldraw
             hideUi
+            shapeUtils={[SolidrawRectUtil]}
             persistenceKey={window.self === window.top ? "solidraw-basic-preview" : undefined}
             onMount={(ed) => {
               setEd(ed);

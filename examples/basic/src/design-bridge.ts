@@ -1,4 +1,4 @@
-import type { SolidrawSource } from "../../../bindings.d.ts";
+import type { SolidrawSource, StructureEditResult } from "../../../bindings.d.ts";
 
 export type PatchProps = Record<string, string | number | boolean>;
 
@@ -20,13 +20,25 @@ export type InspectResponse = {
 let inspectSeq = 0;
 const inspectWaiters = new Map<number, (r: InspectResponse) => void>();
 
+let structureSeq = 0;
+const structureWaiters = new Map<number, (r: StructureEditResult) => void>();
+
 window.addEventListener("message", (ev) => {
   const data = ev.data;
-  if (!data || data.type !== "solidraw:inspect-response") return;
-  const cb = inspectWaiters.get(data.id);
-  if (cb) {
-    inspectWaiters.delete(data.id);
-    cb(data.result as InspectResponse);
+  if (!data || typeof data !== "object") return;
+  if (data.type === "solidraw:inspect-response") {
+    const cb = inspectWaiters.get(data.id);
+    if (cb) {
+      inspectWaiters.delete(data.id);
+      cb(data.result as InspectResponse);
+    }
+  }
+  if (data.type === "solidraw:structure-response") {
+    const cb = structureWaiters.get(data.id);
+    if (cb) {
+      structureWaiters.delete(data.id);
+      cb(data.result as StructureEditResult);
+    }
   }
 });
 
@@ -42,6 +54,91 @@ export function inspectJsx(source: SolidrawSource): Promise<InspectResponse> {
       }
     }, 8000);
   });
+}
+
+export function requestStructure(
+  method: string,
+  args: Record<string, unknown>,
+): Promise<StructureEditResult> {
+  const id = ++structureSeq;
+  return new Promise((resolve) => {
+    structureWaiters.set(id, resolve);
+    window.parent.postMessage({ type: "solidraw:structure-request", id, method, args }, "*");
+    setTimeout(() => {
+      if (structureWaiters.has(id)) {
+        structureWaiters.delete(id);
+        resolve({ ok: false, error: "Structure edit timed out" });
+      }
+    }, 8000);
+  });
+}
+
+export function reorderJsxSibling(source: SolidrawSource, direction: "up" | "down") {
+  return requestStructure("reorderJsxSibling", {
+    file: source.file,
+    line: source.line,
+    column: source.column,
+    direction,
+  });
+}
+
+export function reorderJsxChildren(
+  file: string,
+  parentLine: number,
+  parentColumn: number,
+  orderedKeys: string[],
+) {
+  return requestStructure("reorderJsxChildren", {
+    file,
+    parentLine,
+    parentColumn,
+    orderedKeys,
+  });
+}
+
+export function insertJsxChild(
+  file: string,
+  parentLine: number,
+  parentColumn: number,
+  tag: string,
+  props: PatchProps,
+) {
+  return requestStructure("insertJsxChild", { file, parentLine, parentColumn, tag, props });
+}
+
+export function deleteJsxElement(source: SolidrawSource) {
+  return requestStructure("deleteJsxElement", {
+    file: source.file,
+    line: source.line,
+    column: source.column,
+  });
+}
+
+export function moveJsxToParent(source: SolidrawSource, parent: SolidrawSource) {
+  return requestStructure("moveJsxToParent", {
+    file: source.file,
+    line: source.line,
+    column: source.column,
+    parentLine: parent.line,
+    parentColumn: parent.column,
+  });
+}
+
+export function inspectJsxLayout(source: SolidrawSource) {
+  return requestStructure("inspectJsxElementLayout", {
+    file: source.file,
+    line: source.line,
+    column: source.column,
+  }) as Promise<
+    | {
+        ok: true;
+        parentLine: number;
+        parentColumn: number;
+        childrenLocked: boolean;
+        siblings: Array<{ line: number; column: number; key: string; tag: string }>;
+      }
+    | { ok: false; error: string }
+  >;
 }
 
 export function richTextToPlain(richText: unknown): string {

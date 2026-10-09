@@ -1,6 +1,6 @@
 /* @jsxImportSource react */
 import React, { useEffect, useMemo, useState } from "react";
-import { postSelect } from "../design-bridge";
+import { inspectJsxLayout, postSelect, reorderJsxSibling } from "../design-bridge";
 import { metaFromShape } from "../canvas-sync";
 
 function buildTree(shapes) {
@@ -21,19 +21,35 @@ function layerLabel(shape) {
   const tag = String(shape.meta?.solidrawTag ?? shape.type);
   const name = String(shape.meta?.solidrawName ?? "");
   if (name) return `${tag} · ${name}`;
-  if (shape.type === "geo") {
+  if (shape.type === "solidraw-rect" || shape.type === "geo") {
     const p = shape.props;
     return `${tag} · ${Math.round(p.w ?? 0)}×${Math.round(p.h ?? 0)}`;
   }
   return tag;
 }
 
-function LayerRow({ node, editor, selectedIds, collapsed, onToggle, hoverId, setHoverId }) {
+function LayerRow({ node, editor, selectedIds, collapsed, onToggle, hoverId, setHoverId, lockMap, setLockMap }) {
   const { shape, depth, children } = node;
   const id = String(shape.id);
   const hasKids = children.length > 0;
   const isCollapsed = collapsed.has(id);
   const source = metaFromShape(shape.meta);
+  const locked = source ? lockMap[source.id] : false;
+
+  useEffect(() => {
+    if (!source || lockMap[source.id] !== undefined) return;
+    void inspectJsxLayout(source).then((res) => {
+      if (res.ok && "childrenLocked" in res) {
+        const locked = res.childrenLocked || res.ownChildrenLocked;
+        setLockMap((prev) => ({ ...prev, [source.id]: locked }));
+      }
+    });
+  }, [source?.id]);
+
+  const reorder = (direction) => {
+    if (!source || locked) return;
+    void reorderJsxSibling(source, direction);
+  };
 
   return (
     <>
@@ -63,6 +79,24 @@ function LayerRow({ node, editor, selectedIds, collapsed, onToggle, hoverId, set
           {hasKids ? (isCollapsed ? "▸" : "▾") : " "}
         </span>
         <span className="label">{layerLabel(shape)}</span>
+        {source && (
+          <span className="layer-actions" onClick={(e) => e.stopPropagation()}>
+            {locked ? (
+              <span className="layer-lock" title="Children are dynamic in source (e.g. &lt;For&gt;) — reorder locked">
+                🔒
+              </span>
+            ) : (
+              <>
+                <button type="button" title="Move up (JSX)" onClick={() => reorder("up")}>
+                  ▲
+                </button>
+                <button type="button" title="Move down (JSX)" onClick={() => reorder("down")}>
+                  ▼
+                </button>
+              </>
+            )}
+          </span>
+        )}
       </div>
       {hasKids &&
         !isCollapsed &&
@@ -76,6 +110,8 @@ function LayerRow({ node, editor, selectedIds, collapsed, onToggle, hoverId, set
             onToggle={onToggle}
             hoverId={hoverId}
             setHoverId={setHoverId}
+            lockMap={lockMap}
+            setLockMap={setLockMap}
           />
         ))}
     </>
@@ -87,6 +123,7 @@ export function LayersPanel({ editor, collapsed }) {
   const [hoverId, setHoverId] = useState(null);
   const [shapes, setShapes] = useState([]);
   const [selectedIds, setSelectedIds] = useState(() => new Set());
+  const [lockMap, setLockMap] = useState({});
 
   useEffect(() => {
     const sync = () => {
@@ -130,6 +167,8 @@ export function LayersPanel({ editor, collapsed }) {
             }}
             hoverId={hoverId}
             setHoverId={setHoverId}
+            lockMap={lockMap}
+            setLockMap={setLockMap}
           />
         ))}
       </div>

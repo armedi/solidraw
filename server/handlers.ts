@@ -8,7 +8,32 @@ import {
 } from "./project-dev.ts";
 import { patchJsxAttribute } from "./patch-jsx.ts";
 import { inspectJsxElement } from "./inspect-jsx.ts";
+import { inspectJsxElementLayout } from "./inspect-jsx-layout.ts";
+import {
+  deleteJsxElement,
+  insertJsxChild,
+  moveJsxToParent,
+  reorderJsxChildrenByKeys,
+  reorderJsxSibling,
+} from "./jsx-structure.ts";
 import { loadUiState, saveUiState } from "./ui-state.ts";
+
+export type StructureWriteResult =
+  | { ok: true; newContent: string; line?: number; column?: number }
+  | { ok: false; error: string; locked?: boolean };
+
+async function writeStructureEdit(
+  ctx: AppContext,
+  relPath: string,
+  result: { ok: boolean; content?: string; error?: string; locked?: boolean; line?: number; column?: number },
+): Promise<StructureWriteResult> {
+  if (!result.ok) {
+    return { ok: false, error: result.error ?? "Structure edit failed", locked: result.locked };
+  }
+  const full = resolveProjectPath(ctx.projectRoot, relPath);
+  await Deno.writeTextFile(full, result.content!);
+  return { ok: true, newContent: result.content!, line: result.line, column: result.column };
+}
 
 export type AppContext = {
   repoRoot: string;
@@ -105,6 +130,100 @@ export const handlers = {
     }
     await Deno.writeTextFile(full, result.content);
     return { ok: true as const, newContent: result.content };
+  },
+
+  async inspectJsxElementLayout(
+    ctx: AppContext,
+    req: { file: string; line: number; column: number },
+  ) {
+    const rel = normalizeProjectFile(ctx, req.file);
+    const full = resolveProjectPath(ctx.projectRoot, rel);
+    const content = await Deno.readTextFile(full);
+    return inspectJsxElementLayout(content, req.line, req.column);
+  },
+
+  async reorderJsxSibling(
+    ctx: AppContext,
+    req: { file: string; line: number; column: number; direction: "up" | "down" },
+  ) {
+    const rel = normalizeProjectFile(ctx, req.file);
+    const full = resolveProjectPath(ctx.projectRoot, rel);
+    const content = await Deno.readTextFile(full);
+    const result = reorderJsxSibling(content, req.line, req.column, req.direction);
+    return writeStructureEdit(ctx, rel, result);
+  },
+
+  async reorderJsxChildren(
+    ctx: AppContext,
+    req: { file: string; parentLine: number; parentColumn: number; orderedKeys: string[] },
+  ) {
+    const rel = normalizeProjectFile(ctx, req.file);
+    const full = resolveProjectPath(ctx.projectRoot, rel);
+    const content = await Deno.readTextFile(full);
+    const result = reorderJsxChildrenByKeys(
+      content,
+      req.parentLine,
+      req.parentColumn,
+      req.orderedKeys,
+    );
+    return writeStructureEdit(ctx, rel, result);
+  },
+
+  async insertJsxChild(
+    ctx: AppContext,
+    req: {
+      file: string;
+      parentLine: number;
+      parentColumn: number;
+      tag: string;
+      props: Record<string, string | number | boolean>;
+    },
+  ) {
+    const rel = normalizeProjectFile(ctx, req.file);
+    const full = resolveProjectPath(ctx.projectRoot, rel);
+    const content = await Deno.readTextFile(full);
+    const result = insertJsxChild(
+      content,
+      req.parentLine,
+      req.parentColumn,
+      req.tag,
+      req.props,
+    );
+    return writeStructureEdit(ctx, rel, result);
+  },
+
+  async deleteJsxElement(
+    ctx: AppContext,
+    req: { file: string; line: number; column: number },
+  ) {
+    const rel = normalizeProjectFile(ctx, req.file);
+    const full = resolveProjectPath(ctx.projectRoot, rel);
+    const content = await Deno.readTextFile(full);
+    const result = deleteJsxElement(content, req.line, req.column);
+    return writeStructureEdit(ctx, rel, result);
+  },
+
+  async moveJsxToParent(
+    ctx: AppContext,
+    req: {
+      file: string;
+      line: number;
+      column: number;
+      parentLine: number;
+      parentColumn: number;
+    },
+  ) {
+    const rel = normalizeProjectFile(ctx, req.file);
+    const full = resolveProjectPath(ctx.projectRoot, rel);
+    const content = await Deno.readTextFile(full);
+    const result = moveJsxToParent(
+      content,
+      req.line,
+      req.column,
+      req.parentLine,
+      req.parentColumn,
+    );
+    return writeStructureEdit(ctx, rel, result);
   },
 };
 

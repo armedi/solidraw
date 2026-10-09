@@ -21,6 +21,15 @@ export interface PatchJsxPropResult {
   newContent?: string;
 }
 
+export interface StructureEditResult {
+  ok: boolean;
+  error?: string;
+  locked?: boolean;
+  newContent?: string;
+  line?: number;
+  column?: number;
+}
+
 export interface FileEntry {
   name: string;
   path: string;
@@ -42,6 +51,48 @@ export interface Bindings {
   writeProjectFile(path: string, content: string): Promise<void>;
   getPreviewUrl(): Promise<string>;
   patchJsxProp(req: PatchJsxPropRequest): Promise<PatchJsxPropResult>;
+  reorderJsxSibling(req: {
+    file: string;
+    line: number;
+    column: number;
+    direction: "up" | "down";
+  }): Promise<StructureEditResult>;
+  reorderJsxChildren(req: {
+    file: string;
+    parentLine: number;
+    parentColumn: number;
+    orderedKeys: string[];
+  }): Promise<StructureEditResult>;
+  insertJsxChild(req: {
+    file: string;
+    parentLine: number;
+    parentColumn: number;
+    tag: string;
+    props: Record<string, string | number | boolean>;
+  }): Promise<StructureEditResult>;
+  deleteJsxElement(req: {
+    file: string;
+    line: number;
+    column: number;
+  }): Promise<StructureEditResult>;
+  moveJsxToParent(req: {
+    file: string;
+    line: number;
+    column: number;
+    parentLine: number;
+    parentColumn: number;
+  }): Promise<StructureEditResult>;
+  inspectJsxElementLayout(req: Pick<SolidrawSource, "file" | "line" | "column">): Promise<
+    | {
+        ok: true;
+        parentLine: number;
+        parentColumn: number;
+        childrenLocked: boolean;
+        ownChildrenLocked: boolean;
+        siblings: Array<{ line: number; column: number; key: string; tag: string }>;
+      }
+    | { ok: false; error: string }
+  >;
   inspectJsxElement(req: Pick<SolidrawSource, "file" | "line" | "column">): Promise<{
     ok: boolean;
     tag?: string;

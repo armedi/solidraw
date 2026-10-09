@@ -166,6 +166,33 @@
   white-space: nowrap;
 }
 
+.layer-row .layer-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex: none;
+  opacity: 0.55;
+}
+
+.layer-row:hover .layer-actions {
+  opacity: 1;
+}
+
+.layer-row .layer-actions button {
+  border: none;
+  background: transparent;
+  color: var(--d-fg);
+  cursor: pointer;
+  padding: 0 3px;
+  font-size: 10px;
+  line-height: 1;
+}
+
+.layer-row .layer-lock {
+  font-size: 11px;
+  opacity: 0.85;
+}
+
 .inspector-section {
   padding: 8px;
   border-bottom: 1px solid var(--d-border);

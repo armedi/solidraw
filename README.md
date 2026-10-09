@@ -35,8 +35,10 @@ flowchart LR
     Main[main.ts Deno.serve]
     Bindings[win.bind bindings]
     Patch[recast JSX patch]
+    Structure[recast JSX structure]
     Main --> Bindings
     Bindings --> Patch
+    Bindings --> Structure
   end
   subgraph shellUI [Shell Vite app]
     Monaco[Monaco editor]
@@ -55,9 +57,10 @@ flowchart LR
   Main --> shellUI
   Main --> Vite
   Layout -->|iframe| Preview
-  Preview -->|postMessage patch| Layout
+  Preview -->|postMessage patch / structure| Layout
   Layout --> Bindings
   Patch -->|write + Monaco edit| Monaco
+  Structure -->|write + Monaco edit| Monaco
 ```
 
 | Piece | Role |
@@ -65,9 +68,10 @@ flowchart LR
 | `main.ts` | `Deno.serve` proxies the shell UI, registers `win.bind` handlers (or `/api/rpc` in browser dev), starts the project Vite server. |
 | `app/` | Monaco + file tree, split/splitter, view modes, agent placeholder, dev log drawer. |
 | `packages/vite-plugin-solid-source/` | Babel transform adds `data-solidraw-source="file:line:column"` on each JSX opening tag. |
-| `packages/solid-tldraw-renderer/` | Solid `createRenderer` → tldraw `createShape` / `updateShape` / `deleteShapes` (batched in `editor.run`); aliased as `solid-js/universal` for compiled JSX. |
+| `packages/solid-tldraw-renderer/` | Solid `createRenderer` → tldraw shapes (`solidraw-rect`, `frame`, `text`); batched in `editor.run`. |
 | `examples/basic/` | Demo Solid scene (`frame`, `rect`, `text`) and `preview.html` entry mounting tldraw + Solid. |
-| `server/patch-jsx.ts` | Canvas → code: recast + Babel TSX, updates literal props only; computed expressions stay locked. |
+| `server/patch-jsx.ts` | Canvas → code: literal prop updates via recast. |
+| `server/jsx-structure.ts` | Reorder / insert / delete / reparent JSX siblings (literal layout trees only). |
 
 ### Desktop choice: `deno desktop` (Deno 2.9+)
 
@@ -82,9 +86,11 @@ If `Deno.BrowserWindow` is unavailable (plain `deno run`), the app falls back to
 ## Canvas ↔ code behavior (PoC)
 
 - **Code → canvas:** edit `App.tsx` in Monaco; Vite HMR reloads the preview; the universal renderer updates tldraw shapes.
-- **Canvas → code:** drag/resize a mapped shape; on pointer-up, the preview posts `solidraw:patch` with source location + `x/y/w/h`; the shell calls `patchJsxProp`, writes disk, and applies a Monaco `pushEditOperations` edit (undoable).
-- **Selection → editor:** selecting a shape sends `solidraw:select`; the shell reveals the JSX line (bonus).
-- **Computed props:** patching `x={a + 1}` returns `locked`; the shell shows a toast.
+- **Canvas → code (props):** drag/resize a mapped shape; on pointer-up, the preview posts `solidraw:patch`; the shell calls `patchJsxProp`, writes disk, and applies an undoable Monaco full-buffer edit.
+- **Canvas ↔ code (structure):** layer ▲/▼, z-order (index) changes, toolbar create/delete, and reparenting another frame post `solidraw:structure-request` → `reorderJsxSibling` / `reorderJsxChildren` / `insertJsxChild` / `deleteJsxElement` / `moveJsxToParent` with the same Monaco write path.
+- **Selection → editor:** selecting a shape sends `solidraw:select`; the shell reveals the JSX line.
+- **Computed / dynamic children:** non-`frame`/`rect`/`text` siblings (e.g. `<For>`) lock reorder/insert; layers show a lock icon.
+- **Corner radius:** `r` on `<rect>` renders via custom `solidraw-rect` shape (SVG `rx`/`ry`) and round-trips through the inspector.
 
 ## Layout & persistence
 
@@ -94,7 +100,7 @@ If `Deno.BrowserWindow` is unavailable (plain `deno run`), the app falls back to
 
 ## Agent-ready edit path
 
-All file mutations go through `server/handlers.ts` → `patchJsxProp` / `writeProjectFile`. A future agent should call the same bindings (or handlers) so Monaco, disk, Vite HMR, and the canvas stay in sync.
+All file mutations go through `server/handlers.ts` (`patchJsxProp`, structure handlers, `writeProjectFile`). A future agent should call the same bindings so Monaco, disk, Vite HMR, and the canvas stay in sync.
 
 ## Figma-style preview chrome
 
@@ -102,32 +108,35 @@ The preview iframe (`preview.html`) hides tldraw’s default UI (`hideUi`) and w
 
 | Region | Role |
 |--------|------|
-| **Layers** (left) | Tree of Solid-mapped shapes (frames → children), select, hover hint, collapse |
-| **Toolbar** (top) | Select / frame / rect / text tools, zoom −/+ and fit, zoom % |
-| **Canvas** (center) | tldraw renderer (Solid scene) |
-| **Design** (right) | Inspector: X/Y/W/H, rotation, fill/stroke, text, frame name; scrub labels on numeric fields |
-
-All inspector edits and canvas drags go through the same **`solidraw:patch` → `patchJsxProp`** path as before. Computed JSX props show as **locked** (click label to reveal source in Monaco). Inline canvas text editing syncs to the `text="..."` attribute when editing finishes.
-
-**Note:** Layer **reorder** does not rewrite JSX sibling order yet. Corner **`r`** is stored in source but not drawn on tldraw geo rects. New shapes from toolbar tools are not inserted into source (tools switch tldraw mode only).
+| **Layers** (left) | Tree of Solid-mapped shapes; ▲/▼ reorder JSX siblings; lock when children are dynamic |
+| **Toolbar** (top) | Select / frame / rect / text tools, zoom −/+ and fit |
+| **Canvas** (center) | tldraw + Solid scene (`solidraw-rect` for rounded rects) |
+| **Design** (right) | Inspector including **Radius** (`r`) |
 
 ## Known limitations (PoC)
 
-- Monaco only (not `@codingame/monaco-vscode-api`) — file tree, tabs-lite via open files, TS from Monaco.
+- Monaco only (not `@codingame/monaco-vscode-api`).
 - Native **folder picker** not wired; path prompt / CLI arg only.
-- Elements: `frame`, `rect`, `text` only; no rich tldraw styling props in code yet.
-- Layer reorder in the panel does not update JSX order.
-- Toolbar create tools do not insert new JSX nodes.
+- Elements: `frame`, `rect`, `text` only in the layout AST helpers.
+- Layer **drag-and-drop** reorder in the panel is not implemented (use ▲/▼ or canvas z-order).
+- Toolbar create briefly adds an orphan tldraw shape, then removes it after JSX insert + HMR (possible single-frame flicker).
+- Reparenting only syncs when tldraw changes `parentId` to another mapped frame.
 - No multi-file component graph; mapping is per JSX opening tag.
 - `deno desktop` requires Deno 2.9+; Linux CI often runs browser dev mode only.
-- tldraw runs in **React** inside the preview iframe; Solid runs via the universal renderer alongside it (expected).
+- tldraw runs in **React** inside the preview iframe; Solid runs via the universal renderer alongside it.
 
 ## Tests
 
 ```bash
-deno test -A --no-check server/patch-jsx.test.ts
+deno test -A --no-check server/patch-jsx.test.ts server/jsx-structure.test.ts
 ```
 
 ## Screenshots
 
-See PR artifacts (`solidraw_shell_split.png`, demo video if captured).
+PoC demos (PR artifacts):
+
+- `solidraw_layer_reorder.png` — Layers ▲/▼ reorder vs Monaco sibling order
+- `solidraw_create_rect.png` — Toolbar rect → new JSX node in `App.tsx`
+- `solidraw_corner_radius.png` — `r` prop visible on canvas + inspector
+
+See also `solidraw_shell_split.png` from the initial shell walkthrough.
