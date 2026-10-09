@@ -2,6 +2,7 @@ export type SolidrawSyncMetrics = {
   remountCount: number;
   reconcileCount: number;
   sceneChangeEvents: number;
+  fullPageReloadCount: number;
 };
 
 function metricsStore(): SolidrawSyncMetrics {
@@ -11,6 +12,7 @@ function metricsStore(): SolidrawSyncMetrics {
       remountCount: 0,
       reconcileCount: 0,
       sceneChangeEvents: 0,
+      fullPageReloadCount: 0,
     };
   }
   return win.__solidrawSyncMetricsStore;
@@ -25,6 +27,11 @@ export function resetSolidrawSyncMetrics() {
   m.remountCount = 0;
   m.reconcileCount = 0;
   m.sceneChangeEvents = 0;
+  m.fullPageReloadCount = 0;
+}
+
+export function bumpFullPageReload() {
+  metricsStore().fullPageReloadCount++;
 }
 
 export function bumpRemount() {

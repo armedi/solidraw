@@ -1,13 +1,9 @@
-import { ensureStableJsxIds, parseAst } from "./jsx-locator.ts";
+import { ensureStableJsxIds, validateJsxSource } from "./jsx-locator.ts";
 import { writeTextFileIfChanged } from "./project-file-write.ts";
 
 const opQueues = new Map<string, Promise<unknown>>();
 
-export function validateJsxSource(source: string): { ok: true } | { ok: false; error: string } {
-  const parsed = parseAst(source);
-  if (parsed.error) return { ok: false, error: parsed.error };
-  return { ok: true };
-}
+export { validateJsxSource } from "./jsx-locator.ts";
 
 function isJsxPath(fullPath: string): boolean {
   return /\.(tsx|jsx)$/i.test(fullPath);

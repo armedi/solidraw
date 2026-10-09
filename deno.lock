@@ -12,6 +12,10 @@
     "npm:@types/react@18.3.1": "18.3.1",
     "npm:@types/react@^18.3.12": "18.3.31",
     "npm:@vitejs/plugin-react@4.7.0": "4.7.0_vite@6.3.5",
+    "npm:acorn-jsx@5.3.2": "5.3.2_acorn@8.15.0",
+    "npm:acorn-jsx@^5.3.2": "5.3.2_acorn@8.15.0",
+    "npm:acorn@8.15.0": "8.15.0",
+    "npm:acorn@^8.15.0": "8.15.0",
     "npm:monaco-editor@~0.52.2": "0.52.2",
     "npm:playwright@1.52.0": "1.52.0",
     "npm:react-dom@^18.3.1": "18.3.1_react@18.3.1",
@@ -2175,6 +2179,16 @@
     "@yuku-toolchain/types@0.10.2": {
       "integrity": "sha512-sSeo4SSSToiS+sSD+bwn/s94EEcaLJ7tG5LCp8gFYC1G5VzxzX7fqB6m9RU1yMD8KTpu6zdU/I1NlQf8hVBJ9Q=="
     },
+    "acorn-jsx@5.3.2_acorn@8.15.0": {
+      "integrity": "sha512-rq9s+JNhf0IChjtDXxllJ7g41oZk5SlXtp0LHwyA5cejwn7vKmKp4pPri6YEePv2PU65sAsegbXtIinmDFDXgQ==",
+      "dependencies": [
+        "acorn"
+      ]
+    },
+    "acorn@8.15.0": {
+      "integrity": "sha512-NZyJarBfL7nWwIq+FDL6Zp/yHEhePMNnnJ0y3qfieCrmNvYct8uvtiV41UvlSe6apAfk0fY1FbWx+NwfmpvtTg==",
+      "bin": true
+    },
     "argparse@2.0.1": {
       "integrity": "sha512-8+9WqebbFzpX9OR+Wa6O29asIogeRMzcGtAINdpMHHyAg10f05aSFVBbcEqGf/PXw1EjAZ+q2/bEBg3DvurK3Q=="
     },
@@ -3128,6 +3142,10 @@
       ]
     }
   },
+  "remote": {
+    "https://esm.sh/@babel/standalone@7.28.4": "7dec62faae2901441e159b54954a5ec29055f042ccd1404c34949fb7009f4fcf",
+    "https://esm.sh/@babel/standalone@7.28.4/denonext/standalone.mjs": "8e746de49693c903ee83be7e5390c8ce3f18664d802b314de1f421724dfae681"
+  },
   "workspace": {
     "dependencies": [
       "jsr:@std/fs@1",
@@ -3153,6 +3171,8 @@
       },
       "apps/shell": {
         "dependencies": [
+          "npm:acorn-jsx@^5.3.2",
+          "npm:acorn@^8.15.0",
           "npm:monaco-editor@~0.52.2"
         ]
       },

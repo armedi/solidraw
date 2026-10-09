@@ -3,6 +3,12 @@ import editorWorker from "monaco-editor/esm/vs/editor/editor.worker?worker";
 import tsWorker from "monaco-editor/esm/vs/language/typescript/ts.worker?worker";
 import type { FileEntry, ProjectUiState, SolidrawSource } from "../../../bindings.d.ts";
 import { getBindings } from "./bindings-shim.ts";
+import {
+  applyParseMarkers,
+  mayApplyServerTextToMonaco,
+  type SaveUiState,
+  validateEditorBuffer,
+} from "./editor-save.ts";
 
 const bindings = getBindings();
 
@@ -40,6 +46,8 @@ let saveDebounce: ReturnType<typeof setTimeout> | null = null;
 const SAVE_DEBOUNCE_MS = 450;
 let userModelChangeCount = 0;
 const shellFileOps = new Map<string, Promise<void>>();
+let saveUiState: SaveUiState = "saved";
+let saveStatusEl: HTMLSpanElement | null = null;
 
 function cancelPendingSave() {
   if (saveDebounce) {
@@ -71,6 +79,15 @@ function el<K extends keyof HTMLElementTagNameMap>(tag: K, className?: string, t
   if (className) node.className = className;
   if (text) node.textContent = text;
   return node;
+}
+
+function updateSaveStatus(state: SaveUiState) {
+  saveUiState = state;
+  if (!saveStatusEl) return;
+  saveStatusEl.className = `save-status ${state}`;
+  if (state === "saved") saveStatusEl.textContent = "Saved";
+  else if (state === "pending") saveStatusEl.textContent = "Saving…";
+  else saveStatusEl.textContent = "Not saved — syntax error";
 }
 
 function showLocked(msg: string) {
@@ -137,6 +154,12 @@ function renderShell() {
       return b;
     })(),
     el("span", "project-path", state.projectRoot),
+    (() => {
+      const s = el("span", `save-status ${saveUiState}`);
+      saveStatusEl = s;
+      updateSaveStatus(saveUiState);
+      return s;
+    })(),
   );
 
   const mainSplit = el("div", "main-split");
@@ -219,6 +242,14 @@ function mountEditor(host: HTMLElement) {
     if (suppressModelSync || !state.activeFile) return;
     userModelChangeCount++;
     const rel = state.activeFile;
+    const model = editor.getModel();
+    if (model) applyParseMarkers(model, rel);
+    const valid = validateEditorBuffer(model?.getValue() ?? "", rel);
+    if (!valid.ok) {
+      updateSaveStatus("syntax-error");
+      return;
+    }
+    updateSaveStatus("pending");
     if (saveDebounce) clearTimeout(saveDebounce);
     saveDebounce = setTimeout(() => {
       saveDebounce = null;
@@ -229,18 +260,48 @@ function mountEditor(host: HTMLElement) {
   });
 }
 
+function notifyPreviewDiskSource(rel: string, content: string) {
+  const iframe = document.querySelector("iframe.preview-frame") as HTMLIFrameElement | null;
+  iframe?.contentWindow?.postMessage({ type: "solidraw:disk-source", file: rel, content }, "*");
+}
+
 async function flushSave(rel: string) {
-  const result = await bindings.writeProjectFile(rel, editor.getValue());
-  if (result.refused) {
-    showLocked(result.error ?? "Save refused — source would not parse");
+  const text = editor.getValue();
+  const valid = validateEditorBuffer(text, rel);
+  if (!valid.ok) {
+    updateSaveStatus("syntax-error");
+    const model = editor.getModel();
+    if (model) applyParseMarkers(model, rel);
     return;
   }
+  const result = await bindings.writeProjectFile(rel, text);
+  if (result.refused) {
+    updateSaveStatus("syntax-error");
+    const model = editor.getModel();
+    if (model) applyParseMarkers(model, rel);
+    return;
+  }
+  updateSaveStatus("saved");
+  const diskText = result.normalizedContent ?? text;
+  notifyPreviewDiskSource(rel, diskText);
   if (result.normalizedContent) {
     applyFullFileToMonaco(rel, result.normalizedContent);
   }
 }
 
 /** Monaco edit that flows through the same path as typing (for e2e). */
+function moveCursorAfterInEditor(anchor: string) {
+  const model = editor.getModel();
+  if (!model) throw new Error("no model");
+  const text = model.getValue();
+  const idx = text.indexOf(anchor);
+  if (idx < 0) throw new Error(`anchor not found: ${anchor}`);
+  const pos = model.getPositionAt(idx + anchor.length);
+  editor.setPosition(pos);
+  editor.revealPositionInCenter(pos);
+  editor.focus();
+}
+
 function replaceInActiveEditor(search: string, replace: string) {
   const model = editor.getModel();
   if (!model || !state.activeFile) throw new Error("no active editor model");
@@ -275,11 +336,14 @@ function mutateJsxPropInEditor(prop: string, value: number | string) {
 if (import.meta.env.DEV) {
   const win = window as unknown as {
     __solidrawShellReplaceInEditor?: (search: string, replace: string) => void;
+    __solidrawShellMoveCursorAfter?: (anchor: string) => void;
     __solidrawShellMutateJsxProp?: (prop: string, value: number | string) => void;
     __solidrawShellSaveNow?: () => Promise<void>;
     __solidrawShellMetrics?: () => { userModelChangeCount: number };
+    __solidrawShellEditorText?: () => string;
   };
   win.__solidrawShellReplaceInEditor = replaceInActiveEditor;
+  win.__solidrawShellMoveCursorAfter = moveCursorAfterInEditor;
   win.__solidrawShellMutateJsxProp = mutateJsxPropInEditor;
   win.__solidrawShellSaveNow = async () => {
     if (!state.activeFile) return;
@@ -291,6 +355,7 @@ if (import.meta.env.DEV) {
     userModelChangeCount = 0;
   };
   win.__solidrawShellMetrics = () => ({ userModelChangeCount });
+  win.__solidrawShellEditorText = () => editor.getModel()?.getValue() ?? "";
 }
 
 async function openFile(relPath: string) {
@@ -304,15 +369,20 @@ async function openFile(relPath: string) {
     state.models.set(relPath, model);
   }
   editor.setModel(model);
+  applyParseMarkers(model, relPath);
+  updateSaveStatus("saved");
 }
 
 function applyFullFileToMonaco(rel: string, content: string) {
   const model = state.models.get(rel);
   if (!model || model.getValue() === content) return;
+  if (!mayApplyServerTextToMonaco(rel, state.activeFile, model.getValue())) return;
   cancelPendingSave();
   suppressModelSync = true;
   model.setValue(content);
   suppressModelSync = false;
+  applyParseMarkers(model, rel);
+  updateSaveStatus("saved");
 }
 
 function applyCanvasPatches(source: SolidrawSource, props: Record<string, string | number | boolean>) {
@@ -332,7 +402,10 @@ function applyCanvasPatches(source: SolidrawSource, props: Record<string, string
       else if (result.error) showLocked(result.error);
       return;
     }
-    if (result.newContent) applyFullFileToMonaco(rel, result.newContent);
+    if (result.newContent) {
+      notifyPreviewDiskSource(rel, result.newContent);
+      applyFullFileToMonaco(rel, result.newContent);
+    }
   });
 }
 
@@ -384,6 +457,7 @@ async function handleStructureRequest(msg: {
     if (result.ok && result.newContent && relForOp) {
       cancelPendingSave();
       await openFile(relForOp);
+      notifyPreviewDiskSource(relForOp, result.newContent);
       applyFullFileToMonaco(relForOp, result.newContent);
     }
     if (!result.ok && result.locked) {

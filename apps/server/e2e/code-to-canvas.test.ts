@@ -400,7 +400,7 @@ export default function App() {
         color={"blue"}
         fill={"semi"}
         dash={"draw"} />
-      <rect x={360} y={180} w={160} h={120} />
+      <rect data-solidraw-id="e2e-basic-right-rect" x={360} y={180} w={160} h={120} />
       <text x={100} y={280} text="Hello SoliDraw" />
     </frame>
   );

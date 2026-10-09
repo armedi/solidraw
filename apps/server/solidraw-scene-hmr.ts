@@ -26,6 +26,7 @@ export function solidrawSceneHmrPlugin(projectRoot: string): Plugin {
     },
     configureServer(server) {
       let debounce: ReturnType<typeof setTimeout> | null = null;
+      let remountGeneration = 0;
 
       const modulesForPath = (file: string): ModuleNode[] => {
         const out: ModuleNode[] = [];
@@ -38,6 +39,7 @@ export function solidrawSceneHmrPlugin(projectRoot: string): Plugin {
 
       const invalidateSceneModules = async (changedFile: string) => {
         try {
+          const root = projectRoot.replace(/\\/g, "/");
           const seen = new Set<ModuleNode>();
           const queue: ModuleNode[] = [
             ...modulesForPath(sceneEntry),
@@ -69,12 +71,20 @@ export function solidrawSceneHmrPlugin(projectRoot: string): Plugin {
       };
 
       const signalRemount = (changedFile: string) => {
+        remountGeneration += 1;
+        const revision = remountGeneration;
         void invalidateSceneModules(changedFile).finally(() => {
-          try {
-            server.ws.send({ type: "custom", event: "solidraw:scene-changed" });
-          } catch {
-            /* ws closed */
-          }
+          setTimeout(() => {
+            try {
+              server.ws.send({
+                type: "custom",
+                event: "solidraw:scene-changed",
+                data: { revision, changedFile },
+              });
+            } catch {
+              /* ws closed */
+            }
+          }, 280);
         });
       };
 
@@ -89,6 +99,7 @@ export function solidrawSceneHmrPlugin(projectRoot: string): Plugin {
 
       (server as ViteDevServer & { __solidrawScheduleSceneRemount?: (f: string) => void })
         .__solidrawScheduleSceneRemount = schedule;
+
     },
     handleHotUpdate({ file, server }) {
       const schedule = (server as ViteDevServer & { __solidrawScheduleSceneRemount?: (f: string) => void })

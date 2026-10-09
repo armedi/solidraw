@@ -29,10 +29,10 @@ export type StructureWriteResult =
   | { ok: true; newContent: string; line?: number; column?: number }
   | { ok: false; error: string; locked?: boolean };
 
-function logRefusedWrite(ctx: AppContext, message: string) {
-  console.warn(message);
+function logRefusedWrite(ctx: AppContext, message: string, opts?: { silent?: boolean }) {
+  if (!opts?.silent) console.warn(message);
   void ensurePreviewDev(ctx).then((dev) => {
-    dev.logs.push(message);
+    if (!opts?.silent) dev.logs.push(message);
   }).catch(() => {});
 }
 
@@ -170,7 +170,7 @@ export const handlers = {
     const commit = await commitJsxOverwrite(
       full,
       content,
-      (msg) => logRefusedWrite(ctx, msg),
+      (msg) => logRefusedWrite(ctx, msg, { silent: true }),
     );
     if (commit.ok && commit.written) {
       ctx.devSyncMetrics.projectFileWrites++;

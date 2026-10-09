@@ -78,6 +78,21 @@ body,
   margin-right: 12px;
 }
 
+.toolbar .save-status {
+  font-size: 12px;
+  color: var(--muted);
+  margin-left: 8px;
+  white-space: nowrap;
+}
+
+.toolbar .save-status.syntax-error {
+  color: #f0883e;
+}
+
+.toolbar .save-status.pending {
+  color: var(--accent);
+}
+
 .toolbar button {
   background: #21262d;
   border: 1px solid var(--border);

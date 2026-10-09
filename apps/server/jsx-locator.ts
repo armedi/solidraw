@@ -79,6 +79,21 @@ export function parseAst(source: string) {
   }
 }
 
+export function validateJsxSource(
+  source: string,
+): { ok: true } | { ok: false; error: string } {
+  const parsed = parseAst(source);
+  if (parsed.error) return { ok: false, error: parsed.error };
+  return { ok: true };
+}
+
+/** Best-effort `(line:col)` from a Babel/recast parse error string. */
+export function parseErrorLocation(error: string): { line: number; column: number } | null {
+  const m = error.match(/\((\d+):(\d+)\)/);
+  if (!m) return null;
+  return { line: Number(m[1]), column: Number(m[2]) };
+}
+
 export function printAst(ast) {
   try {
     return { content: recast.print(ast).code };

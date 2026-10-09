@@ -16,6 +16,7 @@ import {
   bumpSceneChangeEvent,
   exposeSolidrawSyncMetricsOnWindow,
 } from "../solidraw-sync-metrics.ts";
+import { applyDiskLayoutsToEditor, extractDiskLayouts } from "../disk-layout-sync.ts";
 
 function mountSolidScene(
   editor: Editor,
@@ -43,6 +44,10 @@ export function DesignSurface() {
   useEffect(() => {
     const ro = new ResizeObserver(() => setCompact(window.innerWidth < 720));
     ro.observe(document.body);
+    if (import.meta.env.DEV) {
+      (window as unknown as { __solidrawForceExpandedPanels?: () => void }).__solidrawForceExpandedPanels =
+        () => setCompact(false);
+    }
     return () => ro.disconnect();
   }, []);
 
@@ -71,15 +76,16 @@ export function DesignSurface() {
                 const win = window as unknown as {
                   __solidrawEditor?: Editor;
                   __solidrawRemount?: () => Promise<void>;
+                  __solidrawLastReconcile?: () => ReturnType<typeof getLastReconcileStats>;
                 };
                 win.__solidrawEditor = ed;
+                win.__solidrawLastReconcile = getLastReconcileStats;
               }
               exposeSolidrawSyncMetricsOnWindow();
               mountSolidScene(ed, lastGoodSceneRef.current, { fit: true });
               wireCanvasToCode(ed);
               let remountInFlight = false;
               let remountQueued = false;
-              let sceneImportNonce = 0;
               const remountSceneFromDisk = async () => {
                 if (remountInFlight) {
                   remountQueued = true;
@@ -90,11 +96,7 @@ export function DesignSurface() {
                   remountQueued = false;
                   bumpRemount();
                   try {
-                    sceneImportNonce += 1;
-                    const mod = await import(
-                      `@solidraw/scene?solidrawRemount=${sceneImportNonce}`,
-                    );
-                    lastGoodSceneRef.current = () => mod.default();
+                    lastGoodSceneRef.current = () => App();
                     setSceneLoadError(null);
                     mountSolidScene(ed, lastGoodSceneRef.current);
                   } catch (e) {
@@ -105,13 +107,38 @@ export function DesignSurface() {
                 } while (remountQueued);
                 remountInFlight = false;
               };
-              import.meta.hot?.on("solidraw:scene-changed", () => {
-                bumpSceneChangeEvent();
-                bumpRemount();
-                // Full reload is the reliable way to drop stale Solid/Vite module cache for
-                // imported scene files (e.g. child components) after disk writes.
-                window.location.reload();
-              });
+              const onDiskSourceMessage = (ev: MessageEvent) => {
+                const data = ev.data;
+                if (!data || typeof data !== "object" || data.type !== "solidraw:disk-source") return;
+                if (typeof data.content !== "string") return;
+                try {
+                  applyDiskLayoutsToEditor(ed, extractDiskLayouts(data.content));
+                } catch (e) {
+                  console.warn("[solidraw] disk layout sync failed", e);
+                }
+              };
+              window.addEventListener("message", onDiskSourceMessage);
+              import.meta.hot?.on(
+                "solidraw:scene-changed",
+                async (data: { changedFile?: string }) => {
+                  bumpSceneChangeEvent();
+                  const urls = new Set<string>();
+                  const sceneHmrUrl = import.meta.env.VITE_SOLIDRAW_SCENE_HMR_URL as string | undefined;
+                  if (sceneHmrUrl) urls.add(sceneHmrUrl.split("?")[0]);
+                  if (data?.changedFile) {
+                    urls.add(`/@fs${data.changedFile.replace(/\\/g, "/")}`);
+                  }
+                  for (const base of urls) {
+                    try {
+                      const res = await fetch(`${base}?raw`, { cache: "no-store" });
+                      if (!res.ok) continue;
+                      applyDiskLayoutsToEditor(ed, extractDiskLayouts(await res.text()));
+                    } catch {
+                      /* preview-only sync when shell postMessage is unavailable */
+                    }
+                  }
+                },
+              );
               if (import.meta.env.DEV) {
                 (window as unknown as { __solidrawRemount?: () => Promise<void> }).__solidrawRemount =
                   remountSceneFromDisk;

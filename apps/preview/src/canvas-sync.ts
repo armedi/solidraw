@@ -213,6 +213,13 @@ export function wireCanvasToCode(editor: Editor) {
     flushPending(pending);
   });
 
+  if (import.meta.env.DEV) {
+    (window as unknown as { __solidrawFlushCanvasPatches?: () => void }).__solidrawFlushCanvasPatches =
+      () => {
+        if (pending.size > 0) flushPending(pending);
+      };
+  }
+
   let textEditBefore: string | null = null;
   editor.addListener("change", () => {
     const editing = editor.getEditingShapeId();
