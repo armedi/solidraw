@@ -28,7 +28,7 @@ deno task dev
 
 ## Workspace layout
 
-The repo is a [Deno workspace](https://docs.deno.com/runtime/fundamentals/workspaces/): the root `deno.json` declares the members. SoliDraw's own members use a `deno.json` for their name, entry points and npm dependencies; `examples/basic/` is a plain Solid project and uses a `package.json` + `tsconfig.json` instead. Deno accepts either manifest for a member, and `nodeModulesDir: "auto"` hoists their npm dependencies into the root `node_modules`.
+The repo is a [Deno workspace](https://docs.deno.com/runtime/fundamentals/workspaces/): the root `deno.json` declares the members. The two `apps/` members use a `deno.json` for their name, entry points and npm dependencies; the `packages/` libraries and `examples/basic/` are plain npm packages and use a `package.json` (plus a `tsconfig.json` where TypeScript options matter). Deno accepts either manifest for a member, and `nodeModulesDir: "auto"` hoists their npm dependencies into the root `node_modules`.
 
 | Member | Package | Role |
 |--------|---------|------|
@@ -46,7 +46,7 @@ SoliDraw owns everything except the canvas content, so a project folder only nee
 
 - **`src/App.tsx`** — default export is the scene rendered onto the canvas. It is resolved by the preview Vite server as `@solidraw/scene`. Missing file → the canvas shows a placeholder instead of failing.
 - `src/jsx.d.ts` (optional but recommended) — TS props for the canvas elements (`frame`, `rect`, `text`).
-- **`package.json`** — the project manifest of a normal Solid project: its own `solid-js` dependency (the preview prefers the project's copy of the universal runtime and falls back to the workspace copy) plus whatever scripts it wants. `examples/basic/package.json` is the reference; a `deno.json` in an opened project is not required.
+- **`package.json`** — the project manifest of a normal Solid project: whatever `solid-js` version and scripts its own source needs. SoliDraw's canvas runtime comes from the workspace `solid-js`, so a project does not have to match it. `examples/basic/package.json` is the reference; a `deno.json` in an opened project is not required.
 
 Nothing else from SoliDraw (preview HTML, panels, bridge, Vite config) lives in the project.
 
@@ -171,7 +171,7 @@ deno task check   # deno graph + apps/shell + apps/preview + examples/basic
 | `apps/preview/` | `tsc` via `apps/preview/tsconfig.json` |
 | `examples/basic/` | `tsc` via `examples/basic/tsconfig.json` |
 
-Each member also owns a `check` task (`examples/basic/` as a `package.json` script), so it can be verified in isolation:
+Each member also owns a `check` task (the `package.json` members declare theirs as a script), so it can be verified in isolation:
 
 ```bash
 deno task --cwd apps/server check
@@ -184,8 +184,8 @@ deno task --cwd packages/vite-plugin-solid-source check
 
 Why two tools:
 
-- **`deno check`** covers the Deno graph — `main.ts`, `apps/server/`, `packages/vite-plugin-solid-source/`, `packages/solid-tldraw-renderer/`, `bindings.d.ts`. The renderer is checked here because its browser imports (`tldraw`, `solid-js/universal`) are npm specifiers Deno can follow.
-- **`tsc`** covers the Vite/browser members. `apps/shell/` and `apps/preview/` need it for what Deno cannot resolve (`?worker`, `.css`, `import.meta.hot`, the `@solidraw/scene` and `@solidraw/renderer` aliases); `examples/basic/` needs it because its Solid JSX options (`jsxImportSource: "solid-js"`) live in its own project `tsconfig.json`, which the workspace `deno.json` compiler options would otherwise override. The app members' `tsconfig.json` mirror their Vite aliases in `paths`; `vite/client` supplies the ambient module declarations, and `skipLibCheck` keeps third-party `.d.ts` noise (e.g. Vite's Node `Buffer` references) from masking our own errors.
+- **`deno check`** covers the Deno graph — `main.ts`, `apps/server/`, `packages/vite-plugin-solid-source/`, `packages/solid-tldraw-renderer/`, `bindings.d.ts`. Their imports are npm/JSR specifiers Deno resolves on its own, so the Deno type checker owns them.
+- **`tsc`** covers the Vite/browser members. `apps/shell/` and `apps/preview/` need it for what Deno cannot resolve (`?worker`, `.css`, `import.meta.hot`, the `@solidraw/scene` and `@solidraw/renderer` aliases); `examples/basic/` needs it because its Solid JSX options (`jsxImportSource: "solid-js"`) live in its own project `tsconfig.json`, which the workspace `deno.json` compiler options would otherwise override. Each `tsconfig.json` mirrors the aliases it needs in `paths`; `vite/client` supplies the ambient module declarations for the app members, and `skipLibCheck` keeps third-party `.d.ts` noise (e.g. Vite's Node `Buffer` references) from masking our own errors.
 - **`SoliDraw.app/`** stays in the top-level `exclude`: it is the generated `deno desktop` bundle, not source. `apps/shell/`, `apps/preview/` and `examples/basic/` are excluded from `deno check` only — `tsc` owns them.
 
 ## Screenshots

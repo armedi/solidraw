@@ -3,8 +3,8 @@ export default function App() {
   return (
     <frame name="Canvas" w={640} h={480}>
       <rect
-        x={100.93}
-        y={84.2}
+        x={84.91}
+        y={109.62}
         w={206.3}
         h={108.89}
         r={16}

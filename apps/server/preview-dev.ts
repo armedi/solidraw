@@ -2,7 +2,9 @@ import { join } from "@std/path";
 import { createServer, type ViteDevServer } from "npm:vite@6.3.5";
 import solid from "npm:vite-plugin-solid@2.11.7";
 import react from "npm:@vitejs/plugin-react@4.7.0";
-import { solidrawSourcePlugin } from "@solidraw/vite-plugin-solid-source";
+// Package name resolution from package.json is skipped when
+// `deno desktop` runs with `--node-modules-dir=none`.
+import { solidrawSourcePlugin } from "../../packages/vite-plugin-solid-source/index.mjs";
 import { viteLocalUrl } from "./vite-url.ts";
 
 export type DevServerHandle = {
@@ -22,31 +24,6 @@ function fileExists(path: string): boolean {
 /** The scene a project is expected to expose as canvas content. */
 export function sceneEntryPath(projectRoot: string): string {
   return join(projectRoot, "src", "App.tsx");
-}
-
-/**
- * The real `solid-js/universal` runtime behind the `solid-js/universal` alias.
- * Prefer the opened project's copy so the scene and the runtime share one solid
- * instance; fall back to the workspace copy for projects without node_modules.
- */
-function universalRuntimePath(projectRoot: string, repoRoot: string): string {
-  const projectCopy = join(
-    projectRoot,
-    "node_modules",
-    "solid-js",
-    "universal",
-    "dist",
-    "dev.js",
-  );
-  if (fileExists(projectCopy)) return projectCopy;
-  return join(
-    repoRoot,
-    "node_modules",
-    "solid-js",
-    "universal",
-    "dist",
-    "dev.js",
-  );
 }
 
 /**
@@ -85,20 +62,13 @@ export async function startPreviewDevServer(
         include: [/App\.tsx$/, /SceneMissing\.tsx$/],
         solid: {
           generate: "universal",
-          moduleName: "solid-js/universal",
+          moduleName: "@solidraw/renderer",
         },
       }),
     ],
     resolve: {
       alias: {
         "@solidraw/renderer": join(
-          repoRoot,
-          "packages",
-          "solid-tldraw-renderer",
-          "host.ts",
-        ),
-        "@solidraw/universal-real": universalRuntimePath(projectRoot, repoRoot),
-        "solid-js/universal": join(
           repoRoot,
           "packages",
           "solid-tldraw-renderer",

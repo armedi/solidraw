@@ -1,4 +1,5 @@
-import { transformAsync } from "@babel/core";
+// `deno desktop` does not resolve this package's package.json dependencies.
+import { transformAsync } from "npm:@babel/core@7.28.4";
 
 /** @type {import('@babel/core').PluginObj} */
 function solidrawSourceBabelPlugin() {

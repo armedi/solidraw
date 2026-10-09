@@ -2742,16 +2742,20 @@
         }
       },
       "packages/solid-tldraw-renderer": {
-        "dependencies": [
-          "npm:solid-js@^1.9.9",
-          "npm:tldraw@^3.15.5"
-        ]
+        "packageJson": {
+          "dependencies": [
+            "npm:solid-js@^1.9.9",
+            "npm:tldraw@^3.15.5"
+          ]
+        }
       },
       "packages/vite-plugin-solid-source": {
-        "dependencies": [
-          "npm:@babel/core@7.28.4",
-          "npm:vite@6.3.5"
-        ]
+        "packageJson": {
+          "dependencies": [
+            "npm:@babel/core@7.28.4",
+            "npm:vite@6.3.5"
+          ]
+        }
       }
     }
   }
