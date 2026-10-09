@@ -1,0 +1,274 @@
+import { createRenderer } from "@solidraw/universal-real";
+import { toRichText, type Editor, type TLShape, type TLShapeId } from "tldraw";
+
+export type SolidrawSourceMeta = {
+  file: string;
+  line: number;
+  column: number;
+  id: string;
+};
+
+export type SolidrawNode = {
+  type: string;
+  props: Record<string, unknown>;
+  children: SolidrawNode[];
+  parent: SolidrawNode | null;
+  shapeId?: TLShapeId;
+  textChild?: SolidrawNode;
+};
+
+let editorRef: Editor | null = null;
+
+export function setEditor(editor: Editor) {
+  editorRef = editor;
+}
+
+export function getEditor() {
+  return editorRef;
+}
+
+function parseSource(raw: unknown): SolidrawSourceMeta | undefined {
+  if (typeof raw !== "string") return undefined;
+  const parts = raw.split(":");
+  if (parts.length < 3) return undefined;
+  const column = Number(parts.pop());
+  const line = Number(parts.pop());
+  const file = parts.join(":");
+  if (!file || Number.isNaN(line) || Number.isNaN(column)) return undefined;
+  return { file, line, column, id: raw };
+}
+
+function shapeTypeForElement(type: string): string | null {
+  switch (type.toLowerCase()) {
+    case "rect":
+      return "geo";
+    case "text":
+      return "text";
+    case "frame":
+      return "frame";
+    default:
+      return null;
+  }
+}
+
+function runBatch(fn: () => void) {
+  if (!editorRef) return;
+  editorRef.run(fn);
+}
+
+function createShapeForNode(node: SolidrawNode, parentId: TLShapeId) {
+  if (!editorRef) return;
+  const tldType = shapeTypeForElement(node.type);
+  if (!tldType) return;
+
+  const source = parseSource(node.props["data-solidraw-source"]);
+  const x = Number(node.props.x ?? 0);
+  const y = Number(node.props.y ?? 0);
+  const w = Number(node.props.w ?? node.props.width ?? 120);
+  const h = Number(node.props.h ?? node.props.height ?? 80);
+
+  runBatch(() => {
+    const id = (`shape:solidraw-${crypto.randomUUID()}`) as TLShapeId;
+    const base = {
+      id,
+      type: tldType as TLShape["type"],
+      parentId,
+      x,
+      y,
+      meta: {
+        solidrawSource: source?.id ?? "",
+        solidrawFile: source?.file ?? "",
+        solidrawLine: source?.line ?? 0,
+        solidrawColumn: source?.column ?? 0,
+      },
+    };
+
+    if (tldType === "geo") {
+      editorRef!.createShape({
+        ...base,
+        props: {
+          geo: "rectangle",
+          w,
+          h,
+          dash: "draw",
+          color: "blue",
+          fill: "semi",
+          size: "m",
+          font: "draw",
+          align: "middle",
+          verticalAlign: "middle",
+          url: "",
+          scale: 1,
+          growY: 0,
+          richText: toRichText(""),
+        },
+      });
+    } else if (tldType === "text") {
+      const label = String(node.props.text ?? node.textChild?.props?.text ?? "Text");
+      editorRef!.createShape({
+        ...base,
+        props: {
+          richText: toRichText(label),
+          color: "blue",
+          size: "m",
+          font: "draw",
+          textAlign: "start",
+          w: 200,
+          autoSize: true,
+          scale: 1,
+        },
+      });
+    } else if (tldType === "frame") {
+      editorRef!.createShape({
+        ...base,
+        props: {
+          w: w || 400,
+          h: h || 300,
+          name: String(node.props.name ?? "Frame"),
+          color: "black",
+        },
+      });
+    }
+    node.shapeId = id;
+  });
+}
+
+function updateShapeForNode(node: SolidrawNode) {
+  if (!editorRef || !node.shapeId) return;
+  const shape = editorRef.getShape(node.shapeId);
+  if (!shape) return;
+
+  const x = Number(node.props.x ?? shape.x);
+  const y = Number(node.props.y ?? shape.y);
+  const w = Number(node.props.w ?? node.props.width ?? (shape.props as { w?: number }).w ?? 120);
+  const h = Number(node.props.h ?? node.props.height ?? (shape.props as { h?: number }).h ?? 80);
+
+  runBatch(() => {
+    if (shape.type === "geo") {
+      editorRef!.updateShape({
+        id: node.shapeId!,
+        type: "geo",
+        x,
+        y,
+        meta: {
+          ...shape.meta,
+          solidrawSource: String(node.props["data-solidraw-source"] ?? shape.meta?.solidrawSource ?? ""),
+        },
+        props: { ...(shape.props as object), w, h },
+      });
+    } else if (shape.type === "frame") {
+      editorRef!.updateShape({
+        id: node.shapeId!,
+        type: "frame",
+        x,
+        y,
+        meta: { ...shape.meta },
+        props: { ...(shape.props as object), w, h },
+      });
+    } else if (shape.type === "text") {
+      const label = String(node.props.text ?? "");
+      editorRef!.updateShape({
+        id: node.shapeId!,
+        type: "text",
+        x,
+        y,
+        props: { ...(shape.props as object), richText: toRichText(label) },
+      });
+    }
+  });
+}
+
+function removeShapeForNode(node: SolidrawNode) {
+  if (!editorRef || !node.shapeId) return;
+  runBatch(() => editorRef!.deleteShapes([node.shapeId!]));
+  node.shapeId = undefined;
+}
+
+const runtime = createRenderer<SolidrawNode>({
+  createElement(type, props) {
+    return {
+      type: String(type),
+      props: { ...(props as Record<string, unknown>) },
+      children: [],
+      parent: null,
+    };
+  },
+  createTextNode(value) {
+    return { type: "#text", props: { text: value }, children: [], parent: null };
+  },
+  replaceText(textNode, value) {
+    textNode.props.text = value;
+    if (textNode.parent) updateShapeForNode(textNode.parent);
+  },
+  setProperty(node, name, value) {
+    if (name === "children" || name === "ref") return;
+    node.props[name] = value;
+    if (node.shapeId) updateShapeForNode(node);
+  },
+  insertNode(parent, node, anchor) {
+    node.parent = parent;
+    if (node.type === "#text" && parent.type.toLowerCase() === "text") {
+      parent.textChild = node;
+      parent.props.text = node.props.text;
+    }
+    const idx = anchor ? parent.children.indexOf(anchor) : -1;
+    if (idx >= 0) parent.children.splice(idx, 0, node);
+    else parent.children.push(node);
+  },
+  isTextNode(node) {
+    return node.type === "#text";
+  },
+  removeNode(_parent, node) {
+    removeShapeForNode(node);
+  },
+  getParentNode(node) {
+    return node.parent!;
+  },
+  getFirstChild(node) {
+    return node.children[0];
+  },
+  getNextSibling(node) {
+    if (!node.parent) return undefined;
+    const i = node.parent.children.indexOf(node);
+    return node.parent.children[i + 1];
+  },
+});
+
+export const {
+  render,
+  createComponent,
+  createElement,
+  createTextNode,
+  insertNode,
+  setProp,
+  insert,
+  spread,
+  mergeProps,
+  effect,
+  memo,
+  use,
+} = runtime;
+
+function syncNodeShapes(node: SolidrawNode, parentShapeId: TLShapeId) {
+  if (!editorRef) return;
+  if (shapeTypeForElement(node.type) && !node.shapeId) {
+    createShapeForNode(node, parentShapeId);
+  }
+  const nextParent = (node.shapeId ?? parentShapeId) as TLShapeId;
+  for (const child of node.children) syncNodeShapes(child, nextParent);
+}
+
+export function renderSolidApp(component: () => unknown) {
+  const container: SolidrawNode = {
+    type: "container",
+    props: {},
+    children: [],
+    parent: null,
+  };
+  render(component, container);
+  if (editorRef) {
+    const pageId = editorRef.getCurrentPageId() as TLShapeId;
+    for (const child of container.children) syncNodeShapes(child, pageId);
+  }
+  return container;
+}

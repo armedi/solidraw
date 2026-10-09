@@ -1,0 +1,8 @@
+node_modules/
+.deno/
+dist/
+app/dist/
+examples/basic/node_modules/
+examples/basic/dist/
+*.log
+.DS_Store
