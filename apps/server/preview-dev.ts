@@ -50,7 +50,7 @@ function universalRuntimePath(projectRoot: string, repoRoot: string): string {
 }
 
 /**
- * Vite server for SoliDraw's own preview chrome (`packages/design-ui`). The
+ * Vite server for SoliDraw's own preview chrome (`apps/preview`). The
  * opened project only supplies the canvas scene at `src/App.tsx`, aliased as
  * `@solidraw/scene`; everything else — tldraw, the panels, the canvas↔code
  * bridge — belongs to SoliDraw.
@@ -66,12 +66,12 @@ export async function startPreviewDevServer(
     console.log(`[preview-dev] ${line}`);
   };
 
-  const designUiRoot = join(repoRoot, "packages", "design-ui");
+  const previewRoot = join(repoRoot, "apps", "preview");
   const sceneEntry = sceneEntryPath(projectRoot);
   const hasScene = fileExists(sceneEntry);
 
   const server = await createServer({
-    root: designUiRoot,
+    root: previewRoot,
     cacheDir: join(repoRoot, "node_modules", ".vite", "preview"),
     configFile: false,
     plugins: [
@@ -106,7 +106,7 @@ export async function startPreviewDevServer(
         ),
         "@solidraw/scene": hasScene
           ? sceneEntry
-          : join(designUiRoot, "src", "SceneMissing.tsx"),
+          : join(previewRoot, "src", "SceneMissing.tsx"),
       },
     },
     server: {

@@ -28,17 +28,17 @@ deno task dev
 
 ## Workspace layout
 
-The repo is a [Deno workspace](https://docs.deno.com/runtime/fundamentals/workspaces/): the root `deno.json` declares the members, and each member's `deno.json` owns its name, entry points and npm dependencies (`nodeModulesDir: "auto"` hoists them into the root `node_modules`).
+The repo is a [Deno workspace](https://docs.deno.com/runtime/fundamentals/workspaces/): the root `deno.json` declares the members. SoliDraw's own members use a `deno.json` for their name, entry points and npm dependencies; `examples/basic/` is a plain Solid project and uses a `package.json` + `tsconfig.json` instead. Deno accepts either manifest for a member, and `nodeModulesDir: "auto"` hoists their npm dependencies into the root `node_modules`.
 
 | Member | Package | Role |
 |--------|---------|------|
 | `.` | `solidraw` | `main.ts`: `Deno.serve`, desktop window, HTTP proxy. Imports `@solidraw/server`. |
 | `apps/server/` | `@solidraw/server` | Bindings, project indexing, JSX patch/structure, and the shell + preview Vite processes. |
 | `apps/shell/` | `@solidraw/shell` | Monaco + file tree, split/splitter, view modes, agent placeholder, dev log drawer. Vite server started from `apps/server/shell-dev.ts`. |
-| `packages/design-ui/` | `@solidraw/design-ui` | **The preview chrome**: `preview.html`, tldraw React shell (toolbar, layers, inspector, `solidraw-rect`), canvas↔code bridge. Vite server started from `apps/server/preview-dev.ts`. |
+| `apps/preview/` | `@solidraw/preview` | **The preview chrome**: `preview.html`, tldraw React shell (toolbar, layers, inspector, `solidraw-rect`), canvas↔code bridge. Vite server started from `apps/server/preview-dev.ts`. |
 | `packages/solid-tldraw-renderer/` | `@solidraw/renderer` | Solid `createRenderer` → tldraw shapes (`solidraw-rect`, `frame`, `text`); batched in `editor.run`. |
 | `packages/vite-plugin-solid-source/` | `@solidraw/vite-plugin-solid-source` | Babel transform adds `data-solidraw-source="file:line:column"` on each JSX opening tag. |
-| `examples/basic/` | `@solidraw/example-basic` | **Canvas content only**: `src/App.tsx` (the scene) and `src/jsx.d.ts` (element props). |
+| `examples/basic/` | `@solidraw/example-basic` | **Canvas content only**, packaged as a normal npm project (`package.json`, `tsconfig.json`): `src/App.tsx` (the scene) and `src/jsx.d.ts` (element props). |
 
 ### What an opened project provides
 
@@ -46,7 +46,7 @@ SoliDraw owns everything except the canvas content, so a project folder only nee
 
 - **`src/App.tsx`** — default export is the scene rendered onto the canvas. It is resolved by the preview Vite server as `@solidraw/scene`. Missing file → the canvas shows a placeholder instead of failing.
 - `src/jsx.d.ts` (optional but recommended) — TS props for the canvas elements (`frame`, `rect`, `text`).
-- Its own `solid-js` dependency if it is a normal Solid project; the preview prefers the project's copy of the universal runtime and falls back to the workspace copy.
+- **`package.json`** — the project manifest of a normal Solid project: its own `solid-js` dependency (the preview prefers the project's copy of the universal runtime and falls back to the workspace copy) plus whatever scripts it wants. `examples/basic/package.json` is the reference; a `deno.json` in an opened project is not required.
 
 Nothing else from SoliDraw (preview HTML, panels, bridge, Vite config) lives in the project.
 
@@ -68,7 +68,7 @@ flowchart LR
     Layout[bolt.new-style layout]
     Monaco --> Layout
   end
-  subgraph preview [Preview Vite app: packages/design-ui]
+  subgraph preview [Preview Vite app: apps/preview]
     Vite[Vite dev server]
     Chrome[preview.html + tldraw React]
     Renderer[solid-tldraw-renderer]
@@ -89,7 +89,7 @@ flowchart LR
 |--------|------|
 | `main.ts` | `Deno.serve` proxies the shell UI, registers `win.bind` handlers (or `/api/rpc` in browser dev), starts both Vite servers. |
 | `apps/shell/` | Monaco + file tree, split/splitter, view modes, agent placeholder, dev log drawer. |
-| `packages/design-ui/` | Preview entry (`preview.html`), tldraw React chrome, `@solidraw/scene` import, canvas↔code messaging. |
+| `apps/preview/` | Preview entry (`preview.html`), tldraw React chrome, `@solidraw/scene` import, canvas↔code messaging. |
 | `packages/vite-plugin-solid-source/` | Adds `data-solidraw-source="file:line:column"` on each JSX opening tag. |
 | `packages/solid-tldraw-renderer/` | Solid universal runtime → tldraw shapes; batched in `editor.run`. |
 | `examples/basic/` | Demo Solid scene (`frame`, `rect`, `text`) — canvas content only. |
@@ -128,7 +128,7 @@ All file mutations go through `apps/server/handlers.ts` (`patchJsxProp`, structu
 
 ## Figma-style preview chrome
 
-The preview iframe (`packages/design-ui/preview.html`) hides tldraw’s default UI (`hideUi`) and wraps the canvas in a custom **React** shell:
+The preview iframe (`apps/preview/preview.html`) hides tldraw’s default UI (`hideUi`) and wraps the canvas in a custom **React** shell:
 
 | Region | Role |
 |--------|------|
@@ -161,31 +161,32 @@ deno test -A --no-check apps/server/patch-jsx.test.ts apps/server/jsx-structure.
 Every workspace member is type-checkable. One command runs all of them:
 
 ```bash
-deno task check   # deno graph + apps/shell + packages/design-ui
+deno task check   # deno graph + apps/shell + apps/preview + examples/basic
 ```
 
 | Member | Checked by |
 |--------|-----------|
-| `.` (root), `apps/server/`, `packages/vite-plugin-solid-source/`, `packages/solid-tldraw-renderer/`, `examples/basic/` | `deno check` (Deno graph) |
+| `.` (root), `apps/server/`, `packages/vite-plugin-solid-source/`, `packages/solid-tldraw-renderer/` | `deno check` (Deno graph) |
 | `apps/shell/` | `tsc` via `apps/shell/tsconfig.json` |
-| `packages/design-ui/` | `tsc` via `packages/design-ui/tsconfig.json` |
+| `apps/preview/` | `tsc` via `apps/preview/tsconfig.json` |
+| `examples/basic/` | `tsc` via `examples/basic/tsconfig.json` |
 
-Each member also owns a `check` task, so it can be verified in isolation:
+Each member also owns a `check` task (`examples/basic/` as a `package.json` script), so it can be verified in isolation:
 
 ```bash
 deno task --cwd apps/server check
 deno task --cwd apps/shell check
 deno task --cwd examples/basic check
-deno task --cwd packages/design-ui check
+deno task --cwd apps/preview check
 deno task --cwd packages/solid-tldraw-renderer check
 deno task --cwd packages/vite-plugin-solid-source check
 ```
 
 Why two tools:
 
-- **`deno check`** covers the Deno graph — `main.ts`, `apps/server/`, `packages/vite-plugin-solid-source/`, `packages/solid-tldraw-renderer/`, `examples/basic/`, `bindings.d.ts`. The renderer and the example scene are checked here because their browser imports (`tldraw`, `solid-js/universal`) are npm specifiers Deno can follow, and `examples/basic/src/jsx.d.ts` declares the `frame` / `rect` / `text` element props.
-- **`tsc`** covers the two Vite/browser members Deno cannot resolve (`?worker`, `.css`, `import.meta.hot`, the `@solidraw/scene` and `@solidraw/renderer` aliases). Each has its own `tsconfig.json` that mirrors those Vite aliases in `paths`; `vite/client` supplies the ambient module declarations, and `skipLibCheck` keeps third-party `.d.ts` noise (e.g. Vite's Node `Buffer` references) from masking our own errors.
-- **`SoliDraw.app/`** stays in the top-level `exclude`: it is the generated `deno desktop` bundle, not source. `apps/shell/` and `packages/design-ui/` are excluded from `deno check` only — `tsc` owns them.
+- **`deno check`** covers the Deno graph — `main.ts`, `apps/server/`, `packages/vite-plugin-solid-source/`, `packages/solid-tldraw-renderer/`, `bindings.d.ts`. The renderer is checked here because its browser imports (`tldraw`, `solid-js/universal`) are npm specifiers Deno can follow.
+- **`tsc`** covers the Vite/browser members. `apps/shell/` and `apps/preview/` need it for what Deno cannot resolve (`?worker`, `.css`, `import.meta.hot`, the `@solidraw/scene` and `@solidraw/renderer` aliases); `examples/basic/` needs it because its Solid JSX options (`jsxImportSource: "solid-js"`) live in its own project `tsconfig.json`, which the workspace `deno.json` compiler options would otherwise override. The app members' `tsconfig.json` mirror their Vite aliases in `paths`; `vite/client` supplies the ambient module declarations, and `skipLibCheck` keeps third-party `.d.ts` noise (e.g. Vite's Node `Buffer` references) from masking our own errors.
+- **`SoliDraw.app/`** stays in the top-level `exclude`: it is the generated `deno desktop` bundle, not source. `apps/shell/`, `apps/preview/` and `examples/basic/` are excluded from `deno check` only — `tsc` owns them.
 
 ## Screenshots
 

@@ -2714,6 +2714,16 @@
       "npm:typescript@^5.9.3"
     ],
     "members": {
+      "apps/preview": {
+        "dependencies": [
+          "npm:@types/react-dom@^18.3.1",
+          "npm:@types/react@^18.3.12",
+          "npm:react-dom@^18.3.1",
+          "npm:react@^18.3.1",
+          "npm:solid-js@^1.9.9",
+          "npm:tldraw@^3.15.5"
+        ]
+      },
       "apps/server": {
         "dependencies": [
           "jsr:@std/path@^1.1.0"
@@ -2725,19 +2735,11 @@
         ]
       },
       "examples/basic": {
-        "dependencies": [
-          "npm:solid-js@^1.9.9"
-        ]
-      },
-      "packages/design-ui": {
-        "dependencies": [
-          "npm:@types/react-dom@^18.3.1",
-          "npm:@types/react@^18.3.12",
-          "npm:react-dom@^18.3.1",
-          "npm:react@^18.3.1",
-          "npm:solid-js@^1.9.9",
-          "npm:tldraw@^3.15.5"
-        ]
+        "packageJson": {
+          "dependencies": [
+            "npm:solid-js@^1.9.9"
+          ]
+        }
       },
       "packages/solid-tldraw-renderer": {
         "dependencies": [

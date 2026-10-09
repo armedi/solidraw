@@ -5,8 +5,8 @@
   "workspace": [
     "apps/server",
     "apps/shell",
+    "apps/preview",
     "examples/basic",
-    "packages/design-ui",
     "packages/solid-tldraw-renderer",
     "packages/vite-plugin-solid-source"
   ],
@@ -16,7 +16,7 @@
     "jsxImportSource": "react"
   },
   "tasks": {
-    "check": "deno check && deno task --cwd apps/shell check && deno task --cwd packages/design-ui check",
+    "check": "deno check && deno task --cwd apps/shell check && deno task --cwd apps/preview check && deno task --cwd examples/basic check",
     "dev": "deno run -A --unstable-detect-cjs main.ts",
     "desktop": "deno desktop -A --hmr --node-modules-dir=none main.ts",
     "desktop:compile": "deno desktop -A --node-modules-dir=none --output solidraw main.ts"
@@ -34,7 +34,8 @@
   "exclude": [
     "SoliDraw.app",
     "apps/shell",
-    "packages/design-ui"
+    "apps/preview",
+    "examples/basic"
   ],
   "fmt": {
     "exclude": ["node_modules", "apps/shell/dist", "examples"]

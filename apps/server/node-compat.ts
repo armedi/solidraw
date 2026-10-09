@@ -27,7 +27,7 @@ function findEsbuildBinary(): string | undefined {
   const roots = [
     join(Deno.cwd(), "node_modules"),
     join(Deno.cwd(), "apps", "shell", "node_modules"),
-    join(Deno.cwd(), "packages", "design-ui", "node_modules"),
+    join(Deno.cwd(), "apps", "preview", "node_modules"),
   ];
   for (const root of roots) {
     const direct = join(root, "@esbuild", folder, "bin", binName);
