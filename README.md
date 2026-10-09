@@ -28,16 +28,16 @@ deno task dev
 
 ## Workspace layout
 
-The repo is a [Deno workspace](https://docs.deno.com/runtime/fundamentals/workspaces/): the root `deno.json` declares the members. The two `apps/` members use a `deno.json` for their name, entry points and npm dependencies; the `packages/` libraries and `examples/basic/` are plain npm packages and use a `package.json` (plus a `tsconfig.json` where TypeScript options matter). Deno accepts either manifest for a member, and `nodeModulesDir: "auto"` hoists their npm dependencies into the root `node_modules`.
+The repo is a [Deno workspace](https://docs.deno.com/runtime/fundamentals/workspaces/): the root `deno.json` declares the members. `apps/shell/` and `apps/preview/` use a `deno.json` for their npm dependencies and tasks only. They are not packages: no name, no exports. Vite loads each one by file path. The libraries and `examples/basic/` are packages (`deno.json` or `package.json`, plus a `tsconfig.json` where TypeScript options matter). Each `packages/` library ships **both** manifests so each toolchain picks its own entry: `deno.json` (`exports: "./mod.ts"` → the TypeScript source) for Deno, and `package.json` for npm — `@solidraw/vite-plugin-solid-source` exports `index.js`, while `@solidraw/renderer` exports the built ESM bundle in `dist/` (`npm run build`). `examples/basic/` stays npm-only. Deno accepts either manifest for a member, and `nodeModulesDir: "auto"` hoists their npm dependencies into the root `node_modules`.
 
 | Member | Package | Role |
 |--------|---------|------|
 | `.` | `solidraw` | `main.ts`: `Deno.serve`, desktop window, HTTP proxy. Imports `@solidraw/server`. |
 | `apps/server/` | `@solidraw/server` | Bindings, project indexing, JSX patch/structure, and the shell + preview Vite processes. |
-| `apps/shell/` | `@solidraw/shell` | Monaco + file tree, split/splitter, view modes, agent placeholder, dev log drawer. Vite server started from `apps/server/shell-dev.ts`. |
-| `apps/preview/` | `@solidraw/preview` | **The preview chrome**: `preview.html`, tldraw React shell (toolbar, layers, inspector, `solidraw-rect`), canvas↔code bridge. Vite server started from `apps/server/preview-dev.ts`. |
-| `packages/solid-tldraw-renderer/` | `@solidraw/renderer` | Solid `createRenderer` → tldraw shapes (`solidraw-rect`, `frame`, `text`); batched in `editor.run`. |
-| `packages/vite-plugin-solid-source/` | `@solidraw/vite-plugin-solid-source` | Babel transform adds `data-solidraw-source="file:line:column"` on each JSX opening tag. |
+| `apps/shell/` | — | Monaco + file tree, split/splitter, view modes, agent placeholder, dev log drawer. Vite server started from `apps/server/shell-dev.ts`. |
+| `apps/preview/` | — | **The preview chrome**: `preview.html`, tldraw React shell (toolbar, layers, inspector, `solidraw-rect`), canvas↔code bridge. Vite server started from `apps/server/preview-dev.ts`. |
+| `packages/solid-tldraw-renderer/` | `@solidraw/renderer` | Solid `createRenderer` → tldraw shapes (`solidraw-rect`, `frame`, `text`); batched in `editor.run`. Deno entry `mod.ts` → `src/index.ts`; npm entry is the built ESM bundle `dist/index.mjs`. |
+| `packages/vite-plugin-solid-source/` | `@solidraw/vite-plugin-solid-source` | Babel transform adds `data-solidraw-source="file:line:column"` on each JSX opening tag. Deno entry `mod.ts`; npm entry `index.js`. |
 | `examples/basic/` | `@solidraw/example-basic` | **Canvas content only**, packaged as a normal npm project (`package.json`, `tsconfig.json`): `src/App.tsx` (the scene) and `src/jsx.d.ts` (element props). |
 
 ### What an opened project provides
@@ -171,7 +171,7 @@ deno task check   # deno graph + apps/shell + apps/preview + examples/basic
 | `apps/preview/` | `tsc` via `apps/preview/tsconfig.json` |
 | `examples/basic/` | `tsc` via `examples/basic/tsconfig.json` |
 
-Each member also owns a `check` task (the `package.json` members declare theirs as a script), so it can be verified in isolation:
+Each member also owns a `check` task (`deno.json` for the workspace members, `package.json` for `examples/basic/`), so it can be verified in isolation:
 
 ```bash
 deno task --cwd apps/server check
@@ -181,6 +181,8 @@ deno task --cwd apps/preview check
 deno task --cwd packages/solid-tldraw-renderer check
 deno task --cwd packages/vite-plugin-solid-source check
 ```
+
+`@solidraw/renderer` is the only member with a build step: `npm run build` in `packages/solid-tldraw-renderer/` runs tsdown and emits the ESM-only npm entry (`dist/index.mjs` + `dist/index.d.mts`) from `src/index.ts`. Deno never needs that output — its `deno.json` resolves `mod.ts` → `src/index.ts` directly — and `dist/` is excluded from the Deno graph.
 
 Why two tools:
 
