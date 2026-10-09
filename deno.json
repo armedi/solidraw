@@ -29,7 +29,8 @@
   "imports": {
     "@std/path": "jsr:@std/path@^1.1.0",
     "@std/fs": "jsr:@std/fs@^1.0.0",
-    "typescript": "npm:typescript@^5.9.3"
+    "typescript": "npm:typescript@^5.9.3",
+    "@babel/core": "npm:@babel/core@7.28.4"
   },
   "exclude": [
     "SoliDraw.app",

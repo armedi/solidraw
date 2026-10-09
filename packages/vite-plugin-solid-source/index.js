@@ -1,5 +1,8 @@
-// `deno desktop` does not resolve this package's package.json dependencies.
-import { transformAsync } from "npm:@babel/core@7.28.4";
+// npm entry: `@babel/core` comes from this package's `package.json`
+// dependencies. Deno never has to read this file to resolve the package — its
+// `deno.json` points the same bare specifier at `npm:@babel/core@7.28.4` and
+// exports `./mod.ts` instead — so this stays a plain npm module.
+import { transformAsync } from "@babel/core";
 
 /** @type {import('@babel/core').PluginObj} */
 function solidrawSourceBabelPlugin() {

@@ -15,7 +15,9 @@
       // Mirrors the Vite aliases in `apps/server/preview-dev.ts`. The scene entry
       // is per-project at runtime; `SceneMissing` stands in for its shape here.
       "@solidraw/scene": ["./src/SceneMissing.tsx"],
-      "@solidraw/renderer": ["../../packages/solid-tldraw-renderer/index.ts"]
+      "@solidraw/renderer": [
+        "../../packages/solid-tldraw-renderer/src/index.ts"
+      ]
     }
   },
   "include": ["src", "../../bindings.d.ts"]

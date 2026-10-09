@@ -4,10 +4,7 @@
   "private": true,
   "type": "module",
   "exports": {
-    ".": "./index.mjs"
-  },
-  "scripts": {
-    "check": "deno check ."
+    ".": "./index.js"
   },
   "dependencies": {
     "@babel/core": "7.28.4",

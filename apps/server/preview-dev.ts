@@ -2,9 +2,10 @@ import { join } from "@std/path";
 import { createServer, type ViteDevServer } from "npm:vite@6.3.5";
 import solid from "npm:vite-plugin-solid@2.11.7";
 import react from "npm:@vitejs/plugin-react@4.7.0";
-// Package name resolution from package.json is skipped when
-// `deno desktop` runs with `--node-modules-dir=none`.
-import { solidrawSourcePlugin } from "../../packages/vite-plugin-solid-source/index.mjs";
+// Resolved by package name through the plugin package's `deno.json` entry
+// (`mod.ts`); the plugin's npm dependencies come from its `package.json`, so
+// Deno can load it without a `node_modules` directory (e.g. `deno desktop`).
+import { solidrawSourcePlugin } from "@solidraw/vite-plugin-solid-source";
 import { viteLocalUrl } from "./vite-url.ts";
 
 export type DevServerHandle = {
@@ -72,6 +73,7 @@ export async function startPreviewDevServer(
           repoRoot,
           "packages",
           "solid-tldraw-renderer",
+          "src",
           "index.ts",
         ),
         "@solidraw/scene": hasScene
