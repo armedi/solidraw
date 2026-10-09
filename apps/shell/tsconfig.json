@@ -8,5 +8,5 @@
     "noEmit": true,
     "allowImportingTsExtensions": true
   },
-  "include": ["src", "../bindings.d.ts"]
+  "include": ["src", "../../bindings.d.ts"]
 }

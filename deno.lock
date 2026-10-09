@@ -2349,7 +2349,12 @@
       "npm:typescript@^5.9.3"
     ],
     "members": {
-      "app": {
+      "apps/server": {
+        "dependencies": [
+          "jsr:@std/path@^1.1.0"
+        ]
+      },
+      "apps/shell": {
         "dependencies": [
           "npm:monaco-editor@~0.52.2"
         ]

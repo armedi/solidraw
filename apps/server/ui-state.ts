@@ -1,5 +1,5 @@
 import { join } from "@std/path";
-import type { ProjectUiState } from "../bindings.d.ts";
+import type { ProjectUiState } from "../../bindings.d.ts";
 
 const DEFAULT: ProjectUiState = {
   viewMode: "split",

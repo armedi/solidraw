@@ -1,5 +1,5 @@
 import { join, relative } from "@std/path";
-import type { FileEntry } from "../bindings.d.ts";
+import type { FileEntry } from "../../bindings.d.ts";
 
 const SKIP = new Set([
   "node_modules",

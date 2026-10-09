@@ -26,7 +26,7 @@ function findEsbuildBinary(): string | undefined {
   const binName = Deno.build.os === "windows" ? "esbuild.exe" : "esbuild";
   const roots = [
     join(Deno.cwd(), "node_modules"),
-    join(Deno.cwd(), "app", "node_modules"),
+    join(Deno.cwd(), "apps", "shell", "node_modules"),
     join(Deno.cwd(), "packages", "design-ui", "node_modules"),
   ];
   for (const root of roots) {

@@ -3,7 +3,8 @@
   "version": "0.1.0-poc",
   "exports": "./main.ts",
   "workspace": [
-    "app",
+    "apps/server",
+    "apps/shell",
     "examples/basic",
     "packages/design-ui",
     "packages/solid-tldraw-renderer",
@@ -16,7 +17,7 @@
   },
   "tasks": {
     "check": "deno check",
-    "check:shell": "deno run -A npm:typescript/tsc --noEmit -p app/tsconfig.json",
+    "check:shell": "deno run -A npm:typescript/tsc --noEmit -p apps/shell/tsconfig.json",
     "dev": "deno run -A --unstable-detect-cjs main.ts",
     "desktop": "deno desktop -A --hmr --node-modules-dir=none main.ts",
     "desktop:compile": "deno desktop -A --node-modules-dir=none --output solidraw main.ts"
@@ -33,12 +34,13 @@
   },
   "exclude": [
     "SoliDraw.app",
-    "app",
+    "apps/shell",
     "examples",
     "packages/design-ui",
     "packages/solid-tldraw-renderer"
   ],
   "fmt": {
-    "exclude": ["node_modules", "app/dist", "examples"]
-  }
+    "exclude": ["node_modules", "apps/shell/dist", "examples"]
+  },
+  "allowScripts": ["npm:core-js@3.50.0", "npm:esbuild@0.25.12", "npm:fsevents@2.3.3"]
 }

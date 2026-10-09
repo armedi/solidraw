@@ -3,10 +3,10 @@ export default function App() {
   return (
     <frame name="Canvas" w={640} h={480}>
       <rect
-        x={75.74}
-        y={57.71}
-        w={220}
-        h={140}
+        x={100.93}
+        y={84.2}
+        w={206.3}
+        h={108.89}
         r={16}
         color={"blue"}
         fill={"semi"}

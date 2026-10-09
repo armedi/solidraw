@@ -1,0 +1,9 @@
+{
+  "name": "@solidraw/server",
+  "version": "0.1.0",
+  "publish": false,
+  "exports": "./mod.ts",
+  "imports": {
+    "@std/path": "jsr:@std/path@^1.1.0"
+  }
+}

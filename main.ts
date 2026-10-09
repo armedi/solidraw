@@ -1,25 +1,24 @@
 /// <reference lib="deno.ns" />
-import "./server/node-compat.ts";
 import { join } from "@std/path";
 import {
   createContext,
   dispatchHandler,
   type HandlerName,
   restartPreviewDev,
-} from "./server/handlers.ts";
-import { startShellDevServer } from "./server/shell-dev.ts";
-import { viteLocalUrl } from "./server/vite-url.ts";
+  startShellDevServer,
+  viteLocalUrl,
+} from "@solidraw/server";
 
 function isRepoRoot(dir: string): boolean {
   try {
     return Deno.statSync(join(dir, "deno.json")).isFile &&
-      Deno.statSync(join(dir, "app")).isDirectory;
+      Deno.statSync(join(dir, "apps", "shell")).isDirectory;
   } catch {
     return false;
   }
 }
 
-// `deno desktop` extracts sources into a temp dir that does not include app/ or examples/.
+// `deno desktop` extracts sources into a temp dir that does not include apps/ or examples/.
 // The process cwd is the checkout, so prefer that when it is this repo.
 function resolveRepoRoot(): string {
   const candidates = [Deno.cwd(), import.meta.dirname].filter((
@@ -92,7 +91,7 @@ if (hasDesktop) {
 
 await restartPreviewDev(ctx);
 
-const appRoot = join(repoRoot, "app");
+const appRoot = join(repoRoot, "apps", "shell");
 let shellServer: Awaited<ReturnType<typeof startShellDevServer>> | null = null;
 
 async function getShellOrigin(): Promise<string> {

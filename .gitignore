@@ -1,6 +1,6 @@
 node_modules/
 .deno/
 dist/
-app/dist/
+apps/shell/dist/
 *.log
 .DS_Store

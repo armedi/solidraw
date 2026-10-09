@@ -1,4 +1,4 @@
-import type { Bindings } from "../../bindings.d.ts";
+import type { Bindings } from "../../../bindings.d.ts";
 
 async function rpc<T>(method: string, args: unknown[] = []): Promise<T> {
   const res = await fetch("/api/rpc", {

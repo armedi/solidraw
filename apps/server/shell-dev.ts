@@ -2,7 +2,7 @@ import { join } from "@std/path";
 import { createServer, type ViteDevServer } from "npm:vite@6.3.5";
 
 /**
- * Vite server for the SoliDraw shell (`app/`). Runtime deps (monaco-editor) are
+ * Vite server for the SoliDraw shell (`apps/shell`). Runtime deps (monaco-editor) are
  * hoisted to the workspace root `node_modules`, so the repo root must be in the
  * serving allow list.
  */

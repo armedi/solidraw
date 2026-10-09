@@ -1,7 +1,7 @@
 import * as monaco from "monaco-editor";
 import editorWorker from "monaco-editor/esm/vs/editor/editor.worker?worker";
 import tsWorker from "monaco-editor/esm/vs/language/typescript/ts.worker?worker";
-import type { FileEntry, ProjectUiState, SolidrawSource } from "../../bindings.d.ts";
+import type { FileEntry, ProjectUiState, SolidrawSource } from "../../../bindings.d.ts";
 import { getBindings } from "./bindings-shim.ts";
 
 const bindings = getBindings();

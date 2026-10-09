@@ -32,9 +32,10 @@ The repo is a [Deno workspace](https://docs.deno.com/runtime/fundamentals/worksp
 
 | Member | Package | Role |
 |--------|---------|------|
-| `.` | `solidraw` | `main.ts` (`Deno.serve`), bindings, project indexing, JSX patch/structure (`server/`). |
-| `app/` | `@solidraw/shell` | Monaco + file tree, split/splitter, view modes, agent placeholder, dev log drawer. Vite server started from `server/shell-dev.ts`. |
-| `packages/design-ui/` | `@solidraw/design-ui` | **The preview chrome**: `preview.html`, tldraw React shell (toolbar, layers, inspector, `solidraw-rect`), canvas↔code bridge. Vite server started from `server/preview-dev.ts`. |
+| `.` | `solidraw` | `main.ts`: `Deno.serve`, desktop window, HTTP proxy. Imports `@solidraw/server`. |
+| `apps/server/` | `@solidraw/server` | Bindings, project indexing, JSX patch/structure, and the shell + preview Vite processes. |
+| `apps/shell/` | `@solidraw/shell` | Monaco + file tree, split/splitter, view modes, agent placeholder, dev log drawer. Vite server started from `apps/server/shell-dev.ts`. |
+| `packages/design-ui/` | `@solidraw/design-ui` | **The preview chrome**: `preview.html`, tldraw React shell (toolbar, layers, inspector, `solidraw-rect`), canvas↔code bridge. Vite server started from `apps/server/preview-dev.ts`. |
 | `packages/solid-tldraw-renderer/` | `@solidraw/renderer` | Solid `createRenderer` → tldraw shapes (`solidraw-rect`, `frame`, `text`); batched in `editor.run`. |
 | `packages/vite-plugin-solid-source/` | `@solidraw/vite-plugin-solid-source` | Babel transform adds `data-solidraw-source="file:line:column"` on each JSX opening tag. |
 | `examples/basic/` | `@solidraw/example-basic` | **Canvas content only**: `src/App.tsx` (the scene) and `src/jsx.d.ts` (element props). |
@@ -62,7 +63,7 @@ flowchart LR
     Bindings --> Patch
     Bindings --> Structure
   end
-  subgraph shellUI [Shell Vite app: app/]
+  subgraph shellUI [Shell Vite app: apps/shell]
     Monaco[Monaco editor]
     Layout[bolt.new-style layout]
     Monaco --> Layout
@@ -87,14 +88,14 @@ flowchart LR
 | Piece | Role |
 |--------|------|
 | `main.ts` | `Deno.serve` proxies the shell UI, registers `win.bind` handlers (or `/api/rpc` in browser dev), starts both Vite servers. |
-| `app/` | Monaco + file tree, split/splitter, view modes, agent placeholder, dev log drawer. |
+| `apps/shell/` | Monaco + file tree, split/splitter, view modes, agent placeholder, dev log drawer. |
 | `packages/design-ui/` | Preview entry (`preview.html`), tldraw React chrome, `@solidraw/scene` import, canvas↔code messaging. |
 | `packages/vite-plugin-solid-source/` | Adds `data-solidraw-source="file:line:column"` on each JSX opening tag. |
 | `packages/solid-tldraw-renderer/` | Solid universal runtime → tldraw shapes; batched in `editor.run`. |
 | `examples/basic/` | Demo Solid scene (`frame`, `rect`, `text`) — canvas content only. |
-| `server/preview-dev.ts` | Vite server for the preview chrome; aliases `@solidraw/scene` to the opened project's `src/App.tsx`. |
-| `server/patch-jsx.ts` | Canvas → code: literal prop updates via recast. |
-| `server/jsx-structure.ts` | Reorder / insert / delete / reparent JSX siblings (literal layout trees only). |
+| `apps/server/preview-dev.ts` | Vite server for the preview chrome; aliases `@solidraw/scene` to the opened project's `src/App.tsx`. |
+| `apps/server/patch-jsx.ts` | Canvas → code: literal prop updates via recast. |
+| `apps/server/jsx-structure.ts` | Reorder / insert / delete / reparent JSX siblings (literal layout trees only). |
 
 ### Desktop choice: `deno desktop` (Deno 2.9+)
 
@@ -123,7 +124,7 @@ If `Deno.BrowserWindow` is unavailable (plain `deno run`), the app falls back to
 
 ## Agent-ready edit path
 
-All file mutations go through `server/handlers.ts` (`patchJsxProp`, structure handlers, `writeProjectFile`). A future agent should call the same bindings so Monaco, disk, Vite HMR, and the canvas stay in sync.
+All file mutations go through `apps/server/handlers.ts` (`patchJsxProp`, structure handlers, `writeProjectFile`). A future agent should call the same bindings so Monaco, disk, Vite HMR, and the canvas stay in sync.
 
 ## Figma-style preview chrome
 
@@ -152,24 +153,24 @@ The preview iframe (`packages/design-ui/preview.html`) hides tldraw’s default 
 ## Tests
 
 ```bash
-deno test -A --no-check server/patch-jsx.test.ts server/jsx-structure.test.ts
+deno test -A --no-check apps/server/patch-jsx.test.ts apps/server/jsx-structure.test.ts
 ```
 
 ## Type checking
 
-`deno check` type-checks the **Deno graph** (`main.ts`, `server/`, `packages/vite-plugin-solid-source/`, `bindings.d.ts`). These trees are listed in the top-level `exclude` in `deno.json` because Deno cannot resolve their Vite/browser-only imports, so it must not type-check them:
+`deno check` type-checks the **Deno graph** (`main.ts`, `apps/server/`, `packages/vite-plugin-solid-source/`, `bindings.d.ts`). These trees are listed in the top-level `exclude` in `deno.json` because Deno cannot resolve their Vite/browser-only imports, so it must not type-check them:
 
 | Excluded | Why |
 |----------|-----|
 | `SoliDraw.app/` | Generated `deno desktop` bundle (contains the vendored webview runtime). |
-| `app/` | npm/Vite shell UI: `monaco-editor`, `?worker` imports, DOM lib — check with `app/tsconfig.json`. |
+| `apps/shell/` | npm/Vite shell UI: `monaco-editor`, `?worker` imports, DOM lib — check with `apps/shell/tsconfig.json`. |
 | `examples/basic/` | Canvas scene (Solid JSX, `jsx.d.ts` element props). |
 | `packages/design-ui/` | React + tldraw preview chrome behind Vite aliases (`@solidraw/renderer`, `@solidraw/scene`). |
 | `packages/solid-tldraw-renderer/` | Browser module behind Vite aliases (`@solidraw/universal-real`, `tldraw`). |
 
 ```bash
 deno check        # or: deno task check      — Deno graph
-deno task check:shell                       # app/ (Monaco shell, DOM lib)
+deno task check:shell                       # apps/shell (Monaco shell, DOM lib)
 ```
 
 ## Screenshots

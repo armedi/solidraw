@@ -1,5 +1,5 @@
 import { join, relative, resolve } from "@std/path";
-import type { PatchJsxPropRequest, ProjectUiState } from "../bindings.d.ts";
+import type { PatchJsxPropRequest, ProjectUiState } from "../../bindings.d.ts";
 import { listProjectFiles, resolveProjectPath } from "./project-files.ts";
 import {
   startPreviewDevServer,
