@@ -52,7 +52,11 @@ export function DesignSurface() {
             onMount={(ed) => {
               setEd(ed);
               if (import.meta.env.DEV) {
-                (window as unknown as { __solidrawEditor?: Editor }).__solidrawEditor = ed;
+                const win = window as unknown as {
+                  __solidrawEditor?: Editor;
+                  __solidrawRemount?: () => Promise<void>;
+                };
+                win.__solidrawEditor = ed;
               }
               mountSolidScene(ed, () => App(), { fit: true });
               wireCanvasToCode(ed);
@@ -74,6 +78,10 @@ export function DesignSurface() {
               import.meta.hot?.on("solidraw:scene-changed", () => {
                 void remountSceneFromDisk();
               });
+              if (import.meta.env.DEV) {
+                (window as unknown as { __solidrawRemount?: () => Promise<void> }).__solidrawRemount =
+                  remountSceneFromDisk;
+              }
             }}
           />
         </div>

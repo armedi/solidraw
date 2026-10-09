@@ -1,28 +1,37 @@
 import { chromium, type Browser, type Page } from "npm:playwright@1.52.0";
-import { readFile, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { sceneEntryPath } from "../scene-entry.ts";
 import { startPreviewDevServer, stopPreviewDevServer } from "../preview-dev.ts";
+import { scaffoldE2eProject, type E2eProjectPaths } from "./fixtures/scaffold.ts";
 
 const repoRoot = "/workspace";
-const projectRoot = join(repoRoot, "examples/basic");
-const appTsx = sceneEntryPath(projectRoot);
 
-async function firstRectX(page: Page): Promise<number | null> {
-  return await page.evaluate(() => {
+async function rectXByStableId(page: Page, stableId: string): Promise<number | null> {
+  return await page.evaluate((id) => {
     const ed = (window as unknown as {
-      __solidrawEditor: { getCurrentPageShapes: () => Array<{ meta?: Record<string, unknown>; x: number }> };
+      __solidrawEditor: {
+        getCurrentPageShapes: () => Array<{ meta?: Record<string, unknown>; x: number }>;
+      };
     }).__solidrawEditor;
-    const rect = ed.getCurrentPageShapes().find((s) => s.meta?.solidrawTag === "rect");
+    const rect = ed.getCurrentPageShapes().find((s) => s.meta?.solidrawStableId === id);
     return rect?.x ?? null;
-  });
+  }, stableId);
 }
 
-async function withPreview(
-  fn: (ctx: { page: Page; url: string }) => Promise<void>,
+async function withPreviewProject(
+  projectRoot: string,
+  fn: (ctx: { page: Page; url: string; paths: E2eProjectPaths }) => Promise<void>,
 ) {
   const dev = await startPreviewDevServer(projectRoot, repoRoot);
   let browser: Browser | null = null;
+  const paths: E2eProjectPaths = {
+    root: projectRoot,
+    appTsx: sceneEntryPath(projectRoot),
+    childTsx: join(projectRoot, "src", "SceneRect.tsx"),
+    unrelatedTsx: join(projectRoot, "src", "UnusedPanel.tsx"),
+  };
   try {
     browser = await chromium.launch({ headless: true });
     const page = await browser.newPage();
@@ -32,41 +41,97 @@ async function withPreview(
       () => (window as unknown as { __solidrawEditor?: unknown }).__solidrawEditor,
       { timeout: 60_000 },
     );
-    await fn({ page, url });
+    await fn({ page, url, paths });
   } finally {
     if (browser) await browser.close();
     await stopPreviewDevServer(dev);
   }
 }
 
+async function waitForRectX(page: Page, stableId: string, expected: number) {
+  await page.waitForFunction(
+    ({ id, x }) => {
+      const ed = (window as unknown as {
+        __solidrawEditor: {
+          getCurrentPageShapes: () => Array<{ meta?: Record<string, unknown>; x: number }>;
+        };
+      }).__solidrawEditor;
+      return ed.getCurrentPageShapes().some(
+        (s) => s.meta?.solidrawStableId === id && Math.abs(s.x - x) < 0.05,
+      );
+    },
+    { id: stableId, x: expected },
+    { timeout: 15_000 },
+  );
+}
+
 Deno.test({
-  name: "e2e: editing App.tsx updates canvas rect x after HMR",
+  name: "e2e: App.tsx edit in temp project folder updates canvas",
   ignore: Deno.env.get("SOLIDRAW_E2E") !== "1",
 }, async () => {
-  const original = await readFile(appTsx, "utf8");
+  const projectRoot = await mkdtemp(join(tmpdir(), "solidraw-e2e-"));
   try {
-    await withPreview(async ({ page }) => {
-      const before = await firstRectX(page);
-      if (before == null) throw new Error("no rect on canvas");
+    await scaffoldE2eProject(projectRoot);
 
-      const targetX = before === 199.99 ? 188.5 : 199.99;
-      const edited = original.replace(/x=\{[\d.]+\}/, `x={${targetX}}`);
-      if (edited === original) throw new Error("failed to patch App.tsx for test");
-      await writeFile(appTsx, edited);
-
-      await page.waitForFunction(
-        (expected) => {
-          const ed = (window as unknown as {
-            __solidrawEditor: { getCurrentPageShapes: () => Array<{ meta?: Record<string, unknown>; x: number }> };
-          }).__solidrawEditor;
-          const rect = ed.getCurrentPageShapes().find((s) => s.meta?.solidrawTag === "rect");
-          return rect != null && Math.abs(rect.x - expected) < 0.05;
-        },
-        targetX,
-        { timeout: 15_000 },
-      );
+    await withPreviewProject(projectRoot, async ({ page, paths }) => {
+      const appOriginal = await readFile(paths.appTsx, "utf8");
+      await writeFile(paths.appTsx, appOriginal.replace(/x=\{10\}/, "x={77}"));
+      await waitForRectX(page, "e2e-app-rect", 77);
+      await writeFile(paths.appTsx, appOriginal);
     });
   } finally {
-    await writeFile(appTsx, original);
+    await rm(projectRoot, { recursive: true, force: true });
   }
 });
+
+Deno.test({
+  name: "e2e: imported child component edit updates canvas",
+  ignore: Deno.env.get("SOLIDRAW_E2E") !== "1",
+}, async () => {
+  const projectRoot = await mkdtemp(join(tmpdir(), "solidraw-e2e-"));
+  try {
+    await scaffoldE2eProject(projectRoot);
+
+    await withPreviewProject(projectRoot, async ({ page, paths }) => {
+      const childOriginal = await readFile(paths.childTsx, "utf8");
+      await writeFile(paths.childTsx, childOriginal.replace(/x=\{42\}/, "x={88}"));
+      await waitForRectX(page, "e2e-child-rect", 88);
+      await writeFile(paths.childTsx, childOriginal);
+    });
+  } finally {
+    await rm(projectRoot, { recursive: true, force: true });
+  }
+});
+
+Deno.test({
+  name: "e2e: unrelated project file edit does not remount scene",
+  ignore: Deno.env.get("SOLIDRAW_E2E") !== "1",
+}, async () => {
+  const projectRoot = await mkdtemp(join(tmpdir(), "solidraw-e2e-"));
+  try {
+    await scaffoldE2eProject(projectRoot);
+
+    await withPreviewProject(projectRoot, async ({ page, paths }) => {
+      const before = await rectXByStableId(page, "e2e-child-rect");
+      if (before == null) throw new Error("no child rect on canvas");
+
+      const unrelatedOriginal = await readFile(paths.unrelatedTsx, "utf8");
+      await writeFile(
+        paths.unrelatedTsx,
+        unrelatedOriginal.replace(/x=\{999\}/, "x={1}"),
+      );
+      await page.waitForTimeout(2500);
+      const after = await rectXByStableId(page, "e2e-child-rect");
+      expectClose(after!, before);
+      await writeFile(paths.unrelatedTsx, unrelatedOriginal);
+    });
+  } finally {
+    await rm(projectRoot, { recursive: true, force: true });
+  }
+});
+
+function expectClose(a: number, b: number) {
+  if (Math.abs(a - b) > 0.05) {
+    throw new Error(`expected ${a} ≈ ${b}`);
+  }
+}

@@ -144,6 +144,23 @@ export function reconcileSolidTree(
       }
     }
 
+    const keptShapeIds = new Set(
+      plan.map((e) => String(e.node.shapeId ?? e.existingShapeId ?? "")).filter(Boolean),
+    );
+    for (const stableId of seenStable) {
+      const matches = editor.getCurrentPageShapes().filter(
+        (s) => String(s.meta?.solidrawStableId ?? "") === stableId,
+      );
+      if (matches.length <= 1) continue;
+      const keep = matches.find((m) => keptShapeIds.has(String(m.id))) ?? matches[matches.length - 1];
+      for (const m of matches) {
+        if (m.id !== keep.id) {
+          callbacks.deleteShapeId(m.id);
+          stats.deleted++;
+        }
+      }
+    }
+
     const restoreIds: TLShapeId[] = [];
     for (const sh of editor.getCurrentPageShapes()) {
       const sid = String(sh.meta?.solidrawStableId ?? sh.meta?.solidrawSource ?? "");

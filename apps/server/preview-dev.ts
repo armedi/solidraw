@@ -24,6 +24,12 @@ function fileExists(path: string): boolean {
   }
 }
 
+/** Every `.tsx` under the opened project folder (scene import graph). */
+export function openedProjectTsxPattern(projectRoot: string): RegExp {
+  const normalized = projectRoot.replace(/\\/g, "/").replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return new RegExp(`${normalized}/.*\\.tsx$`);
+}
+
 export { sceneEntryPath } from "./scene-entry.ts";
 
 /**
@@ -46,6 +52,7 @@ export async function startPreviewDevServer(
   const previewRoot = join(repoRoot, "apps", "preview");
   const sceneEntry = sceneEntryPath(projectRoot);
   const hasScene = fileExists(sceneEntry);
+  const openedProjectTsx = openedProjectTsxPattern(projectRoot);
 
   const server = await createServer({
     root: previewRoot,
@@ -57,10 +64,10 @@ export async function startPreviewDevServer(
       // React chrome (`src/**.tsx`), minus the Solid files the `solid` plugin owns.
       react({
         include: [/\.tsx$/],
-        exclude: [/App\.tsx$/, /SceneMissing\.tsx$/],
+        exclude: [/App\.tsx$/, /SceneMissing\.tsx$/, openedProjectTsx],
       }),
       solid({
-        include: [/App\.tsx$/, /SceneMissing\.tsx$/],
+        include: [/App\.tsx$/, /SceneMissing\.tsx$/, openedProjectTsx],
         solid: {
           generate: "universal",
           moduleName: "@solidraw/renderer",

@@ -109,7 +109,7 @@ If `Deno.BrowserWindow` is unavailable (plain `deno run`), the app falls back to
 
 ## Canvas ↔ code behavior (PoC)
 
-- **Code → canvas:** edit `src/App.tsx` in Monaco (debounced save to disk ~450ms, or save externally); the preview Vite server HMRs the scene file at `/@fs/.../src/App.tsx` and remounts via `solidraw-scene-hmr` (alias-only `accept("@solidraw/scene")` is not enough). The universal renderer **reconciles** by `data-solidraw-id` (reuse shape ids, in-place updates). Selection and camera are preserved when elements remain.
+- **Code → canvas:** edit any file in the **opened project** that belongs to the scene import graph (`src/App.tsx`, imported components, shared modules, etc.); Monaco debounced save (~450ms) or external save triggers preview Vite HMR. The `solidraw-scene-hmr` plugin resolves the scene entry from the **current project folder** (restarted when you open another folder), remounts via the scene’s `/@fs/.../src/App.tsx` URL, and ignores unrelated files under the project. The universal renderer **reconciles** by `data-solidraw-id`. Selection and camera are preserved when elements remain.
 - **Stable identity:** each layout JSX node carries `data-solidraw-id` in source (auto-injected on save / AST edits). Canvas patches and structure ops resolve nodes by stable id when line/column drift. Location tags `data-solidraw-source` are refreshed on each Vite transform for editor reveal.
 - **Canvas → code (props):** drag/resize a mapped shape; on pointer-up, the preview posts `solidraw:patch`; the shell calls `patchJsxProp`, writes disk, and applies an undoable Monaco full-buffer edit.
 - **Canvas ↔ code (structure):** layer ▲/▼, z-order (index) changes, toolbar create/delete, and reparenting another frame post `solidraw:structure-request` → `reorderJsxSibling` / `reorderJsxChildren` / `insertJsxChild` / `deleteJsxElement` / `moveJsxToParent` with the same Monaco write path.
@@ -163,7 +163,7 @@ deno test -A --no-check \
   apps/server/reconcile.test.ts
 ```
 
-End-to-end code→canvas (requires Chromium for Playwright: `npx playwright install chromium` once):
+End-to-end code→canvas (requires Chromium for Playwright: `npx playwright install chromium` once). Uses a **temp project folder** (not `examples/basic`): edits to `App.tsx`, an imported child component, and asserts unrelated files do not remount.
 
 ```bash
 SOLIDRAW_E2E=1 deno task test:e2e
