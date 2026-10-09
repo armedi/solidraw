@@ -1,4 +1,5 @@
 import { join } from "@std/path";
+import { sceneEntryPath } from "./scene-entry.ts";
 import { createServer, type ViteDevServer } from "npm:vite@6.3.5";
 import solid from "npm:vite-plugin-solid@2.11.7";
 import react from "npm:@vitejs/plugin-react@4.7.0";
@@ -6,6 +7,7 @@ import react from "npm:@vitejs/plugin-react@4.7.0";
 // (`mod.ts`); the plugin's npm dependencies come from its `package.json`, so
 // Deno can load it without a `node_modules` directory (e.g. `deno desktop`).
 import { solidrawSourcePlugin } from "@solidraw/vite-plugin-solid-source";
+import { solidrawSceneHmrPlugin } from "./solidraw-scene-hmr.ts";
 import { viteLocalUrl } from "./vite-url.ts";
 
 export type DevServerHandle = {
@@ -22,10 +24,7 @@ function fileExists(path: string): boolean {
   }
 }
 
-/** The scene a project is expected to expose as canvas content. */
-export function sceneEntryPath(projectRoot: string): string {
-  return join(projectRoot, "src", "App.tsx");
-}
+export { sceneEntryPath } from "./scene-entry.ts";
 
 /**
  * Vite server for SoliDraw's own preview chrome (`apps/preview`). The
@@ -53,6 +52,7 @@ export async function startPreviewDevServer(
     cacheDir: join(repoRoot, "node_modules", ".vite", "preview"),
     configFile: false,
     plugins: [
+      solidrawSceneHmrPlugin(projectRoot),
       solidrawSourcePlugin(),
       // React chrome (`src/**.tsx`), minus the Solid files the `solid` plugin owns.
       react({

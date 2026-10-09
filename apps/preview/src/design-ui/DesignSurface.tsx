@@ -11,9 +11,13 @@ import { Toolbar } from "./Toolbar.tsx";
 import { InspectorPanel } from "./InspectorPanel.tsx";
 import { SolidrawRectUtil } from "./SolidrawRectUtil.tsx";
 
-function mountSolidScene(editor: Editor, opts?: { fit?: boolean }) {
+function mountSolidScene(
+  editor: Editor,
+  sceneFactory: () => unknown = () => App(),
+  opts?: { fit?: boolean },
+) {
   setEditor(editor);
-  renderSolidApp(() => App());
+  renderSolidApp(sceneFactory);
   const stats = getLastReconcileStats();
   if (stats && import.meta.env.DEV) {
     console.debug("[solidraw] reconcile", stats);
@@ -47,10 +51,28 @@ export function DesignSurface() {
             persistenceKey={window.self === window.top ? "solidraw-basic-preview" : undefined}
             onMount={(ed) => {
               setEd(ed);
-              mountSolidScene(ed, { fit: true });
+              if (import.meta.env.DEV) {
+                (window as unknown as { __solidrawEditor?: Editor }).__solidrawEditor = ed;
+              }
+              mountSolidScene(ed, () => App(), { fit: true });
               wireCanvasToCode(ed);
+              const sceneHmrUrl = import.meta.env.VITE_SOLIDRAW_SCENE_HMR_URL as string | undefined;
+              const remountSceneFromDisk = async () => {
+                const mod = sceneHmrUrl
+                  ? await import(/* @vite-ignore */ sceneHmrUrl)
+                  : await import("@solidraw/scene");
+                mountSolidScene(ed, () => mod.default());
+              };
+              if (sceneHmrUrl) {
+                import.meta.hot?.accept(sceneHmrUrl, () => {
+                  void remountSceneFromDisk();
+                });
+              }
               import.meta.hot?.accept("@solidraw/scene", () => {
-                mountSolidScene(ed);
+                void remountSceneFromDisk();
+              });
+              import.meta.hot?.on("solidraw:scene-changed", () => {
+                void remountSceneFromDisk();
               });
             }}
           />
