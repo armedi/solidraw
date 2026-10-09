@@ -1,5 +1,6 @@
 import { chromium, type Browser, type Page } from "npm:playwright@1.52.0";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { watch } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { sceneEntryPath } from "../scene-entry.ts";
@@ -135,3 +136,62 @@ function expectClose(a: number, b: number) {
     throw new Error(`expected ${a} ≈ ${b}`);
   }
 }
+
+function watchFileChanges(path: string): { count: () => number; stop: () => void } {
+  let n = 0;
+  const w = watch(path, () => {
+    n++;
+  });
+  return { count: () => n, stop: () => w.close() };
+}
+
+async function readSyncMetrics(page: Page) {
+  return await page.evaluate(() => {
+    const fn = (window as unknown as { __solidrawSyncMetrics?: () => Record<string, number> })
+      .__solidrawSyncMetrics;
+    return fn?.() ?? { remountCount: -1, reconcileCount: -1, sceneChangeEvents: -1 };
+  });
+}
+
+Deno.test({
+  name: "e2e: one edit settles to a single remount/reconcile (no loop)",
+  ignore: Deno.env.get("SOLIDRAW_E2E") !== "1",
+}, async () => {
+  const projectRoot = await mkdtemp(join(tmpdir(), "solidraw-e2e-loop-"));
+  try {
+    await scaffoldE2eProject(projectRoot);
+
+    await withPreviewProject(projectRoot, async ({ page, paths }) => {
+      await page.waitForTimeout(500);
+      await page.evaluate(() => {
+        (window as unknown as { __solidrawResetSyncMetrics?: () => void }).__solidrawResetSyncMetrics?.();
+      });
+
+      const watcher = watchFileChanges(paths.childTsx);
+      const childOriginal = await readFile(paths.childTsx, "utf8");
+      await writeFile(paths.childTsx, childOriginal.replace(/x=\{42\}/, "x={120}"));
+      await waitForRectX(page, "e2e-child-rect", 120);
+      await page.waitForTimeout(3000);
+
+      const metrics = await readSyncMetrics(page);
+      if (metrics.remountCount !== 1) {
+        throw new Error(`expected 1 remount, got ${metrics.remountCount}`);
+      }
+      if (metrics.sceneChangeEvents !== 1) {
+        throw new Error(`expected 1 scene-change event, got ${metrics.sceneChangeEvents}`);
+      }
+      if (metrics.reconcileCount !== 1) {
+        throw new Error(`expected 1 reconcile after reset, got ${metrics.reconcileCount}`);
+      }
+      const fileEvents = watcher.count();
+      watcher.stop();
+      if (fileEvents > 8) {
+        throw new Error(`fs change storm on child file (${fileEvents} events) — likely write loop`);
+      }
+
+      await writeFile(paths.childTsx, childOriginal);
+    });
+  } finally {
+    await rm(projectRoot, { recursive: true, force: true });
+  }
+});

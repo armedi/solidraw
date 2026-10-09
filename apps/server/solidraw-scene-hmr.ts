@@ -5,23 +5,12 @@ import { sceneEntryPath, sceneHmrUrl } from "./scene-entry.ts";
 export { sceneHmrUrl } from "./scene-entry.ts";
 
 /**
- * HMR bridge for whichever project folder is currently opened: remount when files
- * in that project's scene import graph change (not only `src/App.tsx`).
+ * HMR bridge for whichever project folder is currently opened: one debounced
+ * remount signal per source edit (no fs watcher, no module invalidation loop).
  */
 export function solidrawSceneHmrPlugin(projectRoot: string): Plugin {
   const sceneEntry = sceneEntryPath(projectRoot);
   const hmrUrl = sceneHmrUrl(sceneEntry);
-  const sceneNorm = sceneEntry.replace(/\\/g, "/");
-
-  let scheduleRemount: ((file: string) => void) | null = null;
-
-  const notifySceneChange = (server: ViteDevServer) => {
-    for (const id of [hmrUrl, sceneEntry]) {
-      const sceneMod = server.moduleGraph.getModuleById(id);
-      if (sceneMod) server.moduleGraph.invalidateModule(sceneMod);
-    }
-    server.ws.send({ type: "custom", event: "solidraw:scene-changed" });
-  };
 
   return {
     name: "solidraw-scene-hmr",
@@ -37,26 +26,31 @@ export function solidrawSceneHmrPlugin(projectRoot: string): Plugin {
     },
     configureServer(server) {
       let debounce: ReturnType<typeof setTimeout> | null = null;
-      scheduleRemount = (file: string) => {
-        const f = file.replace(/\\/g, "/");
-        const affects = f === sceneNorm ||
-          changeAffectsOpenedScene(server, projectRoot, sceneEntry, file);
-        if (!affects) return;
-        if (debounce) clearTimeout(debounce);
-        debounce = setTimeout(() => notifySceneChange(server), 50);
+      let lastSignalMs = 0;
+
+      const signalRemount = () => {
+        const now = Date.now();
+        if (now - lastSignalMs < 250) return;
+        lastSignalMs = now;
+        server.ws.send({ type: "custom", event: "solidraw:scene-changed" });
       };
-      server.watcher.add(projectRoot);
-      server.watcher.on("change", scheduleRemount);
-      server.watcher.on("add", scheduleRemount);
+
+      const schedule = (file: string) => {
+        if (!changeAffectsOpenedScene(server, projectRoot, sceneEntry, file)) return;
+        if (debounce) clearTimeout(debounce);
+        debounce = setTimeout(() => {
+          debounce = null;
+          signalRemount();
+        }, 60);
+      };
+
+      (server as ViteDevServer & { __solidrawScheduleSceneRemount?: (f: string) => void })
+        .__solidrawScheduleSceneRemount = schedule;
     },
-    handleHotUpdate({ file, server, modules }) {
-      if (!changeAffectsOpenedScene(server, projectRoot, sceneEntry, file)) {
-        return;
-      }
-      for (const mod of modules) {
-        server.moduleGraph.invalidateModule(mod);
-      }
-      scheduleRemount?.(file);
+    handleHotUpdate({ file, server }) {
+      const schedule = (server as ViteDevServer & { __solidrawScheduleSceneRemount?: (f: string) => void })
+        .__solidrawScheduleSceneRemount;
+      schedule?.(file);
     },
   };
 }

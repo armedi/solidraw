@@ -121,11 +121,8 @@ export function ensureStableJsxIds(source: string): { content: string; changed: 
   return { content: printed.content, changed: true };
 }
 
-async function readProjectJsxWithStableIds(full: string): Promise<string> {
+/** Read TSX and apply stable-id defaults in memory only (no disk write). */
+export async function readJsxForEdit(full: string): Promise<string> {
   const original = await Deno.readTextFile(full);
-  const ensured = ensureStableJsxIds(original);
-  if (ensured.changed) await Deno.writeTextFile(full, ensured.content);
-  return ensured.content;
+  return ensureStableJsxIds(original).content;
 }
-
-export { readProjectJsxWithStableIds };

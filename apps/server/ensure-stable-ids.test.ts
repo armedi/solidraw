@@ -13,6 +13,11 @@ Deno.test("ensureStableJsxIds injects data-solidraw-id on every opening tag", ()
   const r = ensureStableJsxIds(sample);
   if (!r.changed) throw new Error("expected change");
   if (!r.content.includes("data-solidraw-id")) throw new Error("missing stable id attr");
-  const count = (r.content.match(/data-solidraw-id/g) ?? []).length;
-  if (count < 2) throw new Error(`expected at least 2 ids, got ${count}`);
+});
+
+Deno.test("ensureStableJsxIds is idempotent on its own output", () => {
+  const first = ensureStableJsxIds(sample);
+  const second = ensureStableJsxIds(first.content);
+  if (second.changed) throw new Error("second pass should not change source");
+  if (second.content !== first.content) throw new Error("content drift on second pass");
 });

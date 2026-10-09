@@ -17,7 +17,8 @@ import {
   reorderJsxSibling,
 } from "./jsx-structure.ts";
 import { loadUiState, saveUiState } from "./ui-state.ts";
-import { ensureStableJsxIds, readProjectJsxWithStableIds } from "./jsx-locator.ts";
+import { ensureStableJsxIds, readJsxForEdit } from "./jsx-locator.ts";
+import { writeTextFileIfChanged } from "./project-file-write.ts";
 
 export type StructureWriteResult =
   | { ok: true; newContent: string; line?: number; column?: number }
@@ -32,7 +33,7 @@ async function writeStructureEdit(
     return { ok: false, error: result.error ?? "Structure edit failed", locked: result.locked };
   }
   const full = resolveProjectPath(ctx.projectRoot, relPath);
-  await Deno.writeTextFile(full, result.content!);
+  await writeTextFileIfChanged(full, result.content!);
   return { ok: true, newContent: result.content!, line: result.line, column: result.column };
 }
 
@@ -85,9 +86,6 @@ export const handlers = {
 
   async readProjectFile(ctx: AppContext, relPath: string) {
     const full = resolveProjectPath(ctx.projectRoot, relPath);
-    if (/\.(tsx|jsx)$/i.test(relPath)) {
-      return await readProjectJsxWithStableIds(full);
-    }
     return await Deno.readTextFile(full);
   },
 
@@ -95,10 +93,9 @@ export const handlers = {
     const full = resolveProjectPath(ctx.projectRoot, relPath);
     let toWrite = content;
     if (/\.(tsx|jsx)$/i.test(relPath)) {
-      const ensured = ensureStableJsxIds(content);
-      toWrite = ensured.content;
+      toWrite = ensureStableJsxIds(content).content;
     }
-    await Deno.writeTextFile(full, toWrite);
+    await writeTextFileIfChanged(full, toWrite);
   },
 
   async getPreviewUrl(ctx: AppContext) {
@@ -125,14 +122,14 @@ export const handlers = {
   ) {
     const rel = normalizeProjectFile(ctx, req.file);
     const full = resolveProjectPath(ctx.projectRoot, rel);
-    const content = await readProjectJsxWithStableIds(full);
+    const content = await readJsxForEdit(full);
     return inspectJsxElement(content, req.line, req.column, req.stableId);
   },
 
   async patchJsxProp(ctx: AppContext, req: PatchJsxPropRequest) {
     const rel = normalizeProjectFile(ctx, req.file);
     const full = resolveProjectPath(ctx.projectRoot, rel);
-    const original = await readProjectJsxWithStableIds(full);
+    const original = await readJsxForEdit(full);
     const result = patchJsxAttribute(
       original,
       req.line,
@@ -144,7 +141,7 @@ export const handlers = {
     if (!result.ok) {
       return { ok: false as const, error: result.error, locked: result.locked };
     }
-    await Deno.writeTextFile(full, result.content);
+    await writeTextFileIfChanged(full, result.content);
     return { ok: true as const, newContent: result.content };
   },
 
@@ -154,7 +151,7 @@ export const handlers = {
   ) {
     const rel = normalizeProjectFile(ctx, req.file);
     const full = resolveProjectPath(ctx.projectRoot, rel);
-    const content = await readProjectJsxWithStableIds(full);
+    const content = await readJsxForEdit(full);
     return inspectJsxElementLayout(content, req.line, req.column, req.stableId);
   },
 
@@ -164,7 +161,7 @@ export const handlers = {
   ) {
     const rel = normalizeProjectFile(ctx, req.file);
     const full = resolveProjectPath(ctx.projectRoot, rel);
-    const content = await readProjectJsxWithStableIds(full);
+    const content = await readJsxForEdit(full);
     const result = reorderJsxSibling(content, req.line, req.column, req.direction, req.stableId);
     return writeStructureEdit(ctx, rel, result);
   },
@@ -181,7 +178,7 @@ export const handlers = {
   ) {
     const rel = normalizeProjectFile(ctx, req.file);
     const full = resolveProjectPath(ctx.projectRoot, rel);
-    const content = await readProjectJsxWithStableIds(full);
+    const content = await readJsxForEdit(full);
     const result = reorderJsxChildrenByKeys(
       content,
       req.parentLine,
@@ -205,7 +202,7 @@ export const handlers = {
   ) {
     const rel = normalizeProjectFile(ctx, req.file);
     const full = resolveProjectPath(ctx.projectRoot, rel);
-    const content = await readProjectJsxWithStableIds(full);
+    const content = await readJsxForEdit(full);
     const result = insertJsxChild(
       content,
       req.parentLine,
@@ -223,7 +220,7 @@ export const handlers = {
   ) {
     const rel = normalizeProjectFile(ctx, req.file);
     const full = resolveProjectPath(ctx.projectRoot, rel);
-    const content = await readProjectJsxWithStableIds(full);
+    const content = await readJsxForEdit(full);
     const result = deleteJsxElement(content, req.line, req.column, req.stableId);
     return writeStructureEdit(ctx, rel, result);
   },
@@ -242,7 +239,7 @@ export const handlers = {
   ) {
     const rel = normalizeProjectFile(ctx, req.file);
     const full = resolveProjectPath(ctx.projectRoot, rel);
-    const content = await readProjectJsxWithStableIds(full);
+    const content = await readJsxForEdit(full);
     const result = moveJsxToParent(
       content,
       req.line,

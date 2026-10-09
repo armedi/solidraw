@@ -10,6 +10,12 @@ import { LayersPanel } from "./LayersPanel.tsx";
 import { Toolbar } from "./Toolbar.tsx";
 import { InspectorPanel } from "./InspectorPanel.tsx";
 import { SolidrawRectUtil } from "./SolidrawRectUtil.tsx";
+import {
+  bumpReconcile,
+  bumpRemount,
+  bumpSceneChangeEvent,
+  exposeSolidrawSyncMetricsOnWindow,
+} from "../solidraw-sync-metrics.ts";
 
 function mountSolidScene(
   editor: Editor,
@@ -18,6 +24,7 @@ function mountSolidScene(
 ) {
   setEditor(editor);
   renderSolidApp(sceneFactory);
+  bumpReconcile();
   const stats = getLastReconcileStats();
   if (stats && import.meta.env.DEV) {
     console.debug("[solidraw] reconcile", stats);
@@ -58,24 +65,26 @@ export function DesignSurface() {
                 };
                 win.__solidrawEditor = ed;
               }
+              exposeSolidrawSyncMetricsOnWindow();
               mountSolidScene(ed, () => App(), { fit: true });
               wireCanvasToCode(ed);
               const sceneHmrUrl = import.meta.env.VITE_SOLIDRAW_SCENE_HMR_URL as string | undefined;
+              let remountInFlight = false;
               const remountSceneFromDisk = async () => {
-                const mod = sceneHmrUrl
-                  ? await import(/* @vite-ignore */ sceneHmrUrl)
-                  : await import("@solidraw/scene");
-                mountSolidScene(ed, () => mod.default());
+                if (remountInFlight) return;
+                remountInFlight = true;
+                bumpRemount();
+                try {
+                  const mod = sceneHmrUrl
+                    ? await import(/* @vite-ignore */ sceneHmrUrl)
+                    : await import("@solidraw/scene");
+                  mountSolidScene(ed, () => mod.default());
+                } finally {
+                  remountInFlight = false;
+                }
               };
-              if (sceneHmrUrl) {
-                import.meta.hot?.accept(sceneHmrUrl, () => {
-                  void remountSceneFromDisk();
-                });
-              }
-              import.meta.hot?.accept("@solidraw/scene", () => {
-                void remountSceneFromDisk();
-              });
               import.meta.hot?.on("solidraw:scene-changed", () => {
+                bumpSceneChangeEvent();
                 void remountSceneFromDisk();
               });
               if (import.meta.env.DEV) {
