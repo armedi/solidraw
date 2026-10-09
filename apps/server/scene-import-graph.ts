@@ -34,6 +34,46 @@ export function moduleReachableFromSceneEntry(
   return false;
 }
 
+function moduleFilePathVariants(file: string): string[] {
+  const normalized = normalizeFsPath(file);
+  const out = new Set<string>([file, normalized]);
+  if (normalized.includes("/")) out.add(normalized.replace(/\//g, "\\"));
+  return [...out];
+}
+
+function collectModulesByFile(server: ViteDevServer, file: string): ModuleNode[] {
+  const mods: ModuleNode[] = [];
+  for (const variant of moduleFilePathVariants(file)) {
+    const byFile = server.moduleGraph.getModulesByFile(variant);
+    if (byFile) mods.push(...byFile);
+  }
+  return mods;
+}
+
+/** Walk `importedModules` from the scene entry (works when `importers` links are stale). */
+export function fileIsDependencyOfSceneEntry(
+  server: ViteDevServer,
+  sceneEntry: string,
+  changedFile: string,
+): boolean {
+  const target = normalizeFsPath(changedFile);
+  const queue = collectModulesByFile(server, sceneEntry);
+  const seen = new Set<ModuleNode>();
+
+  while (queue.length > 0) {
+    const mod = queue.shift()!;
+    if (seen.has(mod)) continue;
+    seen.add(mod);
+
+    if (mod.file && normalizeFsPath(mod.file) === target) return true;
+
+    for (const dep of mod.importedModules) {
+      queue.push(dep);
+    }
+  }
+  return false;
+}
+
 /**
  * True when `changedFile` belongs to the opened project and sits on an importer
  * chain up to the scene entry (including the entry itself and imported modules).
@@ -50,11 +90,9 @@ export function changeAffectsOpenedScene(
   if (normalized === sceneNorm) return true;
   if (!isUnderProjectRoot(normalized, projectRoot)) return false;
 
-  const mods = server.moduleGraph.getModulesByFile(changedFile);
-  if (!mods || mods.size === 0) return false;
-
+  const mods = collectModulesByFile(server, changedFile);
   for (const mod of mods) {
     if (moduleReachableFromSceneEntry(sceneEntry, mod)) return true;
   }
-  return false;
+  return fileIsDependencyOfSceneEntry(server, sceneEntry, changedFile);
 }

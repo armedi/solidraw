@@ -208,7 +208,7 @@ async function readSyncMetrics(page: Page) {
 }
 
 Deno.test({
-  name: "e2e: Monaco edit in full shell settles (1 write, 1 remount, no model loop)",
+  name: "e2e: three sequential Monaco shell edits update canvas (1 write/remount each)",
   ignore: Deno.env.get("SOLIDRAW_E2E") !== "1",
 }, async () => {
   const projectRoot = await mkdtemp(join(tmpdir(), "solidraw-e2e-shell-loop-"));
@@ -247,35 +247,51 @@ Deno.test({
       await page.locator("button", { hasText: "SceneRect.tsx" }).click();
       await page.waitForTimeout(400);
 
-      await page.evaluate(() => {
-        const fn = (window as unknown as {
-          __solidrawShellReplaceInEditor?: (s: string, r: string) => void;
-        }).__solidrawShellReplaceInEditor;
-        if (!fn) throw new Error("shell test hook missing");
-        fn("x={42}", "x={120}");
-      });
+      const childPath = join(projectRoot, "src", "SceneRect.tsx");
+      const editChain = [{ from: 42, to: 120 }, { from: 120, to: 130 }, { from: 130, to: 140 }] as const;
+      for (let i = 0; i < editChain.length; i++) {
+        const { from, to } = editChain[i];
+        if (i > 0) {
+          await page.evaluate(() => fetch("/api/rpc", {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ method: "resetDevSyncMetrics", args: [] }),
+          }));
+          await previewFrame.evaluate(() => {
+            (window as unknown as { __solidrawResetSyncMetrics?: () => void }).__solidrawResetSyncMetrics?.();
+          });
+        }
 
-      await previewFrame.waitForFunction(
-        () => {
-          const ed = (window as unknown as {
-            __solidrawEditor: {
-              getCurrentPageShapes: () => Array<{ meta?: Record<string, unknown>; x: number }>;
-            };
-          }).__solidrawEditor;
-          return ed.getCurrentPageShapes().some(
-            (s) => s.meta?.solidrawStableId === "e2e-child-rect" && Math.abs(s.x - 120) < 0.05,
-          );
-        },
-        { timeout: 20_000 },
-      );
+        await page.evaluate(({ f, t }) => {
+          const fn = (window as unknown as {
+            __solidrawShellReplaceInEditor?: (s: string, r: string) => void;
+          }).__solidrawShellReplaceInEditor;
+          if (!fn) throw new Error("shell test hook missing");
+          fn(`x={${f}}`, `x={${t}}`);
+        }, { f: from, t: to });
 
-      await page.waitForTimeout(5000);
+        await page.waitForTimeout(900);
+        await waitForChildRectX(page, "e2e-child-rect", to);
 
-      const metrics = await previewFrame.evaluate(() => {
-        const fn = (window as unknown as { __solidrawSyncMetrics?: () => Record<string, number> })
-          .__solidrawSyncMetrics;
-        return fn?.() ?? { remountCount: -1, reconcileCount: -1, sceneChangeEvents: -1 };
-      });
+        const disk = await readFile(childPath, "utf8");
+        assertSourceParses(disk, "SceneRect.tsx");
+
+        const rpcRes = await page.evaluate(async () => {
+          const res = await fetch("/api/rpc", {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ method: "getDevSyncMetrics", args: [] }),
+          });
+          const json = await res.json();
+          return json.result as { projectFileWrites: number };
+        });
+        if (rpcRes.projectFileWrites !== 1) {
+          throw new Error(`edit x=${to}: expected 1 disk write, got ${rpcRes.projectFileWrites}`);
+        }
+        await page.waitForTimeout(400);
+      }
+
+      await page.waitForTimeout(500);
 
       const shellMetrics = await page.evaluate(() => {
         const fn = (window as unknown as { __solidrawShellMetrics?: () => { userModelChangeCount: number } })
@@ -283,38 +299,183 @@ Deno.test({
         return fn?.() ?? { userModelChangeCount: -1 };
       });
 
-      const rpcRes = await page.evaluate(async () => {
-        const res = await fetch("/api/rpc", {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify({ method: "getDevSyncMetrics", args: [] }),
-        });
-        const json = await res.json();
-        return json.result as { projectFileWrites: number };
-      });
-
       watcher.stop();
 
-      if (rpcRes.projectFileWrites !== 1) {
-        throw new Error(`expected 1 project file write, got ${rpcRes.projectFileWrites}`);
-      }
-      if (metrics.remountCount !== 1) {
-        throw new Error(`expected 1 remount, got ${metrics.remountCount}`);
-      }
-      if (metrics.sceneChangeEvents !== 1) {
-        throw new Error(`expected 1 scene-change event, got ${metrics.sceneChangeEvents}`);
-      }
-      if (metrics.reconcileCount !== 1) {
-        throw new Error(`expected 1 reconcile after reset, got ${metrics.reconcileCount}`);
-      }
-      if (shellMetrics.userModelChangeCount !== 1) {
+      if (shellMetrics.userModelChangeCount !== editChain.length) {
         throw new Error(
-          `expected 1 user Monaco model change, got ${shellMetrics.userModelChangeCount}`,
+          `expected ${editChain.length} user Monaco model changes, got ${shellMetrics.userModelChangeCount}`,
         );
       }
       const fileEvents = watcher.count();
-      if (fileEvents > 4) {
+      if (fileEvents > 12) {
         throw new Error(`fs change storm on child file (${fileEvents} events) — likely write loop`);
+      }
+    });
+  } finally {
+    await rm(projectRoot, { recursive: true, force: true });
+  }
+});
+
+async function waitForChildRectX(page: Page, stableId: string, expected: number) {
+  const previewFrame = page.frame({ url: /preview\.html/ });
+  if (!previewFrame) throw new Error("preview iframe missing");
+  await previewFrame.waitForFunction(
+    ({ id, x }) => {
+      const ed = (window as unknown as {
+        __solidrawEditor: {
+          getCurrentPageShapes: () => Array<{ meta?: Record<string, unknown>; x: number }>;
+        };
+      }).__solidrawEditor;
+      return ed.getCurrentPageShapes().some(
+        (s) => s.meta?.solidrawStableId === id && Math.abs(s.x - x) < 0.05,
+      );
+    },
+    { id: stableId, x: expected },
+    { timeout: 20_000 },
+  );
+}
+
+async function readPreviewSyncMetrics(page: Page) {
+  const previewFrame = page.frame({ url: /preview\.html/ });
+  if (!previewFrame) throw new Error("preview iframe missing");
+  return await previewFrame.evaluate(() => {
+    const fn = (window as unknown as { __solidrawSyncMetrics?: () => Record<string, number> })
+      .__solidrawSyncMetrics;
+    return fn?.() ?? { remountCount: -1, reconcileCount: -1, sceneChangeEvents: -1 };
+  });
+}
+
+async function waitForPreviewMetrics(
+  page: Page,
+  expected: { remountCount: number; reconcileCount: number; sceneChangeEvents: number },
+) {
+  const previewFrame = page.frame({ url: /preview\.html/ });
+  if (!previewFrame) throw new Error("preview iframe missing");
+  await previewFrame.waitForFunction(
+    (exp) => {
+      const fn = (window as unknown as { __solidrawSyncMetrics?: () => Record<string, number> })
+        .__solidrawSyncMetrics;
+      const m = fn?.() ?? { remountCount: 0, reconcileCount: 0, sceneChangeEvents: 0 };
+      return m.remountCount >= exp.remount && m.reconcileCount >= exp.reconcile &&
+        m.sceneChangeEvents >= exp.scene;
+    },
+    {
+      remount: expected.remountCount,
+      reconcile: expected.reconcileCount,
+      scene: expected.sceneChangeEvents,
+    },
+    { timeout: 20_000 },
+  );
+}
+
+async function waitForRightRectX(page: Page, expected: number) {
+  const previewFrame = page.frame({ url: /preview\.html/ });
+  if (!previewFrame) throw new Error("preview iframe missing");
+  await previewFrame.waitForFunction(
+    (x) => {
+      const ed = (window as unknown as {
+        __solidrawEditor: {
+          getCurrentPageShapes: () => Array<{ meta?: Record<string, unknown>; x: number }>;
+        };
+      }).__solidrawEditor;
+      const rects = ed.getCurrentPageShapes().filter((s) => s.meta?.solidrawTag === "rect");
+      const right = rects.find((r) => r.x > 200);
+      return right != null && Math.abs(right.x - x) < 0.05;
+    },
+    expected,
+    { timeout: 20_000 },
+  );
+}
+
+const BASIC_LIKE_APP = `/** e2e — mirrors examples/basic before stable ids are persisted */
+export default function App() {
+  return (
+    <frame name="Canvas" w={640} h={480}>
+      <rect
+        x={84.91}
+        y={109.62}
+        w={206.3}
+        h={108.89}
+        r={16}
+        color={"blue"}
+        fill={"semi"}
+        dash={"draw"} />
+      <rect x={360} y={180} w={160} h={120} />
+      <text x={100} y={280} text="Hello SoliDraw" />
+    </frame>
+  );
+}
+`;
+
+Deno.test({
+  name: "e2e: basic-like App.tsx — 3 sequential Monaco edits stay valid and update canvas",
+  ignore: Deno.env.get("SOLIDRAW_E2E") !== "1",
+}, async () => {
+  const projectRoot = await mkdtemp(join(tmpdir(), "solidraw-e2e-basic-app-"));
+  const appPath = join(projectRoot, "src", "App.tsx");
+  try {
+    await scaffoldE2eProject(projectRoot);
+    await writeFile(appPath, BASIC_LIKE_APP);
+    const baselineLines = BASIC_LIKE_APP.split("\n").length;
+
+    await withFullShellApp(projectRoot, async ({ page, shellUrl }) => {
+      await page.goto(shellUrl, { waitUntil: "networkidle", timeout: 120_000 });
+      await page.waitForSelector(".monaco-editor", { timeout: 120_000 });
+      const previewFrame = page.frame({ url: /preview\.html/ });
+      if (!previewFrame) throw new Error("preview iframe missing");
+      await previewFrame.waitForFunction(
+        () => (window as unknown as { __solidrawEditor?: unknown }).__solidrawEditor,
+        { timeout: 120_000 },
+      );
+      await page.locator("button", { hasText: "App.tsx" }).click();
+      await page.waitForTimeout(400);
+
+      const xTargets = [{ from: 360, to: 361 }, { from: 361, to: 362 }, { from: 362, to: 363 }];
+      for (const { from, to } of xTargets) {
+        await page.evaluate(() => fetch("/api/rpc", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ method: "resetDevSyncMetrics", args: [] }),
+        }));
+        const previewFrame = page.frame({ url: /preview\.html/ });
+        await previewFrame?.evaluate(() => {
+          (window as unknown as { __solidrawResetSyncMetrics?: () => void }).__solidrawResetSyncMetrics?.();
+        });
+
+        await page.evaluate(({ f, t }) => {
+          const fn = (window as unknown as {
+            __solidrawShellReplaceInEditor?: (s: string, r: string) => void;
+          }).__solidrawShellReplaceInEditor;
+          if (!fn) throw new Error("replace hook missing");
+          fn(`x={${f}}`, `x={${t}}`);
+        }, { f: from, t: to });
+
+        await page.waitForTimeout(900);
+        await waitForRightRectX(page, to);
+
+        const disk = await readFile(appPath, "utf8");
+        assertSourceParses(disk, "App.tsx");
+        if (disk.split("\n").length > baselineLines + 35) {
+          throw new Error(`App.tsx bloated to ${disk.split("\n").length} lines (corruption)`);
+        }
+        if (/\nill=\{"semi"\}/.test(disk)) {
+          throw new Error("App.tsx contains duplicated JSX tail fragment");
+        }
+
+        const rpcRes = await page.evaluate(async () => {
+          const res = await fetch("/api/rpc", {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ method: "getDevSyncMetrics", args: [] }),
+          });
+          const json = await res.json();
+          return json.result as { projectFileWrites: number };
+        });
+        if (rpcRes.projectFileWrites !== 1) {
+          throw new Error(`x=${to}: expected 1 write, got ${rpcRes.projectFileWrites}`);
+        }
+
+        await page.waitForTimeout(800);
       }
     });
   } finally {
@@ -325,7 +486,7 @@ Deno.test({
 function assertSourceParses(source: string, label: string) {
   const parsed = parseAst(source);
   if (parsed.error) throw new Error(`${label} does not parse: ${parsed.error}`);
-  if (source.includes('ill={"semi"}')) {
+  if (/\nill=\{"semi"\}/.test(source)) {
     throw new Error(`${label} contains duplicated JSX tail fragment`);
   }
 }

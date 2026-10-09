@@ -118,5 +118,21 @@ export async function commitJsxOverwrite(
   content: string,
   logRefusal?: (message: string) => void,
 ): Promise<CommitJsxResult> {
+  if (isJsxPath(fullPath)) {
+    const pre = validateJsxSource(content);
+    if (!pre.ok) {
+      const msg = `Refusing Monaco save (${fullPath}): ${pre.error}`;
+      logRefusal?.(msg);
+      return { ok: false, error: pre.error, refusedParse: true };
+    }
+  }
   return commitJsxContent(fullPath, () => ({ ok: true, content }), logRefusal);
+}
+
+/** Serialized read — waits for any in-flight write on this path (avoids torn reads). */
+export async function readProjectTextSerialized(fullPath: string): Promise<string> {
+  return enqueue(fullPath, async () => {
+    if (isJsxPath(fullPath)) return await readJsxForEditLocked(fullPath);
+    return await readDiskText(fullPath);
+  });
 }

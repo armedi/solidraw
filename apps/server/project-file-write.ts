@@ -7,6 +7,14 @@ export async function writeTextFileIfChanged(path: string, content: string): Pro
     /* new file */
   }
   if (existing === content) return false;
-  await Deno.writeTextFile(path, content);
+  const dir = path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : ".";
+  const tmp = `${dir}/.solidraw-${crypto.randomUUID()}.tmp`;
+  await Deno.writeTextFile(tmp, content);
+  try {
+    await Deno.rename(tmp, path);
+  } catch (e) {
+    await Deno.remove(tmp, { recursive: false }).catch(() => {});
+    throw e;
+  }
   return true;
 }

@@ -1,4 +1,4 @@
-import type { Plugin, ViteDevServer } from "npm:vite@6.3.5";
+import type { ModuleNode, Plugin, ViteDevServer } from "npm:vite@6.3.5";
 import { changeAffectsOpenedScene } from "./scene-import-graph.ts";
 import { sceneEntryPath, sceneHmrUrl } from "./scene-entry.ts";
 
@@ -26,13 +26,56 @@ export function solidrawSceneHmrPlugin(projectRoot: string): Plugin {
     },
     configureServer(server) {
       let debounce: ReturnType<typeof setTimeout> | null = null;
-      let lastSignalMs = 0;
 
-      const signalRemount = () => {
-        const now = Date.now();
-        if (now - lastSignalMs < 250) return;
-        lastSignalMs = now;
-        server.ws.send({ type: "custom", event: "solidraw:scene-changed" });
+      const modulesForPath = (file: string): ModuleNode[] => {
+        const out: ModuleNode[] = [];
+        for (const variant of [file, file.replace(/\\/g, "/")]) {
+          const mods = server.moduleGraph.getModulesByFile(variant);
+          if (mods) out.push(...mods);
+        }
+        return out;
+      };
+
+      const invalidateSceneModules = async (changedFile: string) => {
+        try {
+          const seen = new Set<ModuleNode>();
+          const queue: ModuleNode[] = [
+            ...modulesForPath(sceneEntry),
+            ...modulesForPath(changedFile),
+          ];
+          const urlCandidates = [hmrUrl, sceneEntry, `/@fs${sceneEntry.replace(/\\/g, "/")}`];
+          for (const url of urlCandidates) {
+            try {
+              const byUrl = await server.moduleGraph.getModuleByUrl(url);
+              if (byUrl) queue.push(byUrl);
+            } catch {
+              /* server shutting down or module gone */
+            }
+          }
+          while (queue.length > 0) {
+            const mod = queue.shift()!;
+            if (seen.has(mod)) continue;
+            seen.add(mod);
+            for (const dep of mod.importedModules) {
+              queue.push(dep);
+            }
+          }
+          for (const mod of seen) {
+            server.moduleGraph.invalidateModule(mod);
+          }
+        } catch {
+          /* ignore during dev-server shutdown */
+        }
+      };
+
+      const signalRemount = (changedFile: string) => {
+        void invalidateSceneModules(changedFile).finally(() => {
+          try {
+            server.ws.send({ type: "custom", event: "solidraw:scene-changed" });
+          } catch {
+            /* ws closed */
+          }
+        });
       };
 
       const schedule = (file: string) => {
@@ -40,7 +83,7 @@ export function solidrawSceneHmrPlugin(projectRoot: string): Plugin {
         if (debounce) clearTimeout(debounce);
         debounce = setTimeout(() => {
           debounce = null;
-          signalRemount();
+          signalRemount(file);
         }, 60);
       };
 

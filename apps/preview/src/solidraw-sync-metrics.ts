@@ -4,32 +4,39 @@ export type SolidrawSyncMetrics = {
   sceneChangeEvents: number;
 };
 
-const metrics: SolidrawSyncMetrics = {
-  remountCount: 0,
-  reconcileCount: 0,
-  sceneChangeEvents: 0,
-};
+function metricsStore(): SolidrawSyncMetrics {
+  const win = window as unknown as { __solidrawSyncMetricsStore?: SolidrawSyncMetrics };
+  if (!win.__solidrawSyncMetricsStore) {
+    win.__solidrawSyncMetricsStore = {
+      remountCount: 0,
+      reconcileCount: 0,
+      sceneChangeEvents: 0,
+    };
+  }
+  return win.__solidrawSyncMetricsStore;
+}
 
 export function getSolidrawSyncMetrics(): SolidrawSyncMetrics {
-  return { ...metrics };
+  return { ...metricsStore() };
 }
 
 export function resetSolidrawSyncMetrics() {
-  metrics.remountCount = 0;
-  metrics.reconcileCount = 0;
-  metrics.sceneChangeEvents = 0;
+  const m = metricsStore();
+  m.remountCount = 0;
+  m.reconcileCount = 0;
+  m.sceneChangeEvents = 0;
 }
 
 export function bumpRemount() {
-  metrics.remountCount++;
+  metricsStore().remountCount++;
 }
 
 export function bumpReconcile() {
-  metrics.reconcileCount++;
+  metricsStore().reconcileCount++;
 }
 
 export function bumpSceneChangeEvent() {
-  metrics.sceneChangeEvents++;
+  metricsStore().sceneChangeEvents++;
 }
 
 export function exposeSolidrawSyncMetricsOnWindow() {

@@ -1,4 +1,5 @@
 import {
+  fileIsDependencyOfSceneEntry,
   isUnderProjectRoot,
   moduleReachableFromSceneEntry,
 } from "./scene-import-graph.ts";
@@ -21,5 +22,19 @@ Deno.test("moduleReachableFromSceneEntry walks importers to scene entry", () => 
 
   if (!moduleReachableFromSceneEntry(sceneEntry, child as never)) {
     throw new Error("child should reach App");
+  }
+});
+
+Deno.test("fileIsDependencyOfSceneEntry walks imports from scene entry", () => {
+  const sceneEntry = "/proj/src/App.tsx";
+  const child = { file: "/proj/src/Child.tsx", importedModules: new Set(), importers: new Set() };
+  const app = { file: sceneEntry, importedModules: new Set([child]), importers: new Set() };
+  const server = {
+    moduleGraph: {
+      getModulesByFile: (f: string) => (f === sceneEntry ? new Set([app]) : undefined),
+    },
+  };
+  if (!fileIsDependencyOfSceneEntry(server as never, sceneEntry, "/proj/src/Child.tsx")) {
+    throw new Error("Child should be reachable via importedModules from App");
   }
 });

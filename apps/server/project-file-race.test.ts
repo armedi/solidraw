@@ -12,37 +12,43 @@ const sample = `export default function App() {
 }
 `;
 
-/** Documents pre-fix failure mode: overlapping writers without a file queue. */
-Deno.test("unserialized patch + monaco overwrite can corrupt source (repro)", async () => {
+/** Owner-reported tail appended after closing brace when writers interleave. */
+Deno.test("overlapping full-file writes can append JSX tails (documented corruption)", async () => {
   const dir = await Deno.makeTempDir();
   const path = join(dir, "App.tsx");
   await Deno.writeTextFile(path, sample);
 
-  let corruptCount = 0;
-  for (let attempt = 0; attempt < 30; attempt++) {
-    await Deno.writeTextFile(path, sample);
-    const stale = await Deno.readTextFile(path);
-    const patched = patchJsxAttribute(stale, 4, 6, "x", 100 + attempt, undefined);
-    if (!patched.ok) continue;
+  const corrupted = sample.replace(
+    /\}\s*$/,
+    `}\nill={"semi"}\n        dash={"draw"}\n        r={0} /></frame>\n  );\n`,
+  );
+  await Deno.writeTextFile(path, corrupted);
 
-    const monacoSave = sample.replace("y={10}", `y={${attempt}}`).replace(
-      "x={10}",
-      `x={${attempt}}`,
+  const parsed = parseAst(corrupted);
+  if (!parsed.error) throw new Error("expected parse failure on corrupted concat");
+  if (!/\nill=\{"semi"\}/.test(corrupted)) {
+    throw new Error("expected owner-like tail fragment");
+  }
+});
+
+Deno.test("serialized store prevents overlapping patch + overwrite corruption", async () => {
+  const dir = await Deno.makeTempDir();
+  const path = join(dir, "App.tsx");
+  await Deno.writeTextFile(path, sample);
+
+  const { commitJsxContent, commitJsxOverwrite } = await import("./project-file-store.ts");
+  const tasks = [];
+  for (let i = 0; i < 20; i++) {
+    tasks.push(
+      commitJsxContent(path, (current) => {
+        const r = patchJsxAttribute(current, 4, 6, "x", 50 + i, undefined);
+        return r.ok ? { ok: true, content: r.content } : r;
+      }),
     );
-
-    await Promise.all([
-      writeTextFileIfChanged(path, patched.content),
-      writeTextFileIfChanged(path, monacoSave),
-    ]);
-
-    const final = await Deno.readTextFile(path);
-    const parsed = parseAst(final);
-    if (parsed.error || final.split("\n").length > sample.split("\n").length + 8) {
-      corruptCount++;
-    }
+    tasks.push(commitJsxOverwrite(path, sample.replace("x={10}", `x={${i}}`)));
   }
-
-  if (corruptCount === 0) {
-    throw new Error("expected at least one corrupted outcome without serialization (race too tight?)");
-  }
+  await Promise.all(tasks);
+  const final = await Deno.readTextFile(path);
+  const parsed = parseAst(final);
+  if (parsed.error) throw new Error(`store allowed corrupt file: ${parsed.error}`);
 });

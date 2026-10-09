@@ -12,6 +12,18 @@ const sample = `export default function App() {
 }
 `;
 
+Deno.test("commitJsxOverwrite refuses unparseable Monaco buffer before disk touch", async () => {
+  const dir = await Deno.makeTempDir();
+  const path = join(dir, "App.tsx");
+  await Deno.writeTextFile(path, sample);
+
+  const r = await commitJsxOverwrite(path, sample + "\nill={semi}\n  );\n}\n");
+  if (r.ok) throw new Error("expected refusal");
+  if (!r.refusedParse) throw new Error("expected refusedParse");
+  const onDisk = await Deno.readTextFile(path);
+  if (onDisk !== sample) throw new Error("disk mutated on refused save");
+});
+
 Deno.test("commitJsxContent refuses unparseable writes", async () => {
   const dir = await Deno.makeTempDir();
   const path = join(dir, "App.tsx");

@@ -77,30 +77,40 @@ export function DesignSurface() {
               exposeSolidrawSyncMetricsOnWindow();
               mountSolidScene(ed, lastGoodSceneRef.current, { fit: true });
               wireCanvasToCode(ed);
-              const sceneHmrUrl = import.meta.env.VITE_SOLIDRAW_SCENE_HMR_URL as string | undefined;
               let remountInFlight = false;
+              let remountQueued = false;
+              let sceneImportNonce = 0;
               const remountSceneFromDisk = async () => {
-                if (remountInFlight) return;
-                remountInFlight = true;
-                bumpRemount();
-                try {
-                  const mod = sceneHmrUrl
-                    ? await import(/* @vite-ignore */ sceneHmrUrl + `?t=${Date.now()}`)
-                    : await import("@solidraw/scene");
-                  lastGoodSceneRef.current = () => mod.default();
-                  setSceneLoadError(null);
-                  mountSolidScene(ed, lastGoodSceneRef.current);
-                } catch (e) {
-                  const msg = e instanceof Error ? e.message : String(e);
-                  setSceneLoadError(msg);
-                  console.error("[solidraw] scene remount failed", e);
-                } finally {
-                  remountInFlight = false;
+                if (remountInFlight) {
+                  remountQueued = true;
+                  return;
                 }
+                remountInFlight = true;
+                do {
+                  remountQueued = false;
+                  bumpRemount();
+                  try {
+                    sceneImportNonce += 1;
+                    const mod = await import(
+                      `@solidraw/scene?solidrawRemount=${sceneImportNonce}`,
+                    );
+                    lastGoodSceneRef.current = () => mod.default();
+                    setSceneLoadError(null);
+                    mountSolidScene(ed, lastGoodSceneRef.current);
+                  } catch (e) {
+                    const msg = e instanceof Error ? e.message : String(e);
+                    setSceneLoadError(msg);
+                    console.error("[solidraw] scene remount failed", e);
+                  }
+                } while (remountQueued);
+                remountInFlight = false;
               };
               import.meta.hot?.on("solidraw:scene-changed", () => {
                 bumpSceneChangeEvent();
-                void remountSceneFromDisk();
+                bumpRemount();
+                // Full reload is the reliable way to drop stale Solid/Vite module cache for
+                // imported scene files (e.g. child components) after disk writes.
+                window.location.reload();
               });
               if (import.meta.env.DEV) {
                 (window as unknown as { __solidrawRemount?: () => Promise<void> }).__solidrawRemount =

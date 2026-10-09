@@ -17,12 +17,13 @@ import {
   reorderJsxSibling,
 } from "./jsx-structure.ts";
 import { loadUiState, saveUiState } from "./ui-state.ts";
-import { readJsxForEdit } from "./jsx-locator.ts";
 import {
   commitJsxContent,
   commitJsxOverwrite,
+  readProjectTextSerialized,
   type CommitJsxResult,
 } from "./project-file-store.ts";
+import { scheduleSceneRemountAfterWrite } from "./scene-remount-notify.ts";
 
 export type StructureWriteResult =
   | { ok: true; newContent: string; line?: number; column?: number }
@@ -80,7 +81,10 @@ async function writeStructureMutation(
   if (!commit.ok) {
     return { ok: false, error: commit.error, locked: commit.locked };
   }
-  if (commit.written) ctx.devSyncMetrics.projectFileWrites++;
+  if (commit.written) {
+    ctx.devSyncMetrics.projectFileWrites++;
+    void notifySceneRemountAfterDiskWrite(ctx, full);
+  }
   return { ok: true, newContent: commit.content, line: meta.line, column: meta.column };
 }
 
@@ -123,6 +127,15 @@ async function ensurePreviewDev(ctx: AppContext) {
   return ctx.previewDev!;
 }
 
+async function notifySceneRemountAfterDiskWrite(ctx: AppContext, fullPath: string) {
+  try {
+    const dev = await ensurePreviewDev(ctx);
+    scheduleSceneRemountAfterWrite(dev, fullPath);
+  } catch {
+    /* preview not running */
+  }
+}
+
 function normalizeProjectFile(ctx: AppContext, file: string): string {
   if (file.startsWith(ctx.projectRoot)) {
     return relative(ctx.projectRoot, file);
@@ -149,10 +162,7 @@ export const handlers = {
 
   async readProjectFile(ctx: AppContext, relPath: string) {
     const full = resolveProjectPath(ctx.projectRoot, relPath);
-    if (/\.(tsx|jsx)$/i.test(relPath)) {
-      return await readJsxForEdit(full);
-    }
-    return await Deno.readTextFile(full);
+    return await readProjectTextSerialized(full);
   },
 
   async writeProjectFile(ctx: AppContext, relPath: string, content: string): Promise<WriteProjectFileResult> {
@@ -162,7 +172,10 @@ export const handlers = {
       content,
       (msg) => logRefusedWrite(ctx, msg),
     );
-    if (commit.ok && commit.written) ctx.devSyncMetrics.projectFileWrites++;
+    if (commit.ok && commit.written) {
+      ctx.devSyncMetrics.projectFileWrites++;
+      void notifySceneRemountAfterDiskWrite(ctx, full);
+    }
     return mapCommitToWriteResult(content, commit);
   },
 
@@ -198,7 +211,7 @@ export const handlers = {
   ) {
     const rel = normalizeProjectFile(ctx, req.file);
     const full = resolveProjectPath(ctx.projectRoot, rel);
-    const content = await readJsxForEdit(full);
+    const content = await readProjectTextSerialized(full);
     return inspectJsxElement(content, req.line, req.column, req.stableId);
   },
 
@@ -221,7 +234,10 @@ export const handlers = {
     if (!commit.ok) {
       return { ok: false as const, error: commit.error, locked: commit.locked };
     }
-    if (commit.written) ctx.devSyncMetrics.projectFileWrites++;
+    if (commit.written) {
+      ctx.devSyncMetrics.projectFileWrites++;
+      void notifySceneRemountAfterDiskWrite(ctx, full);
+    }
     return { ok: true as const, newContent: commit.content };
   },
 
@@ -261,7 +277,10 @@ export const handlers = {
     if (!commit.ok) {
       return { ok: false as const, error: commit.error, locked: commit.locked };
     }
-    if (commit.written) ctx.devSyncMetrics.projectFileWrites++;
+    if (commit.written) {
+      ctx.devSyncMetrics.projectFileWrites++;
+      void notifySceneRemountAfterDiskWrite(ctx, full);
+    }
     return { ok: true as const, newContent: commit.content };
   },
 
@@ -271,7 +290,7 @@ export const handlers = {
   ) {
     const rel = normalizeProjectFile(ctx, req.file);
     const full = resolveProjectPath(ctx.projectRoot, rel);
-    const content = await readJsxForEdit(full);
+    const content = await readProjectTextSerialized(full);
     return inspectJsxElementLayout(content, req.line, req.column, req.stableId);
   },
 
