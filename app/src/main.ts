@@ -6,7 +6,6 @@ import { getBindings } from "./bindings-shim.ts";
 
 const bindings = getBindings();
 
-// @ts-expect-error vite worker bootstrap
 self.MonacoEnvironment = {
   getWorker(_: unknown, label: string) {
     if (label === "typescript" || label === "javascript") return new tsWorker();
@@ -271,7 +270,7 @@ async function handleStructureRequest(msg: {
   method: string;
   args: Record<string, unknown>;
 }) {
-  const bindingsApi = bindings as Record<string, (...a: unknown[]) => Promise<unknown>>;
+  const bindingsApi = bindings as unknown as Record<string, (...a: unknown[]) => Promise<unknown>>;
   const fn = bindingsApi[msg.method];
   const iframe = document.querySelector("iframe.preview-frame") as HTMLIFrameElement | null;
   if (!fn) {

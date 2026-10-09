@@ -16,7 +16,7 @@ cd examples/basic && npm install && cd ../..
 # Native desktop (recommended)
 export PATH="$HOME/.deno/bin:$PATH"
 deno task desktop
-# or: deno desktop -A --hmr main.ts
+# or: deno desktop -A --hmr --node-modules-dir=none main.ts
 
 # Dev in a browser (HTTP bindings fallback — no native window)
 deno task dev
@@ -129,6 +129,22 @@ The preview iframe (`preview.html`) hides tldraw’s default UI (`hideUi`) and w
 
 ```bash
 deno test -A --no-check server/patch-jsx.test.ts server/jsx-structure.test.ts
+```
+
+## Type checking
+
+`deno check` type-checks the **Deno graph** (`main.ts`, `server/`, `packages/vite-plugin-solid-source/`, `bindings.d.ts`). These trees are listed in the top-level `exclude` in `deno.json` because Deno cannot resolve their Vite/npm-only imports, so it must not type-check them:
+
+| Excluded | Why |
+|----------|-----|
+| `SoliDraw.app/` | Generated `deno desktop` bundle (contains the vendored webview runtime). |
+| `app/` | npm/Vite shell UI: `monaco-editor`, `?worker` imports, DOM lib — check with `app/tsconfig.json`. |
+| `examples/basic/` | Nested npm project (React + Solid + tldraw), own `tsconfig.json`. |
+| `packages/solid-tldraw-renderer/` | Browser module behind Vite aliases (`@solidraw/universal-real`, `tldraw`). |
+
+```bash
+deno check        # or: deno task check      — Deno graph
+deno task check:shell                       # app/ (Monaco shell, DOM lib)
 ```
 
 ## Screenshots

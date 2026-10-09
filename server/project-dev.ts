@@ -21,7 +21,12 @@ export async function startProjectDevServer(
     console.log(`[project-dev] ${line}`);
   };
 
-  const rendererPath = join(repoRoot, "packages", "solid-tldraw-renderer", "index.ts");
+  const rendererPath = join(
+    repoRoot,
+    "packages",
+    "solid-tldraw-renderer",
+    "index.ts",
+  );
   const universalReal = join(
     projectRoot,
     "node_modules",
@@ -33,6 +38,7 @@ export async function startProjectDevServer(
 
   const server = await createServer({
     root: projectRoot,
+    cacheDir: join(projectRoot, "node_modules", ".vite"),
     configFile: false,
     plugins: [
       solidrawSourcePlugin(),
@@ -47,7 +53,12 @@ export async function startProjectDevServer(
     ],
     resolve: {
       alias: {
-        "@solidraw/renderer": join(repoRoot, "packages", "solid-tldraw-renderer", "host.ts"),
+        "@solidraw/renderer": join(
+          repoRoot,
+          "packages",
+          "solid-tldraw-renderer",
+          "host.ts",
+        ),
         "@solidraw/universal-real": universalReal,
         "solid-js/universal": rendererPath,
       },

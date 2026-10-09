@@ -11,18 +11,22 @@ export default function solidrawSourceBabelPlugin(): PluginObj {
         if (!loc) return;
         const filename = state.filename ?? "unknown";
         const id = `${filename}:${loc.start.line}:${loc.start.column}`;
-        const has = path.node.attributes.some(
-          (a) =>
-            t.isJSXAttribute(a) &&
-            t.isJSXIdentifier(a.name) &&
-            a.name.name === "data-solidraw-source",
-        );
+        // Compare AST node tags directly. `t.isJSX*` predicates use a second
+        // @babel/types copy and fail `deno desktop`'s type check.
+        const has = path.node.attributes.some((attr) => {
+          if (
+            attr.type !== "JSXAttribute" || attr.name.type !== "JSXIdentifier"
+          ) {
+            return false;
+          }
+          return attr.name.name === "data-solidraw-source";
+        });
         if (has) return;
         path.node.attributes.push(
           t.jsxAttribute(
             t.jsxIdentifier("data-solidraw-source"),
             t.stringLiteral(id),
-          ),
+          ) as (typeof path.node.attributes)[number],
         );
       },
     },

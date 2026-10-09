@@ -8,19 +8,27 @@
     "jsxImportSource": "react"
   },
   "tasks": {
+    "check": "deno check",
+    "check:shell": "cd app && ./node_modules/.bin/tsc --noEmit -p tsconfig.json",
     "dev": "deno run -A --unstable-detect-cjs main.ts",
-    "desktop": "deno desktop -A --hmr main.ts",
-    "desktop:compile": "deno desktop -A --output solidraw main.ts"
+    "desktop": "deno desktop -A --hmr --node-modules-dir=none main.ts",
+    "desktop:compile": "deno desktop -A --node-modules-dir=none --output solidraw main.ts"
   },
   "desktop": {
-    "title": "SoliDraw",
-    "width": 1440,
-    "height": 900
+    "app": {
+      "name": "SoliDraw"
+    }
   },
   "imports": {
     "@std/path": "jsr:@std/path@^1.1.0",
     "@std/fs": "jsr:@std/fs@^1.0.0"
   },
+  "exclude": [
+    "SoliDraw.app",
+    "app",
+    "examples",
+    "packages/solid-tldraw-renderer"
+  ],
   "fmt": {
     "exclude": ["node_modules", "app/dist", "examples"]
   }

@@ -40,7 +40,7 @@ export const httpBindings: Bindings = {
 export function getBindings(): Bindings {
   // deno desktop injects `bindings` globally in the webview.
   if (typeof (globalThis as { bindings?: Bindings }).bindings !== "undefined") {
-    return (globalThis as { bindings: Bindings }).bindings;
+    return (globalThis as unknown as { bindings: Bindings }).bindings;
   }
   return httpBindings;
 }
