@@ -1,5 +1,4 @@
 import type { ModuleNode, ViteDevServer } from "npm:vite@6.3.5";
-import { sceneHmrUrl } from "./scene-entry.ts";
 
 export function normalizeFsPath(file: string): string {
   return file.replace(/\\/g, "/");
