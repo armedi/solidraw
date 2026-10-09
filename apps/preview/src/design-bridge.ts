@@ -3,11 +3,18 @@ import type { Bindings, SolidrawSource, StructureEditResult } from "../../../bin
 export type PatchProps = Record<string, string | number | boolean>;
 
 export function postPatch(source: SolidrawSource, props: PatchProps) {
-  window.parent.postMessage({ type: "solidraw:patch", source, props }, "*");
+  window.parent.postMessage({
+    type: "solidraw:patch",
+    source: { ...source, id: source.stableId },
+    props,
+  }, "*");
 }
 
 export function postSelect(source: SolidrawSource) {
-  window.parent.postMessage({ type: "solidraw:select", source }, "*");
+  window.parent.postMessage({
+    type: "solidraw:select",
+    source: { ...source, id: source.stableId },
+  }, "*");
 }
 
 export type InspectResponse = {
@@ -78,6 +85,7 @@ export function reorderJsxSibling(source: SolidrawSource, direction: "up" | "dow
     file: source.file,
     line: source.line,
     column: source.column,
+    stableId: source.stableId,
     direction,
   });
 }
@@ -87,12 +95,14 @@ export function reorderJsxChildren(
   parentLine: number,
   parentColumn: number,
   orderedKeys: string[],
+  parentStableId?: string,
 ) {
   return requestStructure("reorderJsxChildren", {
     file,
     parentLine,
     parentColumn,
     orderedKeys,
+    parentStableId,
   });
 }
 
@@ -102,8 +112,16 @@ export function insertJsxChild(
   parentColumn: number,
   tag: string,
   props: PatchProps,
+  parentStableId?: string,
 ) {
-  return requestStructure("insertJsxChild", { file, parentLine, parentColumn, tag, props });
+  return requestStructure("insertJsxChild", {
+    file,
+    parentLine,
+    parentColumn,
+    tag,
+    props,
+    parentStableId,
+  });
 }
 
 export function deleteJsxElement(source: SolidrawSource) {
@@ -111,6 +129,7 @@ export function deleteJsxElement(source: SolidrawSource) {
     file: source.file,
     line: source.line,
     column: source.column,
+    stableId: source.stableId,
   });
 }
 
@@ -119,8 +138,10 @@ export function moveJsxToParent(source: SolidrawSource, parent: SolidrawSource) 
     file: source.file,
     line: source.line,
     column: source.column,
+    stableId: source.stableId,
     parentLine: parent.line,
     parentColumn: parent.column,
+    parentStableId: parent.stableId,
   });
 }
 
@@ -134,6 +155,7 @@ export function inspectJsxLayout(source: SolidrawSource): Promise<InspectLayoutR
     file: source.file,
     line: source.line,
     column: source.column,
+    stableId: source.stableId,
   }) as Promise<InspectLayoutResponse>;
 }
 

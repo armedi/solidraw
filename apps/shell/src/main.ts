@@ -36,6 +36,8 @@ const state: {
 let editor: monaco.editor.IStandaloneCodeEditor;
 let previewUrl = "";
 let suppressModelSync = false;
+let saveDebounce: ReturnType<typeof setTimeout> | null = null;
+const SAVE_DEBOUNCE_MS = 450;
 
 const els = {
   app: document.getElementById("app")!,
@@ -190,6 +192,18 @@ function mountEditor(host: HTMLElement) {
     minimap: { enabled: false },
     tabSize: 2,
   });
+
+  editor.onDidChangeModelContent(() => {
+    if (suppressModelSync || !state.activeFile) return;
+    const rel = state.activeFile;
+    const content = editor.getValue();
+    if (saveDebounce) clearTimeout(saveDebounce);
+    saveDebounce = setTimeout(() => {
+      void bindings.writeProjectFile(rel, content).catch((e) => {
+        console.warn("[solidraw] save failed", e);
+      });
+    }, SAVE_DEBOUNCE_MS);
+  });
 }
 
 async function openFile(relPath: string) {
@@ -229,6 +243,7 @@ function applyCanvasPatches(source: SolidrawSource, props: Record<string, string
         file: rel,
         line: source.line,
         column: source.column,
+        stableId: source.stableId,
         prop,
         value: props[prop],
       });

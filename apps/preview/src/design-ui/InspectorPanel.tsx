@@ -88,7 +88,9 @@ export function InspectorPanel({ editor, collapsed }: { editor: Editor; collapse
 
   useEffect(() => {
     const sync = () =>
-      setSelected(editor.getSelectedShapes().find((s) => s.meta?.solidrawSource) ?? null);
+      setSelected(
+        editor.getSelectedShapes().find((s) => s.meta?.solidrawStableId || s.meta?.solidrawSource) ?? null,
+      );
     sync();
     return editor.store.listen(sync, { scope: "document" });
   }, [editor]);

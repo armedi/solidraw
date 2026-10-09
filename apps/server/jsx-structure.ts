@@ -1,57 +1,19 @@
 // @ts-nocheck — AST structure edits (reorder / insert / delete).
 import recast from "npm:recast@0.23.11";
-import { parse } from "npm:@babel/parser@7.28.4";
 import * as t from "npm:@babel/types@7.28.4";
+import {
+  elementStableKey,
+  findJsxElementPath,
+  newStableElementId,
+  parseAst,
+  printAst,
+  readStringAttr,
+  SOLIDRAW_ID_ATTR,
+} from "./jsx-locator.ts";
 
 export type StructureResult =
-  | { ok: true; content: string; line?: number; column?: number }
+  | { ok: true; content: string; line?: number; column?: number; stableId?: string }
   | { ok: false; error: string; locked?: boolean };
-
-const babelTsParser = {
-  parse(source: string) {
-    return parse(source, {
-      sourceType: "module",
-      plugins: ["jsx", "typescript"],
-      tokens: true,
-    });
-  },
-};
-
-function locMatches(node, line, column) {
-  if (!node?.loc) return false;
-  return node.loc.start.line === line && node.loc.start.column === column;
-}
-
-function parseAst(source: string) {
-  try {
-    return { ast: recast.parse(source, { parser: babelTsParser }) };
-  } catch (e) {
-    return { error: `Parse error: ${e instanceof Error ? e.message : String(e)}` };
-  }
-}
-
-function printAst(ast) {
-  try {
-    return { content: recast.print(ast).code };
-  } catch (e) {
-    return { error: `Print error: ${e instanceof Error ? e.message : String(e)}` };
-  }
-}
-
-function findJsxElementPath(ast, line, column) {
-  let found = null;
-  recast.types.visit(ast, {
-    visitJSXElement(path) {
-      const opening = path.node.openingElement;
-      if (locMatches(opening, line, column)) {
-        found = path;
-        return false;
-      }
-      this.traverse(path);
-    },
-  });
-  return found;
-}
 
 function parentJsxElementPath(path) {
   let p = path.parentPath;
@@ -97,12 +59,15 @@ function collectJsxChildElements(children) {
   return out;
 }
 
-function locKey(opening) {
-  return `${opening.loc.start.line}:${opening.loc.start.column}`;
-}
-
 function buildAttrs(tag, props) {
   const attrs = [];
+  const stableId = newStableElementId();
+  attrs.push(
+    t.jsxAttribute(
+      t.jsxIdentifier(SOLIDRAW_ID_ATTR),
+      t.jsxExpressionContainer(t.stringLiteral(stableId)),
+    ),
+  );
   for (const [name, value] of Object.entries(props)) {
     if (value === undefined) continue;
     if (typeof value === "number") {
@@ -113,7 +78,11 @@ function buildAttrs(tag, props) {
       attrs.push(t.jsxAttribute(t.jsxIdentifier(name), t.jsxExpressionContainer(t.stringLiteral(String(value)))));
     }
   }
-  return attrs;
+  return { attrs, stableId };
+}
+
+function findJsxByLocator(ast, line: number, column: number, stableId?: string) {
+  return findJsxElementPath(ast, { line, column, stableId });
 }
 
 export function reorderJsxSibling(
@@ -121,11 +90,12 @@ export function reorderJsxSibling(
   line: number,
   column: number,
   direction: "up" | "down",
+  stableId?: string,
 ): StructureResult {
   const parsed = parseAst(source);
   if (parsed.error) return { ok: false, error: parsed.error };
 
-  const elPath = findJsxElementPath(parsed.ast, line, column);
+  const elPath = findJsxByLocator(parsed.ast, line, column, stableId);
   if (!elPath) return { ok: false, error: `No JSX at ${line}:${column}` };
 
   const parentPath = parentJsxElementPath(elPath);
@@ -138,8 +108,8 @@ export function reorderJsxSibling(
 
   const jsxChildren = collectJsxChildElements(children);
   const selfOpening = elPath.node.openingElement;
-  const selfKey = locKey(selfOpening);
-  const idx = jsxChildren.findIndex((c) => locKey(c.openingElement) === selfKey);
+  const selfKey = elementStableKey(selfOpening);
+  const idx = jsxChildren.findIndex((c) => elementStableKey(c.openingElement) === selfKey);
   if (idx < 0) return { ok: false, error: "Element not found among JSX siblings" };
 
   const swapWith = direction === "up" ? idx - 1 : idx + 1;
@@ -147,15 +117,15 @@ export function reorderJsxSibling(
     return { ok: false, error: "Already at edge of sibling list" };
   }
 
-  const aKey = locKey(jsxChildren[idx].openingElement);
-  const bKey = locKey(jsxChildren[swapWith].openingElement);
+  const aKey = elementStableKey(jsxChildren[idx].openingElement);
+  const bKey = elementStableKey(jsxChildren[swapWith].openingElement);
 
   const newChildren = [...children];
   let iA = -1;
   let iB = -1;
   for (let i = 0; i < newChildren.length; i++) {
     if (!t.isJSXElement(newChildren[i])) continue;
-    const k = locKey(newChildren[i].openingElement);
+    const k = elementStableKey(newChildren[i].openingElement);
     if (k === aKey) iA = i;
     if (k === bKey) iB = i;
   }
@@ -175,11 +145,12 @@ export function reorderJsxChildrenByKeys(
   parentLine: number,
   parentColumn: number,
   orderedKeys: string[],
+  parentStableId?: string,
 ): StructureResult {
   const parsed = parseAst(source);
   if (parsed.error) return { ok: false, error: parsed.error };
 
-  const parentPath = findJsxElementPath(parsed.ast, parentLine, parentColumn);
+  const parentPath = findJsxByLocator(parsed.ast, parentLine, parentColumn, parentStableId);
   if (!parentPath) return { ok: false, error: "Parent JSX not found" };
 
   const children = jsxElementChildren(parentPath);
@@ -189,7 +160,7 @@ export function reorderJsxChildrenByKeys(
 
   const jsxByKey = new Map();
   for (const child of collectJsxChildElements(children)) {
-    jsxByKey.set(locKey(child.openingElement), child);
+    jsxByKey.set(elementStableKey(child.openingElement), child);
   }
 
   if (orderedKeys.length !== jsxByKey.size) {
@@ -203,7 +174,7 @@ export function reorderJsxChildrenByKeys(
   const orderMap = new Map(orderedKeys.map((k, i) => [k, i]));
   jsxOnly.sort(
     (a, b) =>
-      orderMap.get(locKey(a.openingElement))! - orderMap.get(locKey(b.openingElement))!,
+      orderMap.get(elementStableKey(a.openingElement))! - orderMap.get(elementStableKey(b.openingElement))!,
   );
 
   const jsxIndices = [];
@@ -230,11 +201,12 @@ export function insertJsxChild(
   parentColumn: number,
   tag: string,
   props: Record<string, string | number | boolean>,
+  parentStableId?: string,
 ): StructureResult {
   const parsed = parseAst(source);
   if (parsed.error) return { ok: false, error: parsed.error };
 
-  const parentPath = findJsxElementPath(parsed.ast, parentLine, parentColumn);
+  const parentPath = findJsxByLocator(parsed.ast, parentLine, parentColumn, parentStableId);
   if (!parentPath) return { ok: false, error: "Parent JSX not found" };
 
   const children = jsxElementChildren(parentPath);
@@ -249,8 +221,9 @@ export function insertJsxChild(
     parentPath.node.children = [];
   }
 
+  const { attrs, stableId } = buildAttrs(tag, props);
   const newEl = t.jsxElement(
-    t.jsxOpeningElement(t.jsxIdentifier(tag), buildAttrs(tag, props), true),
+    t.jsxOpeningElement(t.jsxIdentifier(tag), attrs, true),
     null,
     [],
     false,
@@ -261,23 +234,23 @@ export function insertJsxChild(
   const printed = printAst(parsed.ast);
   if (printed.error) return { ok: false, error: printed.error };
 
-  // Re-parse to find new element location (last child jsx with matching tag).
   const reparsed = parseAst(printed.content);
-  if (reparsed.error) return { ok: true, content: printed.content };
+  if (reparsed.error) return { ok: true, content: printed.content, stableId };
   let lastLine;
   let lastCol;
   recast.types.visit(reparsed.ast, {
     visitJSXElement(path) {
-      const name = path.node.openingElement.name;
-      if (t.isJSXIdentifier(name) && name.name === tag) {
+      const id = readStringAttr(path.node.openingElement, SOLIDRAW_ID_ATTR);
+      if (id === stableId) {
         lastLine = path.node.openingElement.loc.start.line;
         lastCol = path.node.openingElement.loc.start.column;
+        return false;
       }
       this.traverse(path);
     },
   });
 
-  return { ok: true, content: printed.content, line: lastLine, column: lastCol };
+  return { ok: true, content: printed.content, line: lastLine, column: lastCol, stableId };
 }
 
 export function moveJsxToParent(
@@ -286,21 +259,23 @@ export function moveJsxToParent(
   column: number,
   parentLine: number,
   parentColumn: number,
+  stableId?: string,
+  parentStableId?: string,
 ): StructureResult {
   const parsed = parseAst(source);
   if (parsed.error) return { ok: false, error: parsed.error };
 
-  const elPath = findJsxElementPath(parsed.ast, line, column);
+  const elPath = findJsxByLocator(parsed.ast, line, column, stableId);
   if (!elPath) return { ok: false, error: "Element not found" };
 
   const oldParent = parentJsxElementPath(elPath);
   if (!oldParent) return { ok: false, error: "No parent to move from" };
 
-  const newParentPath = findJsxElementPath(parsed.ast, parentLine, parentColumn);
+  const newParentPath = findJsxByLocator(parsed.ast, parentLine, parentColumn, parentStableId);
   if (!newParentPath) return { ok: false, error: "Target parent not found" };
 
   const elementNode = elPath.node;
-  const selfKey = locKey(elementNode.openingElement);
+  const selfKey = elementStableKey(elementNode.openingElement);
 
   const oldChildren = jsxElementChildren(oldParent);
   if (isLockedChildrenList(oldChildren) || isLockedChildrenList(jsxElementChildren(newParentPath))) {
@@ -309,7 +284,7 @@ export function moveJsxToParent(
 
   oldParent.node.children = oldChildren.filter((child) => {
     if (!t.isJSXElement(child)) return true;
-    return locKey(child.openingElement) !== selfKey;
+    return elementStableKey(child.openingElement) !== selfKey;
   });
 
   const newOpening = newParentPath.node.openingElement;
@@ -329,14 +304,19 @@ export function moveJsxToParent(
 
   const printed = printAst(parsed.ast);
   if (printed.error) return { ok: false, error: printed.error };
-  return { ok: true, content: printed.content, line, column };
+  return { ok: true, content: printed.content, line, column, stableId };
 }
 
-export function deleteJsxElement(source: string, line: number, column: number): StructureResult {
+export function deleteJsxElement(
+  source: string,
+  line: number,
+  column: number,
+  stableId?: string,
+): StructureResult {
   const parsed = parseAst(source);
   if (parsed.error) return { ok: false, error: parsed.error };
 
-  const elPath = findJsxElementPath(parsed.ast, line, column);
+  const elPath = findJsxByLocator(parsed.ast, line, column, stableId);
   if (!elPath) return { ok: false, error: `No JSX at ${line}:${column}` };
 
   const parentPath = parentJsxElementPath(elPath);
@@ -347,10 +327,10 @@ export function deleteJsxElement(source: string, line: number, column: number): 
     return { ok: false, error: "Parent children are dynamic — delete locked", locked: true };
   }
 
-  const selfKey = locKey(elPath.node.openingElement);
+  const selfKey = elementStableKey(elPath.node.openingElement);
   parentPath.node.children = children.filter((child) => {
     if (!t.isJSXElement(child)) return true;
-    return locKey(child.openingElement) !== selfKey;
+    return elementStableKey(child.openingElement) !== selfKey;
   });
 
   const printed = printAst(parsed.ast);

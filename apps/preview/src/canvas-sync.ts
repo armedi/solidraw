@@ -13,23 +13,34 @@ export type SolidrawMeta = {
   file: string;
   line: number;
   column: number;
+  stableId: string;
+  /** Legacy alias for stableId (layers lock map). */
   id: string;
 };
 
 export function metaFromShape(meta: Record<string, unknown> | undefined): SolidrawMeta | undefined {
   if (!meta) return undefined;
-  const id = String(meta.solidrawSource ?? "");
-  if (!id) return undefined;
+  const stableId = String(meta.solidrawStableId ?? "");
   const file = String(meta.solidrawFile ?? "");
   const line = Number(meta.solidrawLine ?? 0);
   const column = Number(meta.solidrawColumn ?? 0);
-  if (file) return { file, line, column, id };
-  const parts = id.split(":");
+  const sourceTag = String(meta.solidrawSource ?? "");
+
+  if (stableId && file) {
+    return { file, line, column, stableId, id: stableId };
+  }
+  if (stableId) {
+    return { file, line, column, stableId, id: stableId };
+  }
+
+  if (!sourceTag) return undefined;
+  const parts = sourceTag.split(":");
   if (parts.length < 3) return undefined;
   const col = Number(parts.pop());
   const ln = Number(parts.pop());
   const f = parts.join(":");
-  return { file: f, line: ln, column: col, id };
+  const legacyId = sourceTag;
+  return { file: f, line: ln, column: col, stableId: legacyId, id: legacyId };
 }
 
 function geoSize(shape: TLShape): { w: number; h: number } {
@@ -85,7 +96,7 @@ function jsxParentSource(editor: Editor, shape: TLShape): SolidrawMeta | undefin
   }
   const rootFrame = editor
     .getCurrentPageShapes()
-    .find((s) => s.meta?.solidrawTag === "frame" && s.meta?.solidrawSource);
+    .find((s) => s.meta?.solidrawTag === "frame" && (s.meta?.solidrawStableId || s.meta?.solidrawSource));
   return metaFromShape(rootFrame?.meta);
 }
 
@@ -101,15 +112,16 @@ function solidTagForNewShape(shape: TLShape): string | null {
 function siblingKeys(editor: Editor, parentId: string): string[] {
   return editor
     .getCurrentPageShapes()
-    .filter((s) => String(s.parentId) === parentId && s.meta?.solidrawSource)
+    .filter((s) => String(s.parentId) === parentId && (s.meta?.solidrawStableId || s.meta?.solidrawSource))
     .sort((a, b) => (a.index < b.index ? -1 : a.index > b.index ? 1 : 0))
-    .map((s) => `${s.meta!.solidrawLine}:${s.meta!.solidrawColumn}`);
+    .map((s) => String(s.meta?.solidrawStableId ?? s.meta?.solidrawSource ?? ""));
 }
 
 export function wireCanvasToCode(editor: Editor) {
   const pending = new Map<string, { source: SolidrawMeta; props: PatchProps }>();
   const orderSnapshot = new Map<string, string>();
   const inserting = new Set<string>();
+  let suppressStructure = false;
 
   const queue = (shape: TLShape) => {
     const source = metaFromShape(shape.meta);
@@ -122,7 +134,7 @@ export function wireCanvasToCode(editor: Editor) {
   };
 
   for (const s of editor.getCurrentPageShapes()) {
-    if (s.meta?.solidrawSource) refreshOrderSnapshot(String(s.parentId));
+    if (s.meta?.solidrawStableId || s.meta?.solidrawSource) refreshOrderSnapshot(String(s.parentId));
   }
 
   editor.sideEffects.registerBeforeChangeHandler("shape", (_prev, next, changeSource) => {
@@ -132,7 +144,7 @@ export function wireCanvasToCode(editor: Editor) {
   });
 
   editor.sideEffects.registerAfterChangeHandler("shape", (prev, next, changeSource) => {
-    if (changeSource !== "user") return;
+    if (changeSource !== "user" || suppressStructure) return;
     const source = metaFromShape(next.meta);
     if (!source) return;
 
@@ -158,12 +170,12 @@ export function wireCanvasToCode(editor: Editor) {
     const parentShape = editor.getShape(next.parentId);
     const parentSrc = metaFromShape(parentShape?.meta);
     if (!parentSrc || keys.length < 2) return;
-    void reorderJsxChildren(parentSrc.file, parentSrc.line, parentSrc.column, keys);
+    void reorderJsxChildren(parentSrc.file, parentSrc.line, parentSrc.column, keys, parentSrc.stableId);
   });
 
   editor.sideEffects.registerAfterCreateHandler("shape", (shape, changeSource) => {
     if (changeSource !== "user") return;
-    if (shape.meta?.solidrawSource) return;
+    if (shape.meta?.solidrawStableId || shape.meta?.solidrawSource) return;
     const tag = solidTagForNewShape(shape);
     if (!tag) return;
     if (inserting.has(shape.id)) return;
@@ -173,16 +185,25 @@ export function wireCanvasToCode(editor: Editor) {
 
     inserting.add(shape.id);
     const props = shapeToPatchProps(shape);
-    void insertJsxChild(parentSrc.file, parentSrc.line, parentSrc.column, tag, props).then((res) => {
+    void insertJsxChild(
+      parentSrc.file,
+      parentSrc.line,
+      parentSrc.column,
+      tag,
+      props,
+      parentSrc.stableId,
+    ).then((res) => {
       inserting.delete(shape.id);
       if (res.ok) {
+        suppressStructure = true;
         editor.run(() => editor.deleteShapes([shape.id]));
+        suppressStructure = false;
       }
     });
   });
 
   editor.sideEffects.registerBeforeDeleteHandler("shape", (shape, changeSource) => {
-    if (changeSource !== "user") return;
+    if (changeSource !== "user" || suppressStructure) return;
     const source = metaFromShape(shape.meta);
     if (source) void deleteJsxElement(source);
   });

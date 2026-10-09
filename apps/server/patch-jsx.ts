@@ -3,19 +3,8 @@
  * Uses recast + Babel TSX parser so formatting and comments survive.
  */
 // @ts-nocheck — recast ast-types and @babel/types typings diverge; runtime is validated by tests.
-import recast from "npm:recast@0.23.11";
-import { parse } from "npm:@babel/parser@7.28.4";
 import * as t from "npm:@babel/types@7.28.4";
-
-const babelTsParser = {
-  parse(source: string) {
-    return parse(source, {
-      sourceType: "module",
-      plugins: ["jsx", "typescript"],
-      tokens: true,
-    });
-  },
-};
+import { findJsxElementPath, parseAst, printAst } from "./jsx-locator.ts";
 
 export type PatchResult =
   | { ok: true; content: string }
@@ -47,75 +36,60 @@ function isLockedAttribute(attr) {
   return false;
 }
 
-function locMatches(node, line, column) {
-  if (!node?.loc) return false;
-  return node.loc.start.line === line && node.loc.start.column === column;
-}
-
 export function patchJsxAttribute(
   source: string,
   line: number,
   column: number,
   propName: string,
   value: string | number | boolean,
+  stableId?: string,
 ): PatchResult {
-  let ast;
-  try {
-    ast = recast.parse(source, { parser: babelTsParser });
-  } catch (e) {
-    return { ok: false, error: `Parse error: ${e instanceof Error ? e.message : String(e)}` };
+  const parsed = parseAst(source);
+  if (parsed.error) return { ok: false, error: parsed.error };
+
+  const elPath = findJsxElementPath(parsed.ast, { line, column, stableId });
+  if (!elPath) {
+    return { ok: false, error: stableId ? `No JSX with id ${stableId}` : `No JSX element at ${line}:${column}` };
   }
 
+  const opening = elPath.node.openingElement;
   let patched = false;
   let locked = false;
 
-  recast.types.visit(ast, {
-    visitJSXOpeningElement(path) {
-      const opening = path.node;
-      if (!locMatches(opening, line, column)) {
-        this.traverse(path);
-        return;
-      }
+  const attrs = opening.attributes ?? [];
+  let found = false;
+  for (const attr of attrs) {
+    if (!t.isJSXAttribute(attr) || !t.isJSXIdentifier(attr.name)) continue;
+    if (attr.name.name !== propName) continue;
+    found = true;
+    if (isLockedAttribute(attr)) {
+      locked = true;
+      break;
+    }
+    const lit = literalFromValue(propName, value);
+    if (t.isJSXExpressionContainer(lit)) attr.value = lit;
+    else attr.value = t.jsxExpressionContainer(lit);
+    patched = true;
+    break;
+  }
 
-      const attrs = opening.attributes ?? [];
-      let found = false;
-      for (const attr of attrs) {
-        if (!t.isJSXAttribute(attr) || !t.isJSXIdentifier(attr.name)) continue;
-        if (attr.name.name !== propName) continue;
-        found = true;
-        if (isLockedAttribute(attr)) {
-          locked = true;
-          return false;
-        }
-        const lit = literalFromValue(propName, value);
-        if (t.isJSXExpressionContainer(lit)) attr.value = lit;
-        else attr.value = t.jsxExpressionContainer(lit);
-        patched = true;
-        break;
-      }
-
-      if (!found && !locked) {
-        const lit = literalFromValue(propName, value);
-        opening.attributes = attrs;
-        opening.attributes.push(
-          t.jsxAttribute(t.jsxIdentifier(propName), t.jsxExpressionContainer(lit)),
-        );
-        patched = true;
-      }
-      return false;
-    },
-  });
+  if (!found && !locked) {
+    const lit = literalFromValue(propName, value);
+    opening.attributes = attrs;
+    opening.attributes.push(
+      t.jsxAttribute(t.jsxIdentifier(propName), t.jsxExpressionContainer(lit)),
+    );
+    patched = true;
+  }
 
   if (locked) {
     return { ok: false, error: `Property "${propName}" is computed and read-only`, locked: true };
   }
   if (!patched) {
-    return { ok: false, error: `No JSX element at ${line}:${column}` };
+    return { ok: false, error: "Patch failed" };
   }
 
-  try {
-    return { ok: true, content: recast.print(ast).code };
-  } catch (e) {
-    return { ok: false, error: `Print error: ${e instanceof Error ? e.message : String(e)}` };
-  }
+  const printed = printAst(parsed.ast);
+  if (printed.error) return { ok: false, error: printed.error };
+  return { ok: true, content: printed.content };
 }

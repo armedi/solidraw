@@ -4,22 +4,23 @@ import { Tldraw, type Editor } from "tldraw";
 import "tldraw/tldraw.css";
 import "./design-ui.css";
 import App from "@solidraw/scene";
-import { renderSolidApp, setEditor } from "@solidraw/renderer";
+import { getLastReconcileStats, renderSolidApp, setEditor } from "@solidraw/renderer";
 import { wireCanvasToCode } from "../canvas-sync";
 import { LayersPanel } from "./LayersPanel.tsx";
 import { Toolbar } from "./Toolbar.tsx";
 import { InspectorPanel } from "./InspectorPanel.tsx";
 import { SolidrawRectUtil } from "./SolidrawRectUtil.tsx";
 
-const SOLIDRAW_PREFIX = "shape:solidraw-";
-
-function mountSolidScene(editor: Editor) {
+function mountSolidScene(editor: Editor, opts?: { fit?: boolean }) {
   setEditor(editor);
-  const stale = editor.getCurrentPageShapes().filter((s) =>
-    String(s.id).startsWith(SOLIDRAW_PREFIX)
-  );
-  if (stale.length) editor.deleteShapes(stale.map((s) => s.id));
   renderSolidApp(() => App());
+  const stats = getLastReconcileStats();
+  if (stats && import.meta.env.DEV) {
+    console.debug("[solidraw] reconcile", stats);
+  }
+  if (opts?.fit) {
+    requestAnimationFrame(() => editor.zoomToFit({ animation: { duration: 120 } }));
+  }
 }
 
 export function DesignSurface() {
@@ -46,12 +47,10 @@ export function DesignSurface() {
             persistenceKey={window.self === window.top ? "solidraw-basic-preview" : undefined}
             onMount={(ed) => {
               setEd(ed);
-              mountSolidScene(ed);
+              mountSolidScene(ed, { fit: true });
               wireCanvasToCode(ed);
-              requestAnimationFrame(() => ed.zoomToFit({ animation: { duration: 120 } }));
               import.meta.hot?.accept("@solidraw/scene", () => {
                 mountSolidScene(ed);
-                ed.zoomToFit({ animation: { duration: 120 } });
               });
             }}
           />

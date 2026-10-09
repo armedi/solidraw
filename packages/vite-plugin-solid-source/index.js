@@ -4,6 +4,35 @@
 // exports `./mod.ts` instead — so this stays a plain npm module.
 import { transformAsync } from "@babel/core";
 
+function readStringAttr(attributes, name) {
+  for (const a of attributes) {
+    if (a.type !== "JSXAttribute" || a.name.type !== "JSXIdentifier") continue;
+    if (a.name.name !== name) continue;
+    if (a.value?.type === "StringLiteral") return a.value.value;
+    if (
+      a.value?.type === "JSXExpressionContainer" &&
+      a.value.expression?.type === "StringLiteral"
+    ) {
+      return a.value.expression.value;
+    }
+  }
+  return undefined;
+}
+
+function upsertStringAttr(attributes, name, value) {
+  for (const a of attributes) {
+    if (a.type !== "JSXAttribute" || a.name.type !== "JSXIdentifier") continue;
+    if (a.name.name !== name) continue;
+    a.value = { type: "StringLiteral", value };
+    return;
+  }
+  attributes.push({
+    type: "JSXAttribute",
+    name: { type: "JSXIdentifier", name },
+    value: { type: "StringLiteral", value },
+  });
+}
+
 /** @type {import('@babel/core').PluginObj} */
 function solidrawSourceBabelPlugin() {
   return {
@@ -13,19 +42,14 @@ function solidrawSourceBabelPlugin() {
         const loc = path.node.loc;
         if (!loc) return;
         const filename = state.filename ?? "unknown";
-        const id = `${filename}:${loc.start.line}:${loc.start.column}`;
-        const has = path.node.attributes.some(
-          (a) =>
-            a.type === "JSXAttribute" &&
-            a.name.type === "JSXIdentifier" &&
-            a.name.name === "data-solidraw-source",
-        );
-        if (has) return;
-        path.node.attributes.push({
-          type: "JSXAttribute",
-          name: { type: "JSXIdentifier", name: "data-solidraw-source" },
-          value: { type: "StringLiteral", value: id },
-        });
+        const sourceId = `${filename}:${loc.start.line}:${loc.start.column}`;
+        const attrs = path.node.attributes;
+        let stableId = readStringAttr(attrs, "data-solidraw-id");
+        if (!stableId) {
+          stableId = crypto.randomUUID();
+          upsertStringAttr(attrs, "data-solidraw-id", stableId);
+        }
+        upsertStringAttr(attrs, "data-solidraw-source", sourceId);
       },
     },
   };

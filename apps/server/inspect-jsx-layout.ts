@@ -1,22 +1,10 @@
 // @ts-nocheck — parent/sibling layout info for layers panel.
-import recast from "npm:recast@0.23.11";
-import { parse } from "npm:@babel/parser@7.28.4";
 import * as t from "npm:@babel/types@7.28.4";
-
-const babelTsParser = {
-  parse(source: string) {
-    return parse(source, {
-      sourceType: "module",
-      plugins: ["jsx", "typescript"],
-      tokens: true,
-    });
-  },
-};
-
-function locMatches(node, line, column) {
-  if (!node?.loc) return false;
-  return node.loc.start.line === line && node.loc.start.column === column;
-}
+import {
+  elementStableKey,
+  findJsxElementPath,
+  parseAst,
+} from "./jsx-locator.ts";
 
 const LAYOUT_TAGS = new Set(["frame", "rect", "text"]);
 
@@ -41,17 +29,14 @@ function isLockedChildrenList(children) {
   return false;
 }
 
-function locKey(opening) {
-  return `${opening.loc.start.line}:${opening.loc.start.column}`;
-}
-
 export type JsxLayoutResult =
   | {
       ok: true;
       parentLine: number;
       parentColumn: number;
       childrenLocked: boolean;
-      siblings: Array<{ line: number; column: number; key: string; tag: string }>;
+      ownChildrenLocked: boolean;
+      siblings: Array<{ line: number; column: number; key: string; tag: string; stableId?: string }>;
     }
   | { ok: false; error: string };
 
@@ -59,25 +44,12 @@ export function inspectJsxElementLayout(
   source: string,
   line: number,
   column: number,
+  stableId?: string,
 ): JsxLayoutResult {
-  let ast;
-  try {
-    ast = recast.parse(source, { parser: babelTsParser });
-  } catch (e) {
-    return { ok: false, error: `Parse error: ${e instanceof Error ? e.message : String(e)}` };
-  }
+  const parsed = parseAst(source);
+  if (parsed.error) return { ok: false, error: parsed.error };
 
-  let elPath = null;
-  recast.types.visit(ast, {
-    visitJSXElement(path) {
-      const opening = path.node.openingElement;
-      if (locMatches(opening, line, column)) {
-        elPath = path;
-        return false;
-      }
-      this.traverse(path);
-    },
-  });
+  const elPath = findJsxElementPath(parsed.ast, { line, column, stableId });
   if (!elPath) return { ok: false, error: `No JSX at ${line}:${column}` };
 
   const ownChildrenLocked = isLockedChildrenList(elPath.node.children ?? []);
@@ -98,7 +70,7 @@ export function inspectJsxElementLayout(
     siblings.push({
       line: child.openingElement.loc.start.line,
       column: child.openingElement.loc.start.column,
-      key: locKey(child.openingElement),
+      key: elementStableKey(child.openingElement),
       tag,
     });
   }

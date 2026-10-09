@@ -3,7 +3,10 @@ export interface SolidrawSource {
   file: string;
   line: number;
   column: number;
-  id: string;
+  /** Stable `data-solidraw-id` — identity across source edits. */
+  stableId: string;
+  /** @deprecated Legacy alias; equals `stableId` when set. */
+  id?: string;
 }
 
 export interface PatchJsxPropRequest {
@@ -12,6 +15,7 @@ export interface PatchJsxPropRequest {
   column: number;
   prop: string;
   value: string | number | boolean;
+  stableId?: string;
 }
 
 export interface PatchJsxPropResult {
@@ -56,12 +60,14 @@ export interface Bindings {
     line: number;
     column: number;
     direction: "up" | "down";
+    stableId?: string;
   }): Promise<StructureEditResult>;
   reorderJsxChildren(req: {
     file: string;
     parentLine: number;
     parentColumn: number;
     orderedKeys: string[];
+    parentStableId?: string;
   }): Promise<StructureEditResult>;
   insertJsxChild(req: {
     file: string;
@@ -69,11 +75,13 @@ export interface Bindings {
     parentColumn: number;
     tag: string;
     props: Record<string, string | number | boolean>;
+    parentStableId?: string;
   }): Promise<StructureEditResult>;
   deleteJsxElement(req: {
     file: string;
     line: number;
     column: number;
+    stableId?: string;
   }): Promise<StructureEditResult>;
   moveJsxToParent(req: {
     file: string;
@@ -81,8 +89,10 @@ export interface Bindings {
     column: number;
     parentLine: number;
     parentColumn: number;
+    stableId?: string;
+    parentStableId?: string;
   }): Promise<StructureEditResult>;
-  inspectJsxElementLayout(req: Pick<SolidrawSource, "file" | "line" | "column">): Promise<
+  inspectJsxElementLayout(req: Pick<SolidrawSource, "file" | "line" | "column" | "stableId">): Promise<
     | {
         ok: true;
         parentLine: number;
@@ -93,7 +103,7 @@ export interface Bindings {
       }
     | { ok: false; error: string }
   >;
-  inspectJsxElement(req: Pick<SolidrawSource, "file" | "line" | "column">): Promise<{
+  inspectJsxElement(req: Pick<SolidrawSource, "file" | "line" | "column" | "stableId">): Promise<{
     ok: boolean;
     tag?: string;
     props?: Array<{ name: string; locked: boolean; value?: string | number | boolean }>;

@@ -90,8 +90,8 @@ flowchart LR
 | `main.ts` | `Deno.serve` proxies the shell UI, registers `win.bind` handlers (or `/api/rpc` in browser dev), starts both Vite servers. |
 | `apps/shell/` | Monaco + file tree, split/splitter, view modes, agent placeholder, dev log drawer. |
 | `apps/preview/` | Preview entry (`preview.html`), tldraw React chrome, `@solidraw/scene` import, canvas↔code messaging. |
-| `packages/vite-plugin-solid-source/` | Adds `data-solidraw-source="file:line:column"` on each JSX opening tag. |
-| `packages/solid-tldraw-renderer/` | Solid universal runtime → tldraw shapes; batched in `editor.run`. |
+| `packages/vite-plugin-solid-source/` | Injects `data-solidraw-id` (stable UUID, persisted in source) and refreshes `data-solidraw-source="file:line:column"` on each transform. |
+| `packages/solid-tldraw-renderer/` | Solid universal runtime → tldraw shapes; **reconciles** by stable id (reuse shape ids, in-place `updateShape`, orphan delete) inside `editor.run`. |
 | `examples/basic/` | Demo Solid scene (`frame`, `rect`, `text`) — canvas content only. |
 | `apps/server/preview-dev.ts` | Vite server for the preview chrome; aliases `@solidraw/scene` to the opened project's `src/App.tsx`. |
 | `apps/server/patch-jsx.ts` | Canvas → code: literal prop updates via recast. |
@@ -109,7 +109,8 @@ If `Deno.BrowserWindow` is unavailable (plain `deno run`), the app falls back to
 
 ## Canvas ↔ code behavior (PoC)
 
-- **Code → canvas:** edit `src/App.tsx` in Monaco; Vite HMR reloads the preview; the universal renderer updates tldraw shapes. (The scene lives outside the preview Vite root, so it is served through `/@fs/` and watched like any other module.)
+- **Code → canvas:** edit `src/App.tsx` in Monaco (debounced save to disk ~450ms, or save externally); Vite HMR reloads the preview; the universal renderer **reconciles** the Solid tree to existing tldraw shapes by `data-solidraw-id` (no full shape wipe on HMR). Selection and camera are preserved across code updates when the same elements remain.
+- **Stable identity:** each layout JSX node carries `data-solidraw-id` in source (auto-injected on save / AST edits). Canvas patches and structure ops resolve nodes by stable id when line/column drift. Location tags `data-solidraw-source` are refreshed on each Vite transform for editor reveal.
 - **Canvas → code (props):** drag/resize a mapped shape; on pointer-up, the preview posts `solidraw:patch`; the shell calls `patchJsxProp`, writes disk, and applies an undoable Monaco full-buffer edit.
 - **Canvas ↔ code (structure):** layer ▲/▼, z-order (index) changes, toolbar create/delete, and reparenting another frame post `solidraw:structure-request` → `reorderJsxSibling` / `reorderJsxChildren` / `insertJsxChild` / `deleteJsxElement` / `moveJsxToParent` with the same Monaco write path.
 - **Selection → editor:** selecting a shape sends `solidraw:select`; the shell reveals the JSX line.
@@ -144,7 +145,8 @@ The preview iframe (`apps/preview/preview.html`) hides tldraw’s default UI (`h
 - One scene entry per project: `src/App.tsx` (no multi-file component discovery yet).
 - Elements: `frame`, `rect`, `text` only in the layout AST helpers.
 - Layer **drag-and-drop** reorder in the panel is not implemented (use ▲/▼ or canvas z-order).
-- Toolbar create briefly adds an orphan tldraw shape, then removes it after JSX insert + HMR (possible single-frame flicker).
+- Toolbar create still briefly adds a provisional tldraw shape, then removes it after JSX insert + HMR (possible single-frame flicker).
+- Imported component files outside `src/App.tsx` follow Vite HMR boundaries; deep trees in separate modules rely on Solid/Vite HMR accepting the scene entry (no separate file watcher beyond Vite).
 - Reparenting only syncs when tldraw changes `parentId` to another mapped frame.
 - No multi-file component graph; mapping is per JSX opening tag.
 - `deno desktop` requires Deno 2.9+; Linux CI often runs browser dev mode only.
@@ -153,8 +155,22 @@ The preview iframe (`apps/preview/preview.html`) hides tldraw’s default UI (`h
 ## Tests
 
 ```bash
-deno test -A --no-check apps/server/patch-jsx.test.ts apps/server/jsx-structure.test.ts
+deno test -A --no-check \
+  apps/server/patch-jsx.test.ts \
+  apps/server/jsx-structure.test.ts \
+  apps/server/jsx-locator.test.ts \
+  apps/server/ensure-stable-ids.test.ts \
+  apps/server/reconcile.test.ts
 ```
+
+Optional reconcile plan benchmark (300 rects, reuse vs create counts):
+
+```bash
+SOLIDRAW_BENCH=1 deno test -A --no-check apps/server/reconcile-bench.test.ts
+# Example: [bench] 300 rects: plan 0.26ms, creates=0, reuse=301
+```
+
+**Before/after (reconcile plan, 301 mapped nodes):** prior PoC deleted all `shape:solidraw-*` ids on every HMR and recreated shapes (301 creates + 301 deletes per edit). With stable-id reconciliation, a prop-only scene update yields **0 creates / 0 deletes** and **301 in-place updates** (planning ~0.3ms in-process; full tldraw `updateShape` cost depends on scene size and dev machine).
 
 ## Type checking
 

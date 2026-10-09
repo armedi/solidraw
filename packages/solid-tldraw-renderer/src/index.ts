@@ -5,24 +5,28 @@
  */
 import { createRenderer } from "solid-js/universal";
 import { toRichText, type Editor, type TLShape, type TLShapeId } from "tldraw";
+import {
+  collectManagedStableIds,
+  indexManagedShapes,
+  nodeStableId,
+  reconcileSolidTree,
+  shapeTypeForElement,
+  type ReconcileStats,
+  type SolidrawNode,
+} from "./reconcile.ts";
+
+export type { ReconcileStats, SolidrawNode };
 
 export type SolidrawSourceMeta = {
   file: string;
   line: number;
   column: number;
-  id: string;
-};
-
-export type SolidrawNode = {
-  type: string;
-  props: Record<string, unknown>;
-  children: SolidrawNode[];
-  parent: SolidrawNode | null;
-  shapeId?: TLShapeId;
-  textChild?: SolidrawNode;
+  stableId: string;
+  sourceTag: string;
 };
 
 let editorRef: Editor | null = null;
+let lastReconcileStats: ReconcileStats | null = null;
 
 export function setEditor(editor: Editor) {
   editorRef = editor;
@@ -30,6 +34,10 @@ export function setEditor(editor: Editor) {
 
 export function getEditor() {
   return editorRef;
+}
+
+export function getLastReconcileStats() {
+  return lastReconcileStats;
 }
 
 function parseSource(raw: unknown): SolidrawSourceMeta | undefined {
@@ -40,20 +48,17 @@ function parseSource(raw: unknown): SolidrawSourceMeta | undefined {
   const line = Number(parts.pop());
   const file = parts.join(":");
   if (!file || Number.isNaN(line) || Number.isNaN(column)) return undefined;
-  return { file, line, column, id: raw };
+  return { file, line, column, stableId: "", sourceTag: raw };
 }
 
-function shapeTypeForElement(type: string): string | null {
-  switch (type.toLowerCase()) {
-    case "rect":
-      return "solidraw-rect";
-    case "text":
-      return "text";
-    case "frame":
-      return "frame";
-    default:
-      return null;
+function sourceMetaFromNode(node: SolidrawNode): SolidrawSourceMeta | undefined {
+  const stableId = nodeStableId(node);
+  const parsed = parseSource(node.props["data-solidraw-source"]);
+  if (parsed) parsed.stableId = stableId;
+  else if (stableId) {
+    return { file: "", line: 0, column: 0, stableId, sourceTag: "" };
   }
+  return parsed;
 }
 
 function runBatch(fn: () => void) {
@@ -61,88 +66,76 @@ function runBatch(fn: () => void) {
   editorRef.run(fn);
 }
 
+function metaForNode(node: SolidrawNode) {
+  const src = sourceMetaFromNode(node);
+  return {
+    solidrawStableId: src?.stableId ?? "",
+    solidrawSource: src?.sourceTag ?? String(node.props["data-solidraw-source"] ?? ""),
+    solidrawFile: src?.file ?? "",
+    solidrawLine: src?.line ?? 0,
+    solidrawColumn: src?.column ?? 0,
+    solidrawTag: node.type.toLowerCase(),
+    solidrawName: String(node.props.name ?? node.props.text ?? ""),
+  };
+}
+
 function createShapeForNode(node: SolidrawNode, parentId: TLShapeId) {
   if (!editorRef) return;
   const tldType = shapeTypeForElement(node.type);
   if (!tldType) return;
 
-  const source = parseSource(node.props["data-solidraw-source"]);
   const x = Number(node.props.x ?? 0);
   const y = Number(node.props.y ?? 0);
   const w = Number(node.props.w ?? node.props.width ?? 120);
   const h = Number(node.props.h ?? node.props.height ?? 80);
 
-  runBatch(() => {
-    const id = (`shape:solidraw-${crypto.randomUUID()}`) as TLShapeId;
-    const base = {
-      id,
-      type: tldType as TLShape["type"],
-      parentId,
-      x,
-      y,
-      meta: {
-        solidrawSource: source?.id ?? "",
-        solidrawFile: source?.file ?? "",
-        solidrawLine: source?.line ?? 0,
-        solidrawColumn: source?.column ?? 0,
-        solidrawTag: node.type.toLowerCase(),
-        solidrawName: String(node.props.name ?? node.props.text ?? ""),
+  const id = (node.shapeId ?? (`shape:solidraw-${crypto.randomUUID()}`)) as TLShapeId;
+  const base = {
+    id,
+    type: tldType as TLShape["type"],
+    parentId,
+    x,
+    y,
+    meta: metaForNode(node),
+  };
+
+  const rotation = Number(node.props.rotation ?? 0) * (Math.PI / 180);
+
+  if (tldType === "solidraw-rect") {
+    const color = String(node.props.color ?? "blue");
+    const fill = String(node.props.fill ?? "semi");
+    const r = Number(node.props.r ?? 0);
+    editorRef.createShape({
+      ...base,
+      rotation,
+      meta: { ...base.meta, solidrawRadius: r },
+      props: { w, h, r, dash: String(node.props.dash ?? node.props.stroke ?? "draw"), color, fill },
+    });
+  } else if (tldType === "text") {
+    const label = String(node.props.text ?? node.textChild?.props?.text ?? "Text");
+    const size = String(node.props.fontSize ?? node.props.size ?? "m");
+    editorRef.createShape({
+      ...base,
+      rotation,
+      props: {
+        richText: toRichText(label),
+        color: String(node.props.color ?? "blue"),
+        size,
+        font: "draw",
+        textAlign: "start",
+        w: 200,
+        autoSize: true,
+        scale: 1,
       },
-    };
-
-    const rotation = Number(node.props.rotation ?? 0) * (Math.PI / 180);
-
-    if (tldType === "solidraw-rect") {
-      const color = String(node.props.color ?? "blue");
-      const fill = String(node.props.fill ?? "semi");
-      const r = Number(node.props.r ?? 0);
-      editorRef!.createShape({
-        ...base,
-        rotation,
-        meta: {
-          ...base.meta,
-          solidrawRadius: r,
-        },
-        props: {
-          w,
-          h,
-          r,
-          dash: String(node.props.dash ?? node.props.stroke ?? "draw"),
-          color,
-          fill,
-        },
-      });
-    } else if (tldType === "text") {
-      const label = String(node.props.text ?? node.textChild?.props?.text ?? "Text");
-      const size = String(node.props.fontSize ?? node.props.size ?? "m");
-      editorRef!.createShape({
-        ...base,
-        rotation,
-        props: {
-          richText: toRichText(label),
-          color: String(node.props.color ?? "blue"),
-          size,
-          font: "draw",
-          textAlign: "start",
-          w: 200,
-          autoSize: true,
-          scale: 1,
-        },
-      });
-    } else if (tldType === "frame") {
-      editorRef!.createShape({
-        ...base,
-        rotation,
-        props: {
-          w: w || 400,
-          h: h || 300,
-          name: String(node.props.name ?? "Frame"),
-          color: "black",
-        },
-      });
-    }
-    node.shapeId = id;
-  });
+    });
+  } else if (tldType === "frame") {
+    editorRef.createShape({
+      ...base,
+      rotation,
+      props: { w: w || 400, h: h || 300, name: String(node.props.name ?? "Frame"), color: "black" },
+    });
+  }
+  node.shapeId = id;
 }
 
 function updateShapeForNode(node: SolidrawNode) {
@@ -155,78 +148,110 @@ function updateShapeForNode(node: SolidrawNode) {
   const w = Number(node.props.w ?? node.props.width ?? (shape.props as { w?: number }).w ?? 120);
   const h = Number(node.props.h ?? node.props.height ?? (shape.props as { h?: number }).h ?? 80);
   const rotation = Number(node.props.rotation ?? 0) * (Math.PI / 180);
+  const meta = metaForNode(node);
 
-  runBatch(() => {
-    if (shape.type === "solidraw-rect") {
-      const r = Number(node.props.r ?? shape.meta?.solidrawRadius ?? (shape.props as { r?: number }).r ?? 0);
-      editorRef!.updateShape({
-        id: node.shapeId!,
-        type: "solidraw-rect",
-        x,
-        y,
-        rotation,
-        meta: {
-          ...shape.meta,
-          solidrawSource: String(node.props["data-solidraw-source"] ?? shape.meta?.solidrawSource ?? ""),
-          solidrawTag: node.type.toLowerCase(),
-          solidrawRadius: r,
-        },
-        props: {
-          ...(shape.props as object),
-          w,
-          h,
-          r,
-          color: String(node.props.color ?? (shape.props as { color?: string }).color ?? "blue"),
-          fill: String(node.props.fill ?? (shape.props as { fill?: string }).fill ?? "semi"),
-          dash: String(node.props.dash ?? node.props.stroke ?? (shape.props as { dash?: string }).dash ?? "draw"),
-        },
-      });
-    } else if (shape.type === "frame") {
-      editorRef!.updateShape({
-        id: node.shapeId!,
-        type: "frame",
-        x,
-        y,
-        rotation,
-        meta: {
-          ...shape.meta,
-          solidrawName: String(node.props.name ?? shape.meta?.solidrawName ?? ""),
-        },
-        props: {
-          ...(shape.props as object),
-          w,
-          h,
-          name: String(node.props.name ?? (shape.props as { name?: string }).name ?? "Frame"),
-        },
-      });
-    } else if (shape.type === "text") {
-      const label = String(node.props.text ?? "");
-      editorRef!.updateShape({
-        id: node.shapeId!,
-        type: "text",
-        x,
-        y,
-        rotation,
-        props: {
-          ...(shape.props as object),
-          richText: toRichText(label),
-          size: String(node.props.fontSize ?? node.props.size ?? (shape.props as { size?: string }).size ?? "m"),
-        },
-      });
-    }
-  });
+  if (shape.type === "solidraw-rect") {
+    const r = Number(node.props.r ?? shape.meta?.solidrawRadius ?? (shape.props as { r?: number }).r ?? 0);
+    editorRef.updateShape({
+      id: node.shapeId,
+      type: "solidraw-rect",
+      x,
+      y,
+      rotation,
+      meta: { ...shape.meta, ...meta, solidrawRadius: r },
+      props: {
+        ...(shape.props as object),
+        w,
+        h,
+        r,
+        color: String(node.props.color ?? (shape.props as { color?: string }).color ?? "blue"),
+        fill: String(node.props.fill ?? (shape.props as { fill?: string }).fill ?? "semi"),
+        dash: String(node.props.dash ?? node.props.stroke ?? (shape.props as { dash?: string }).dash ?? "draw"),
+      },
+    });
+  } else if (shape.type === "frame") {
+    editorRef.updateShape({
+      id: node.shapeId,
+      type: "frame",
+      x,
+      y,
+      rotation,
+      meta: { ...shape.meta, ...meta },
+      props: {
+        ...(shape.props as object),
+        w,
+        h,
+        name: String(node.props.name ?? (shape.props as { name?: string }).name ?? "Frame"),
+      },
+    });
+  } else if (shape.type === "text") {
+    const label = String(node.props.text ?? node.textChild?.props?.text ?? "");
+    editorRef.updateShape({
+      id: node.shapeId,
+      type: "text",
+      x,
+      y,
+      rotation,
+      meta: { ...shape.meta, ...meta },
+      props: {
+        ...(shape.props as object),
+        richText: toRichText(label),
+        size: String(node.props.fontSize ?? node.props.size ?? (shape.props as { size?: string }).size ?? "m"),
+      },
+    });
+  }
 }
 
 function removeShapeForNode(node: SolidrawNode) {
   if (!editorRef || !node.shapeId) return;
-  runBatch(() => editorRef!.deleteShapes([node.shapeId!]));
+  editorRef.deleteShapes([node.shapeId]);
   node.shapeId = undefined;
 }
 
+const stableToShapeDuringReconcile = new Map<string, TLShapeId>();
+
+function reconcileContainer(container: SolidrawNode) {
+  if (!editorRef) return;
+  stableToShapeDuringReconcile.clear();
+  const pageId = editorRef.getCurrentPageId() as unknown as TLShapeId;
+
+  lastReconcileStats = reconcileSolidTree(editorRef, container, {
+    createShapeForNode: (node, parentId) => {
+      createShapeForNode(node, parentId);
+      const sid = nodeStableId(node);
+      if (sid && node.shapeId) stableToShapeDuringReconcile.set(sid, node.shapeId);
+    },
+    updateShapeForNode: (node) => {
+      updateShapeForNode(node);
+      const sid = nodeStableId(node);
+      if (sid && node.shapeId) stableToShapeDuringReconcile.set(sid, node.shapeId);
+    },
+    deleteShapeId: (id) => editorRef!.deleteShapes([id]),
+    resolveParentShapeId: (parentStableId, fallbackPageId) => {
+      if (!parentStableId) return fallbackPageId;
+      return stableToShapeDuringReconcile.get(parentStableId) ?? fallbackPageId;
+    },
+    reorderShape: (shapeId, parentId, siblingIndex) => {
+      const shape = editorRef!.getShape(shapeId);
+      if (!shape) return;
+      const siblings = editorRef!
+        .getCurrentPageShapes()
+        .filter((s) => String(s.parentId) === String(parentId) && s.meta?.solidrawStableId)
+        .sort((a, b) => (a.index < b.index ? -1 : a.index > b.index ? 1 : 0));
+      const target = siblings[siblingIndex];
+      if (String(shape.parentId) !== String(parentId)) {
+        editorRef!.reparentShapes([shapeId], parentId, target?.index);
+        return;
+      }
+      if (!target || target.id === shapeId) return;
+      const currentIdx = siblings.findIndex((s) => s.id === shapeId);
+      if (currentIdx === siblingIndex) return;
+      editorRef!.reparentShapes([shapeId], parentId, target.index);
+    },
+  });
+}
+
 const runtime = createRenderer<SolidrawNode>({
-  // The universal runtime's own `RendererOptions` declares `createElement(tag)`,
-  // but the compiled Solid JSX calls it as `createElement(tag, props)` (the same
-  // shape as `solid-js/web`), so `props` stays accepted as an optional second arg.
   createElement(type: string, props?: Record<string, unknown>) {
     return {
       type: String(type),
@@ -256,6 +281,11 @@ const runtime = createRenderer<SolidrawNode>({
     const idx = anchor ? parent.children.indexOf(anchor) : -1;
     if (idx >= 0) parent.children.splice(idx, 0, node);
     else parent.children.push(node);
+
+    if (editorRef && shapeTypeForElement(node.type) && !node.shapeId) {
+      const parentShapeId = (parent.shapeId ?? editorRef.getCurrentPageId()) as TLShapeId;
+      runBatch(() => createShapeForNode(node, parentShapeId));
+    }
   },
   isTextNode(node: SolidrawNode) {
     return node.type === "#text";
@@ -291,15 +321,6 @@ export const {
   use,
 } = runtime;
 
-function syncNodeShapes(node: SolidrawNode, parentShapeId: TLShapeId) {
-  if (!editorRef) return;
-  if (shapeTypeForElement(node.type) && !node.shapeId) {
-    createShapeForNode(node, parentShapeId);
-  }
-  const nextParent = (node.shapeId ?? parentShapeId) as TLShapeId;
-  for (const child of node.children) syncNodeShapes(child, nextParent);
-}
-
 export function renderSolidApp(component: () => unknown) {
   const container: SolidrawNode = {
     type: "container",
@@ -307,12 +328,19 @@ export function renderSolidApp(component: () => unknown) {
     children: [],
     parent: null,
   };
-  // The universal runtime builds `SolidrawNode`s at runtime, while a Solid scene
-  // is typed as returning `JSX.Element`; bridge the two opaque types here.
   render(component as () => SolidrawNode, container);
-  if (editorRef) {
-    const pageId = editorRef.getCurrentPageId() as unknown as TLShapeId;
-    for (const child of container.children) syncNodeShapes(child, pageId);
-  }
+  reconcileContainer(container);
   return container;
+}
+
+/** Remove orphan managed shapes not present in the latest tree (e.g. after HMR). */
+export function pruneOrphanShapes(container: SolidrawNode) {
+  if (!editorRef) return;
+  const live = collectManagedStableIds(container);
+  const indexed = indexManagedShapes(editorRef);
+  const toDelete: TLShapeId[] = [];
+  for (const [stableId, shapeId] of indexed) {
+    if (!live.has(stableId)) toDelete.push(shapeId);
+  }
+  if (toDelete.length) editorRef.run(() => editorRef!.deleteShapes(toDelete));
 }

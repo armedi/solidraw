@@ -14,7 +14,7 @@ type LayerNode = {
 type LockMap = Partial<Record<string, boolean>>;
 
 function buildTree(shapes: TLShape[]): LayerNode[] {
-  const mapped = shapes.filter((s) => s.meta?.solidrawSource);
+  const mapped = shapes.filter((s) => s.meta?.solidrawStableId || s.meta?.solidrawSource);
   const byId = new Map<string, TLShape>(mapped.map((s) => [String(s.id), s] as const));
   const sortShapes = (list: TLShape[]) =>
     [...list].sort((a, b) => (a.index < b.index ? -1 : a.index > b.index ? 1 : 0));
@@ -55,17 +55,18 @@ function LayerRow({ node, editor, selectedIds, collapsed, onToggle, hoverId, set
   const hasKids = children.length > 0;
   const isCollapsed = collapsed.has(id);
   const source = metaFromShape(shape.meta);
-  const locked = source ? lockMap[source.id] ?? false : false;
+  const lockKey = source?.stableId ?? source?.id ?? "";
+  const locked = source ? lockMap[lockKey] ?? false : false;
 
   useEffect(() => {
-    if (!source || lockMap[source.id] !== undefined) return;
+    if (!source || lockMap[lockKey] !== undefined) return;
     void inspectJsxLayout(source).then((res) => {
       if (res.ok) {
         const isLocked = res.childrenLocked || res.ownChildrenLocked;
-        setLockMap((prev) => ({ ...prev, [source.id]: isLocked }));
+        setLockMap((prev) => ({ ...prev, [lockKey]: isLocked }));
       }
     });
-  }, [source?.id]);
+  }, [lockKey]);
 
   const reorder = (direction: "up" | "down") => {
     if (!source || locked) return;
@@ -151,7 +152,7 @@ export function LayersPanel({ editor, collapsed }: { editor: Editor; collapsed: 
 
   useEffect(() => {
     const sync = () => {
-      setShapes(editor.getCurrentPageShapes().filter((s) => s.meta?.solidrawSource));
+      setShapes(editor.getCurrentPageShapes().filter((s) => s.meta?.solidrawStableId || s.meta?.solidrawSource));
       setSelectedIds(new Set(editor.getSelectedShapeIds().map(String)));
     };
     sync();
