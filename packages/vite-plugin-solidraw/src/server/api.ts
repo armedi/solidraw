@@ -1,15 +1,12 @@
 import path from "node:path";
 import { patchJsxAttribute } from "./patch-jsx.ts";
-import { inspectJsxElement } from "./inspect-jsx.ts";
-import { inspectJsxElementLayout } from "./inspect-jsx-layout.ts";
 import {
   deleteJsxElement,
   insertJsxChild,
   moveJsxToParent,
   reorderJsxChildrenByKeys,
-  reorderJsxSibling,
 } from "./jsx-structure.ts";
-import { commitSource, readSerialized, type BuildResult } from "./file-store.ts";
+import { commitSource, type BuildResult } from "./file-store.ts";
 
 type Req = Record<string, any>;
 export type ApiContext = { root: string; log: (msg: string) => void; onWrite?: (file: string) => void };
@@ -23,12 +20,12 @@ export function resolveInRoot(root: string, file: string): string {
   return full;
 }
 
-async function mutate(ctx: ApiContext, file: string, build: (current: string) => BuildResult & { line?: number; column?: number }) {
+async function mutate(ctx: ApiContext, file: string, build: (current: string) => BuildResult & { line?: number; column?: number; stableId?: string }) {
   const full = resolveInRoot(ctx.root, file);
-  let meta: { line?: number; column?: number } = {};
+  let meta: { line?: number; column?: number; stableId?: string } = {};
   const res = await commitSource(full, (cur) => {
     const r = build(cur);
-    if (r.ok) meta = { line: r.line, column: r.column };
+    if (r.ok) meta = { line: r.line, column: r.column, stableId: r.stableId };
     return r;
   }, ctx.log);
   if (!res.ok) return { ok: false as const, error: res.error, locked: res.locked };
@@ -37,14 +34,6 @@ async function mutate(ctx: ApiContext, file: string, build: (current: string) =>
 }
 
 export const api = {
-  async inspectJsxElement(ctx: ApiContext, r: Req) {
-    const text = await readSerialized(resolveInRoot(ctx.root, r.file));
-    return inspectJsxElement(text, r.line, r.column, r.stableId);
-  },
-  async inspectJsxElementLayout(ctx: ApiContext, r: Req) {
-    const text = await readSerialized(resolveInRoot(ctx.root, r.file));
-    return inspectJsxElementLayout(text, r.line, r.column, r.stableId);
-  },
   patchJsxProps(ctx: ApiContext, r: Req) {
     return mutate(ctx, r.file, (cur) => {
       let content = cur;
@@ -56,9 +45,6 @@ export const api = {
       }
       return { ok: true, content };
     });
-  },
-  reorderJsxSibling(ctx: ApiContext, r: Req) {
-    return mutate(ctx, r.file, (cur) => reorderJsxSibling(cur, r.line, r.column, r.direction, r.stableId) as never);
   },
   reorderJsxChildren(ctx: ApiContext, r: Req) {
     return mutate(ctx, r.file, (cur) =>

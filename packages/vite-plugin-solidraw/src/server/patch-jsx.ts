@@ -67,7 +67,7 @@ export function patchJsxAttribute(
   return { ok: true, content: next };
 }
 
-function literalText(prop: string, value: string | number | boolean, preferQuoted: boolean): string {
+export function literalText(prop: string, value: string | number | boolean, preferQuoted: boolean): string {
   if (typeof value === "boolean") return `{${value}}`;
   if (typeof value === "number" || NUMERIC_PROPS.has(prop)) {
     const n = typeof value === "number" ? value : Number(value);

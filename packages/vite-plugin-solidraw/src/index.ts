@@ -66,7 +66,6 @@ export default function solidraw(options: SolidrawOptions = {}): Plugin[] {
   const dist = distDir();
   const rendererFile = path.join(dist, "renderer.js");
   const clientFile = path.join(dist, "client.js");
-  const clientCss = path.join(dist, "client.css");
   let root = process.cwd();
   let entryAbs = "";
   let server: ViteDevServer | null = null;
@@ -116,7 +115,6 @@ export default function solidraw(options: SolidrawOptions = {}): Plugin[] {
       const sceneUrl = rel.startsWith("..") ? `/@fs${entryAbs}` : `/${rel}`;
       return `
 import { mountSolidraw } from ${JSON.stringify(posix(clientFile))};
-import ${JSON.stringify(posix(clientCss))};
 const SCENE_URL = ${JSON.stringify(sceneUrl)};
 mountSolidraw(document.getElementById("solidraw-root"), {
   apiBase: ${JSON.stringify(API_PREFIX.slice(0, -1))},

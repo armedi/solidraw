@@ -3,7 +3,6 @@ import {
   deleteJsxElement,
   insertJsxChild,
   moveJsxToParent,
-  reorderJsxSibling,
   reorderJsxChildrenByKeys,
 } from "../src/server/jsx-structure.ts";
 
@@ -23,15 +22,6 @@ const FRAME = { line: 3, column: 4 };
 const RECT_A = { line: 4, column: 6 };
 const RECT_B = { line: 5, column: 6 };
 const TEXT = { line: 6, column: 6 };
-
-test("reorderJsxSibling swaps first rect with second", () => {
-  const result = reorderJsxSibling(sample, RECT_A.line, RECT_A.column, "down");
-  if (!result.ok) throw new Error(result.error);
-  const firstRect = result.content.indexOf("x={80}");
-  const secondRect = result.content.indexOf("x={360}");
-  if (firstRect < 0 || secondRect < 0) throw new Error("missing rects");
-  if (firstRect < secondRect) throw new Error("expected second rect before first after down on first");
-});
 
 test("insertJsxChild appends rect", () => {
   const r = insertJsxChild(sample, FRAME.line, FRAME.column, "rect", { x: 10, y: 10, w: 50, h: 40 });
@@ -87,4 +77,25 @@ test("insert locked when parent has For", () => {
 `;
   const r = insertJsxChild(dynamic, 3, 4, "rect", { x: 0, y: 0, w: 1, h: 1 });
   if (r.ok || !r.locked) throw new Error("expected locked insert");
+});
+
+test("reorderJsxChildrenByKeys splices layout children around a component sibling", () => {
+  const src = `const A = () => (
+  <frame name="F">
+    <rect x={1} />
+    <Badge />
+    <text text="t" />
+  </frame>
+);
+`;
+  const r = reorderJsxChildrenByKeys(src, 0, 0, ["0.1", "0.0"], "0");
+  if (!r.ok) throw new Error(r.error);
+  const expected = src.replace("<rect x={1} />", "@@").replace('<text text="t" />', "<rect x={1} />").replace("@@", '<text text="t" />');
+  if (r.content !== expected) throw new Error(r.content);
+});
+
+test("reorderJsxChildrenByKeys is locked for computed children", () => {
+  const src = `const A = () => <frame><rect />{list.map((i) => <rect x={i} />)}<rect /></frame>;`;
+  const r = reorderJsxChildrenByKeys(src, 0, 0, ["0.1", "0.0"], "0");
+  if (r.ok || !r.locked) throw new Error("expected locked");
 });

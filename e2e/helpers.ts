@@ -93,3 +93,13 @@ export async function expectSettled(page: Page, ms = 1500): Promise<Metrics> {
 export function ids(all: Record<string, ShapeInfo>) {
   return Object.fromEntries(Object.entries(all).map(([k, v]) => [k, v.id]));
 }
+
+/** Screen-space center of the shape rendered for a given element key. */
+export function center(page: Page, key: string): Promise<{ x: number; y: number }> {
+  return page.evaluate((k) => {
+    const ed = (window as any).__solidrawEditor;
+    const s = ed.getCurrentPageShapes().find((s: any) => s.meta?.solidrawKey === k);
+    const b = ed.getShapePageBounds(s.id);
+    return ed.pageToScreen({ x: b.x + b.w / 2, y: b.y + b.h / 2 });
+  }, key);
+}

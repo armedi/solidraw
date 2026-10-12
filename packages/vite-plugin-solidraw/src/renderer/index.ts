@@ -78,6 +78,7 @@ function shapeRecord(entry: PlanEntry, parentId: TLShapeId, existing?: TLShape) 
     x: num(p.x, 0),
     y: num(p.y, 0),
     rotation: num(p.rotation, 0) * (Math.PI / 180),
+    opacity: Math.max(0, Math.min(1, num(p.opacity, 1))),
     meta: metaFor(entry),
   };
   let props: Record<string, unknown>;
@@ -87,16 +88,19 @@ function shapeRecord(entry: PlanEntry, parentId: TLShapeId, existing?: TLShape) 
       w: num(p.w ?? p.width, 120),
       h: num(p.h ?? p.height, 80),
       r: num(p.r, 0),
-      color: String(p.color ?? "blue"),
-      fill: String(p.fill ?? "semi"),
-      dash: String(p.dash ?? p.stroke ?? "draw"),
+      color: pick(p.color, COLORS, "blue"),
+      fill: pick(p.fill, FILLS, "semi"),
+      dash: pick(p.dash ?? p.stroke, DASHES, "draw"),
+      size: pick(p.size, SIZES, "m"),
     };
   } else if (type === "text") {
     props = {
-      ...(existing ? prev : { font: "draw", textAlign: "start", w: 200, autoSize: true, scale: 1 }),
+      ...(existing ? prev : { w: 200, autoSize: true, scale: 1 }),
       richText: toRichText(textOf(n) || (existing ? "" : "Text")),
-      color: String(p.color ?? "blue"),
-      size: String(p.fontSize ?? p.size ?? "m"),
+      color: pick(p.color, COLORS, "blue"),
+      size: pick(p.fontSize ?? p.size, SIZES, "m"),
+      font: pick(p.font, FONTS, "draw"),
+      textAlign: pick(p.textAlign, ALIGNS, "start"),
     };
   } else {
     props = {
@@ -117,6 +121,18 @@ function signature(entry: PlanEntry): string {
     props[k] = v;
   }
   return JSON.stringify([entry.node.type, entry.file, props, textOf(entry.node)]);
+}
+
+const COLORS = ["black", "grey", "light-violet", "violet", "blue", "light-blue", "yellow", "orange", "green", "light-green", "light-red", "red", "white"];
+const FILLS = ["none", "semi", "solid", "pattern", "fill"];
+const DASHES = ["draw", "solid", "dashed", "dotted"];
+const SIZES = ["s", "m", "l", "xl"];
+const FONTS = ["draw", "sans", "serif", "mono"];
+const ALIGNS = ["start", "middle", "end"];
+/** tldraw validates style props; map anything else to a sane default. */
+function pick(v: unknown, allowed: string[], fallback: string) {
+  const s = String(v ?? "");
+  return allowed.includes(s) ? s : fallback;
 }
 
 function sameJson(a: unknown, b: unknown) {
@@ -140,28 +156,39 @@ export function reconcile(reason = "manual"): ReconcileStats | null {
   // Match plan entries to existing shapes: by key first (same type), then —
   // for siblings renumbered by an insert/delete/reorder — by content signature.
   const matched = new Map<PlanEntry, TLShape>();
-  const unmatched: PlanEntry[] = [];
+  const take = (entry: PlanEntry, shape: TLShape) => {
+    matched.set(entry, shape);
+    existing.delete(String(shape.meta?.solidrawKey));
+  };
+  const typeOk = (entry: PlanEntry, s: TLShape | undefined) => !!s && s.type === shapeTypeForElement(entry.node.type);
+  // 1. Same key and unchanged content.
   for (const entry of plan) {
     const prev = existing.get(entry.key);
-    if (prev && prev.type === shapeTypeForElement(entry.node.type)) {
-      matched.set(entry, prev);
-      existing.delete(entry.key);
-    } else unmatched.push(entry);
+    if (typeOk(entry, prev) && prev!.meta?.solidrawSig === signature(entry)) take(entry, prev!);
   }
-  if (unmatched.length && existing.size) {
-    const bySig = new Map<string, TLShape[]>();
-    for (const s of existing.values()) {
-      const sig = String(s.meta?.solidrawSig ?? "");
-      if (!sig) continue;
-      bySig.set(sig, [...(bySig.get(sig) ?? []), s]);
+  // 2. Unchanged content under a different key: a sibling renumbered by an
+  //    insert / delete / reorder keeps its shape (and selection).
+  const bySig = new Map<string, TLShape[]>();
+  for (const s of existing.values()) {
+    const sig = String(s.meta?.solidrawSig ?? "");
+    if (sig) bySig.set(sig, [...(bySig.get(sig) ?? []), s]);
+  }
+  for (const entry of plan) {
+    if (matched.has(entry)) continue;
+    const list = bySig.get(signature(entry));
+    while (list?.length) {
+      const s = list.shift()!;
+      if (existing.has(String(s.meta?.solidrawKey))) {
+        take(entry, s);
+        break;
+      }
     }
-    for (const entry of unmatched) {
-      const candidates = bySig.get(signature(entry));
-      const prev = candidates?.shift();
-      if (!prev) continue;
-      matched.set(entry, prev);
-      existing.delete(String(prev.meta?.solidrawKey));
-    }
+  }
+  // 3. Same key, edited content: update in place.
+  for (const entry of plan) {
+    if (matched.has(entry)) continue;
+    const prev = existing.get(entry.key);
+    if (typeOk(entry, prev)) take(entry, prev!);
   }
 
   const keyToShapeId = new Map<string, TLShapeId>();
@@ -177,7 +204,7 @@ export function reconcile(reason = "manual"): ReconcileStats | null {
           if (prev.parentId !== parentId) editor.reparentShapes([prev.id], parentId);
           const cur = editor.getShape(prev.id)!;
           if (
-            cur.x !== rec.x || cur.y !== rec.y || cur.rotation !== rec.rotation ||
+            cur.x !== rec.x || cur.y !== rec.y || cur.rotation !== rec.rotation || cur.opacity !== rec.opacity ||
             !sameJson(cur.props, rec.props) || !sameJson(cur.meta, rec.meta)
           ) {
             editor.updateShape({ id: prev.id, ...rec } as never);

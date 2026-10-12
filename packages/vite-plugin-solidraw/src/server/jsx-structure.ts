@@ -7,6 +7,7 @@ import {
   parseAst,
   printAst,
 } from "./jsx-locator.ts";
+import { literalText } from "./patch-jsx.ts";
 
 export type StructureResult =
   | { ok: true; content: string; line?: number; column?: number; stableId?: string }
@@ -65,13 +66,6 @@ function hasComputedChildren(children) {
   return false;
 }
 
-function collectJsxChildElements(children) {
-  const out = [];
-  for (const child of children) {
-    if (t.isJSXElement(child)) out.push(child);
-  }
-  return out;
-}
 
 function buildAttrs(tag, props) {
   const attrs = [];
@@ -92,61 +86,12 @@ function findJsxByLocator(ast, line: number, column: number, stableId?: string) 
   return findJsxElementPath(ast, { line, column, stableId });
 }
 
-export function reorderJsxSibling(
-  source: string,
-  line: number,
-  column: number,
-  direction: "up" | "down",
-  stableId?: string,
-): StructureResult {
-  const parsed = parseAst(source);
-  if (parsed.error) return { ok: false, error: parsed.error };
-
-  const elPath = findJsxByLocator(parsed.ast, line, column, stableId);
-  if (!elPath) return { ok: false, error: `No JSX at ${line}:${column}` };
-
-  const parentPath = parentJsxElementPath(elPath);
-  if (!parentPath) return { ok: false, error: "Element has no JSX parent" };
-
-  const children = jsxElementChildren(parentPath);
-  if (isLockedChildrenList(children)) {
-    return { ok: false, error: "Parent children are dynamic (e.g. <For>) — reorder locked", locked: true };
-  }
-
-  const jsxChildren = collectJsxChildElements(children);
-  const selfOpening = elPath.node.openingElement;
-  const selfKey = elementStableKey(selfOpening);
-  const idx = jsxChildren.findIndex((c) => elementStableKey(c.openingElement) === selfKey);
-  if (idx < 0) return { ok: false, error: "Element not found among JSX siblings" };
-
-  const swapWith = direction === "up" ? idx - 1 : idx + 1;
-  if (swapWith < 0 || swapWith >= jsxChildren.length) {
-    return { ok: false, error: "Already at edge of sibling list" };
-  }
-
-  const aKey = elementStableKey(jsxChildren[idx].openingElement);
-  const bKey = elementStableKey(jsxChildren[swapWith].openingElement);
-
-  const newChildren = [...children];
-  let iA = -1;
-  let iB = -1;
-  for (let i = 0; i < newChildren.length; i++) {
-    if (!t.isJSXElement(newChildren[i])) continue;
-    const k = elementStableKey(newChildren[i].openingElement);
-    if (k === aKey) iA = i;
-    if (k === bKey) iB = i;
-  }
-  if (iA < 0 || iB < 0) return { ok: false, error: "Failed to locate siblings in AST" };
-  const tmp = newChildren[iA];
-  newChildren[iA] = newChildren[iB];
-  newChildren[iB] = tmp;
-  parentPath.node.children = newChildren;
-
-  const printed = printAst(parsed.ast);
-  if (printed.error) return { ok: false, error: printed.error };
-  return { ok: true, content: printed.content };
-}
-
+/**
+ * Reorder the parent's direct layout children (`frame`/`rect`/`text`) to match
+ * `orderedKeys` (structural ids, canvas z-order). Other children (components,
+ * whitespace) keep their slots. Implemented as a text splice: each layout slot
+ * receives the source text of the element that now belongs there.
+ */
 export function reorderJsxChildrenByKeys(
   source: string,
   parentLine: number,
@@ -161,45 +106,22 @@ export function reorderJsxChildrenByKeys(
   if (!parentPath) return { ok: false, error: "Parent JSX not found" };
 
   const children = jsxElementChildren(parentPath);
-  if (isLockedChildrenList(children)) {
-    return { ok: false, error: "Parent children are dynamic — reorder locked", locked: true };
+  if (hasComputedChildren(children)) {
+    return { ok: false, error: "Parent children are computed — reorder locked", locked: true };
   }
-
-  const jsxByKey = new Map();
-  for (const child of collectJsxChildElements(children)) {
-    jsxByKey.set(elementStableKey(child.openingElement), child);
-  }
-
-  if (orderedKeys.length !== jsxByKey.size) {
-    return { ok: false, error: "Ordered keys do not match JSX siblings count" };
-  }
-  for (const k of orderedKeys) {
-    if (!jsxByKey.has(k)) return { ok: false, error: `Missing sibling ${k}` };
-  }
-
-  const jsxOnly = collectJsxChildElements(children);
-  const orderMap = new Map(orderedKeys.map((k, i) => [k, i]));
-  jsxOnly.sort(
-    (a, b) =>
-      orderMap.get(elementStableKey(a.openingElement))! - orderMap.get(elementStableKey(b.openingElement))!,
+  const slots = children.filter((c) =>
+    t.isJSXElement(c) && t.isJSXIdentifier(c.openingElement.name) && LAYOUT_TAGS.has(c.openingElement.name.name)
   );
-
-  const jsxIndices = [];
-  for (let i = 0; i < children.length; i++) {
-    if (t.isJSXElement(children[i])) jsxIndices.push(i);
+  const byKey = new Map(slots.map((c) => [elementStableKey(c.openingElement), c]));
+  if (orderedKeys.length !== slots.length || orderedKeys.some((k) => !byKey.has(k))) {
+    return { ok: false, error: "Ordered keys do not match the layout children" };
   }
-  if (jsxIndices.length !== jsxOnly.length) {
-    return { ok: false, error: "Could not align JSX siblings in AST" };
+  let out = source;
+  for (let i = slots.length - 1; i >= 0; i--) {
+    const target = byKey.get(orderedKeys[i]);
+    out = out.slice(0, slots[i].start) + source.slice(target.start, target.end) + out.slice(slots[i].end);
   }
-  const newChildren = [...children];
-  for (let j = 0; j < jsxIndices.length; j++) {
-    newChildren[jsxIndices[j]] = jsxOnly[j];
-  }
-  parentPath.node.children = newChildren;
-
-  const printed = printAst(parsed.ast);
-  if (printed.error) return { ok: false, error: printed.error };
-  return { ok: true, content: printed.content };
+  return { ok: true, content: out };
 }
 
 export function insertJsxChild(
@@ -222,11 +144,7 @@ export function insertJsxChild(
 
   const attrs = Object.entries(props)
     .filter(([, v]) => v !== undefined)
-    .map(([name, v]) => {
-      if (typeof v === "number") return `${name}={${Math.round(v * 100) / 100}}`;
-      if (typeof v === "boolean") return `${name}={${v}}`;
-      return `${name}={${JSON.stringify(String(v))}}`;
-    });
+    .map(([name, v]) => `${name}=${literalText(name, v, true)}`);
   const el = `<${tag}${attrs.length ? " " + attrs.join(" ") : ""} />`;
 
   const node = parentPath.node;

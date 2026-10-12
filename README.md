@@ -1,11 +1,11 @@
 # SoliDraw
 
-SoliDraw is a **Vite plugin** for visually editing **SolidJS** UI code. Your `.tsx` files on disk are the single source of truth: `vite dev` renders your Solid scene onto a **tldraw** canvas (through a custom `solid-js/universal` renderer), with Figma-style panels (layers, toolbar, design inspector). Edits flow both ways:
+SoliDraw is a **Vite plugin** for visually editing **SolidJS** UI code. Your `.tsx` files on disk are the single source of truth: `vite dev` renders your Solid scene onto a **tldraw** canvas (through a custom `solid-js/universal` renderer), using **tldraw's own default UI** (toolbar, style panel, menus, shortcuts). Edits flow both ways:
 
-- **canvas → code**: drag, resize, inspector fields, text edits, layer reorder, toolbar create, delete — each rewrites just the affected bytes of your source;
+- **canvas → code**: anything you do through tldraw's UI — move, resize, rotate, the style panel (color, fill, dash, size, opacity), text editing, z-order (bring to front / send to back / forward / backward), creating shapes with the toolbar tools (rectangle, text, frame) and deleting — rewrites just the affected bytes of your source;
 - **code → canvas**: save in your own editor and the canvas reconciles **in place** over Vite HMR (same shapes, selection and camera kept, no page reload).
 
-Your project contains only Solid code. The editor UI (React + tldraw) is prebuilt inside the plugin.
+Your project contains only Solid code. The editor (React + tldraw) is prebuilt inside the plugin.
 
 ## Use it in a Solid project
 
@@ -41,7 +41,15 @@ export default function App() {
 
 Run `vite` (or `vite dev`) and open the usual dev URL (`http://localhost:5173/`). No `index.html` is needed — the plugin serves the editor page. Do not add `vite-plugin-solid` yourself; `solidraw()` includes it, configured for the universal renderer.
 
-Canvas elements: `frame` (`name x y w h rotation`), `rect` (`x y w h r rotation color fill dash`), `text` (`x y text color fontSize rotation`). Components, `For`, `Show`, signals etc. work as normal Solid code; only literal props are editable from the canvas (computed props show as locked in the inspector). See `examples/basic/src/jsx.d.ts` for the JSX typings.
+Canvas elements and how tldraw's UI maps onto their props:
+
+| Element | Props | tldraw |
+|---|---|---|
+| `frame` | `name x y w h rotation opacity` | frame shape (name = frame label) |
+| `rect` | `x y w h r rotation opacity color fill dash size` | custom `solidraw-rect` shape (rounded corners `r`); `color/fill/dash/size` are tldraw's default style props, so the style panel edits them like a geo rectangle |
+| `text` | `x y text color fontSize font textAlign rotation opacity` | text shape (`fontSize` = style-panel size) |
+
+Style values use tldraw's names (`color="red"`, `fill="solid"`, `dash="dashed"`, `size="l"`, …). Components, `For`, `Show`, signals etc. work as normal Solid code. Only literal props can be changed from the canvas: if you edit something whose prop is computed (`x={left * 2}`), the edit is refused and the canvas snaps back to what the source says. See `examples/basic/src/jsx.d.ts` for the JSX typings.
 
 ## This repository
 
@@ -53,7 +61,7 @@ A pnpm workspace:
 | `├─ src/index.ts` | Vite plugin: serves the editor page, `/__solidraw/api/*` middleware (source edits), HMR → `server.ws` custom events, scoped Solid compile. |
 | `├─ src/server/` | AST locate/patch/structure edits (`@babel/parser` + recast), structural ids, serialized atomic file store. |
 | `├─ src/renderer/` | Solid universal renderer → tldraw shapes, keyed in-place reconcile. |
-| `├─ src/client/` | React + tldraw editor UI (layers, toolbar, inspector, canvas↔code bridge). Prebuilt by `build.mjs` (esbuild) into `dist/client.js`. |
+| `├─ src/client/` | `<Tldraw>` with its default UI, the `solidraw-rect` shape util, and the canvas→code bridge. Prebuilt by `build.mjs` (esbuild) into `dist/client.js`. |
 | `└─ test/` | Vitest unit tests. |
 | `examples/basic/` | A plain Solid project (`vite.config.ts` + `src/`) using the plugin via `workspace:*`. |
 | `e2e/` | Playwright tests against `vite dev` in `examples/basic`. |
@@ -82,7 +90,7 @@ flowchart LR
     HMR[handleHotUpdate → ws solidraw:scene-changed]
   end
   subgraph page [browser: the dev URL]
-    UI[React + tldraw editor UI]
+    UI[tldraw default UI]
     R[Solid universal renderer]
   end
   Disk[(your src/*.tsx)]
@@ -100,7 +108,7 @@ flowchart LR
 
 The client re-imports the entry (`?t=`), renders it into a fresh node tree, disposes the previous root and runs **one reconcile**: shapes are matched by key (and, for siblings renumbered by an insert/delete, by content signature), updated in place, and only new/removed nodes are created/deleted. Reconciles run as tldraw *remote* changes with history ignored, so they are never mistaken for user edits (no write-back loop) and don't enter undo. Edits to imported child component files work the same way.
 
-**Canvas → code.** User edits go to the middleware, which edits the file through a per-file queue: the edit is built from the latest on-disk content inside the lock, the result must parse, the write is atomic (temp file + rename), and unchanged content is not written. Prop patches are **text splices of just the attribute value** (your formatting and comments survive); inserts/deletes are splices too. Inspector keystrokes are coalesced (~120 ms) into one write. The write then flows back through the HMR path above: exactly one reconcile per save.
+**Canvas → code.** User edits go to the middleware, which edits the file through a per-file queue: the edit is built from the latest on-disk content inside the lock, the result must parse, the write is atomic (temp file + rename), and unchanged content is not written. User changes in the tldraw store are collected per gesture and flushed once the pointer is up and no text is being edited, sending only the props that actually changed — one drag / one style-panel click / one text edit = one write. Prop patches are **text splices of just the attribute value** (your formatting and comments survive); inserts, deletes and z-order reorders are splices too. A shape drawn with a toolbar tool is provisional: it's replaced by the JSX-rendered shape (and selected) once the insert lands. The write then flows back through the HMR path above: exactly one reconcile per save.
 
 ### Element identity: no ids in your source
 
@@ -110,9 +118,11 @@ Structural ids are stable under prop edits, formatting changes, comments and edi
 
 ## Known limitations
 
-- Canvas edits target literal props only; computed props/children are read-only (locked).
-- Layer reorder (▲/▼) is locked for siblings mixed with component elements or computed children, as before.
+- Canvas edits target literal props only; computed props are refused (canvas snaps back). Insert/reorder are refused when the parent has computed children (`{list.map(...)}`, `<For>`, `<Show>`…); z-order is applied among the parent's own literal `frame`/`rect`/`text` children (component children like `<Badge />` keep their place).
+- Only the rectangle, text and frame tools map to Solid elements; other tldraw shapes (draw, arrow, ellipse, note…) stay canvas-only and are not written to source. Geo shapes from the rectangle tool become `<rect>` (other geo kinds also become `<rect>`).
+- tldraw's "bring forward / send backward" only moves past *overlapping* shapes (tldraw behavior); "to front / to back" always reorders.
+- Duplicating (Ctrl+D) / copy-paste of mapped shapes is not synced to source yet.
 - Only one scene entry (`entry` option). Coordinates are relative to the parent frame.
 - Structural ids are per file; if two canvas edits race with a *structural* edit made in your editor before the canvas reconciles, the canvas edit could target the renumbered element. Prop-only edits are unaffected.
-- Toolbar create briefly shows a provisional tldraw shape until the JSX insert reconciles.
+- Toolbar create briefly shows the provisional tldraw shape until the JSX insert reconciles.
 - Dev server only: `vite build` of a SoliDraw project is not a supported workflow yet.

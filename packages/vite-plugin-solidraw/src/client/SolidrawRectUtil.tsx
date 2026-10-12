@@ -1,81 +1,85 @@
 import {
   BaseBoxShapeUtil,
+  DefaultColorStyle,
+  DefaultDashStyle,
+  DefaultFillStyle,
+  DefaultSizeStyle,
   HTMLContainer,
   Rectangle2d,
   T,
   getDefaultColorTheme,
   useEditor,
   type TLBaseShape,
+  type TLDefaultColorStyle,
+  type TLDefaultDashStyle,
+  type TLDefaultFillStyle,
+  type TLDefaultSizeStyle,
 } from "tldraw";
 
-export const solidrawRectProps = {
-  w: T.number,
-  h: T.number,
-  r: T.number,
-  color: T.string,
-  fill: T.string,
-  dash: T.string,
-};
-
+/**
+ * `<rect>` with corner radius `r`. Color / fill / dash / size are tldraw's own
+ * style props, so the default style panel shows and edits them exactly like it
+ * does for a geo rectangle.
+ */
 export type SolidrawRectShape = TLBaseShape<
   "solidraw-rect",
   {
     w: number;
     h: number;
     r: number;
-    color: string;
-    fill: string;
-    dash: string;
+    color: TLDefaultColorStyle;
+    fill: TLDefaultFillStyle;
+    dash: TLDefaultDashStyle;
+    size: TLDefaultSizeStyle;
   }
 >;
 
-type ColorTheme = ReturnType<typeof getDefaultColorTheme>;
-
-/**
- * Palette entry for a scene-authored color. Props stay free-form strings (a scene
- * may pass any value), so unknown names fall back to tldraw's `blue`.
- */
-function paletteFor(theme: ColorTheme, color: string): ColorTheme["blue"] {
-  const palette = theme as unknown as Record<string, ColorTheme["blue"] | undefined>;
-  return palette[color] ?? theme.blue;
-}
+const STROKE: Record<TLDefaultSizeStyle, number> = { s: 2, m: 3.5, l: 5, xl: 10 };
+const DASH: Record<TLDefaultDashStyle, string | undefined> = { draw: undefined, solid: undefined, dashed: "8 6", dotted: "1 6" };
 
 export class SolidrawRectUtil extends BaseBoxShapeUtil<SolidrawRectShape> {
-  static override type = "solidraw-rect";
-  static override props = solidrawRectProps;
+  static override type = "solidraw-rect" as const;
+  static override props = {
+    w: T.number,
+    h: T.number,
+    r: T.number,
+    color: DefaultColorStyle,
+    fill: DefaultFillStyle,
+    dash: DefaultDashStyle,
+    size: DefaultSizeStyle,
+  };
 
   override getDefaultProps(): SolidrawRectShape["props"] {
-    return { w: 120, h: 80, r: 0, color: "blue", fill: "semi", dash: "draw" };
+    return { w: 120, h: 80, r: 0, color: "blue", fill: "semi", dash: "draw", size: "m" };
   }
 
   override getGeometry(shape: SolidrawRectShape) {
-    return new Rectangle2d({
-      width: shape.props.w,
-      height: shape.props.h,
-      isFilled: true,
-    });
+    return new Rectangle2d({ width: shape.props.w, height: shape.props.h, isFilled: shape.props.fill !== "none" });
   }
 
   override component(shape: SolidrawRectShape) {
     const editor = useEditor();
     const theme = getDefaultColorTheme({ isDarkMode: editor.user.getIsDarkMode() });
-    const { w, h, r, color, fill } = shape.props;
-    const { semi: fillColor, solid: stroke } = paletteFor(theme, color);
-    const opacity = fill === "none" ? 0 : fill === "semi" ? 0.55 : 0.9;
+    const { w, h, r, color, fill, dash, size } = shape.props;
+    const palette = theme[color] ?? theme.blue;
+    const fillColor = fill === "solid" || fill === "fill" ? palette.solid : palette.semi;
+    const fillOpacity = fill === "none" ? 0 : fill === "solid" || fill === "fill" ? 1 : 0.6;
+    const sw = STROKE[size] ?? 3.5;
+    const rx = Math.max(0, Math.min(r, w / 2, h / 2));
     return (
-      <HTMLContainer style={{ width: w, height: h, pointerEvents: "all" }} id={shape.id}>
+      <HTMLContainer style={{ width: w, height: h }} id={shape.id}>
         <svg width={w} height={h} style={{ overflow: "visible" }}>
           <rect
-            x={0}
-            y={0}
             width={w}
             height={h}
-            rx={Math.max(0, r)}
-            ry={Math.max(0, r)}
-            fill={fillColor}
-            fillOpacity={opacity}
-            stroke={stroke}
-            strokeWidth={2}
+            rx={rx}
+            ry={rx}
+            fill={fill === "pattern" ? palette.pattern : fillColor}
+            fillOpacity={fillOpacity}
+            stroke={palette.solid}
+            strokeWidth={sw}
+            strokeDasharray={DASH[dash]}
+            strokeLinecap="round"
           />
         </svg>
       </HTMLContainer>
@@ -84,16 +88,7 @@ export class SolidrawRectUtil extends BaseBoxShapeUtil<SolidrawRectShape> {
 
   override indicator(shape: SolidrawRectShape) {
     const { w, h, r } = shape.props;
-    return (
-      <rect
-        width={w}
-        height={h}
-        rx={Math.max(0, r)}
-        ry={Math.max(0, r)}
-        fill="none"
-        stroke="var(--color-selected)"
-        strokeWidth={1}
-      />
-    );
+    const rx = Math.max(0, Math.min(r, w / 2, h / 2));
+    return <rect width={w} height={h} rx={rx} ry={rx} />;
   }
 }
