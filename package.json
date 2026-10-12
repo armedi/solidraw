@@ -1,0 +1,24 @@
+{
+  "name": "solidraw-monorepo",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@10.33.4",
+  "scripts": {
+    "build": "pnpm --filter vite-plugin-solidraw build",
+    "dev": "pnpm build && pnpm --filter @solidraw/example-basic dev",
+    "test": "vitest run",
+    "test:e2e": "pnpm build && playwright test",
+    "typecheck": "pnpm -r typecheck"
+  },
+  "devDependencies": {
+    "@babel/parser": "7.28.4",
+    "@playwright/test": "^1.55.0",
+    "typescript": "^5.9.3",
+    "vitest": "^3.2.4"
+  },
+  "pnpm": {
+    "onlyBuiltDependencies": [
+      "esbuild"
+    ]
+  }
+}

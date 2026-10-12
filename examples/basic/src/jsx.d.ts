@@ -16,7 +16,7 @@ declare module "solid-js" {
         fill?: string;
         dash?: string;
         stroke?: string;
-        "data-solidraw-source"?: string;
+        "data-solidraw-id"?: string;
       };
       text: {
         x?: number;
@@ -26,7 +26,7 @@ declare module "solid-js" {
         color?: string;
         fontSize?: string;
         size?: string;
-        "data-solidraw-source"?: string;
+        "data-solidraw-id"?: string;
       };
       frame: {
         name?: string;
@@ -35,7 +35,7 @@ declare module "solid-js" {
         w?: number;
         h?: number;
         rotation?: number;
-        "data-solidraw-source"?: string;
+        "data-solidraw-id"?: string;
         children?: unknown;
       };
     }
