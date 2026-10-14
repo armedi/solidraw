@@ -7,10 +7,9 @@ import {
   mountScene,
   onReconcile,
   hotRefreshEntryScene,
-  syncLayoutOrderFromTree,
   setEditor,
 } from "vite-plugin-solidraw/renderer";
-import { wireCanvasToCode } from "./canvas-sync.ts";
+import { clearCanvasOrderSnapshot, wireCanvasToCode } from "./canvas-sync.ts";
 import { SolidrawRectUtil } from "./SolidrawRectUtil.tsx";
 import {
   exposeSolidrawSyncMetricsOnWindow,
@@ -135,14 +134,15 @@ export function DesignSurface({ options }: { options: SolidrawClientOptions }) {
 
     const sceneEntryRel = options.sceneModuleUrl?.replace(/^\//, "") ?? null;
     let lastEntryRefreshTs = -1;
-    const applyEntryHotRefresh = (ts: number) => {
+    const applyEntrySceneRefresh = (ts: number, preserveInstanceKeys: boolean) => {
       if (ts === lastEntryRefreshTs) return;
       lastEntryRefreshTs = ts;
       metrics.pendingEntryLoadTs = null;
       const run = (Scene: () => unknown) => {
         if (typeof Scene !== "function") return;
-        hotRefreshEntryScene(() => Scene);
+        hotRefreshEntryScene(() => Scene, preserveInstanceKeys ? { preserveInstanceKeys: true } : undefined);
         commitStructuralRemovals();
+        clearCanvasOrderSnapshot();
       };
       if (options.getScene) {
         run(options.getScene() as () => unknown);
@@ -194,13 +194,14 @@ export function DesignSurface({ options }: { options: SolidrawClientOptions }) {
         queueMicrotask(() => {
           const ts = metrics.pendingEntryLoadTs;
           if (ts != null && metrics.pendingEntryHmr && metrics.entryHotRefresh) {
-            applyEntryHotRefresh(ts);
+            applyEntrySceneRefresh(ts, false);
+            return;
+          }
+          if (ts != null && metrics.pendingEntryHmr && metrics.entryOrderRefresh) {
+            applyEntrySceneRefresh(ts, true);
             return;
           }
           commitStructuralRemovals();
-          if (metrics.entryOrderRefresh) {
-            queueMicrotask(() => syncLayoutOrderFromTree("hmr"));
-          }
         });
       });
     });

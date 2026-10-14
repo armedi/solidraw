@@ -69,11 +69,16 @@ function num(v: unknown, fallback: number) {
   return v == null || Number.isNaN(n) ? fallback : n;
 }
 
-function metaFor(entry: PlanEntry) {
+export type ReconcileOptions = { preserveInstanceKeys?: boolean };
+
+function metaFor(entry: PlanEntry, existing?: TLShape, opts?: ReconcileOptions) {
   const n = entry.node;
   const [line, column] = String(n.props["data-solidraw-loc"] ?? "0:0").split(":").map(Number);
+  const prevKey = existing?.meta?.solidrawKey;
+  const keepKey = opts?.preserveInstanceKeys && typeof prevKey === "string" && prevKey;
   return {
-    solidrawKey: entry.key,
+    // On sibling reorders only: keep solidrawKey so selection/hit tests stay on the same shape.
+    solidrawKey: keepKey ? prevKey : entry.key,
     solidrawStableId: entry.sourceId,
     solidrawFile: entry.file,
     solidrawLine: line || 0,
@@ -85,7 +90,7 @@ function metaFor(entry: PlanEntry) {
   };
 }
 
-function shapeRecord(entry: PlanEntry, parentId: TLShapeId, existing?: TLShape) {
+function shapeRecord(entry: PlanEntry, parentId: TLShapeId, existing?: TLShape, opts?: ReconcileOptions) {
   const n = entry.node;
   const p = n.props;
   const type = shapeTypeForElement(n.type)!;
@@ -97,7 +102,7 @@ function shapeRecord(entry: PlanEntry, parentId: TLShapeId, existing?: TLShape) 
     y: num(p.y, 0),
     rotation: num(p.rotation, 0) * (Math.PI / 180),
     opacity: Math.max(0, Math.min(1, num(p.opacity, 1))),
-    meta: metaFor(entry),
+    meta: metaFor(entry, existing, opts),
   };
   let props: Record<string, unknown>;
   if (type === "solidraw-rect") {
@@ -414,7 +419,7 @@ function flushBatch(reason: string) {
 }
 
 /** Full-tree reconcile — fallback when solid-refresh invalidates a module. */
-export function reconcile(reason = "manual"): ReconcileStats | null {
+export function reconcile(reason = "manual", opts?: ReconcileOptions): ReconcileStats | null {
   const editor = editorRef;
   if (!editor || !container) return null;
   const stats: ReconcileStats = { created: 0, updated: 0, deleted: 0, reordered: 0 };
@@ -468,7 +473,7 @@ export function reconcile(reason = "manual"): ReconcileStats | null {
       for (const entry of plan) {
         const parentId = entry.parentKey ? keyToShapeId.get(entry.parentKey) ?? pageId : pageId;
         const prev = matched.get(entry);
-        const rec = shapeRecord(entry, parentId, prev);
+        const rec = shapeRecord(entry, parentId, prev, opts);
         if (prev) {
           if (prev.parentId !== parentId) editor.reparentShapes([prev.id], parentId);
           const cur = editor.getShape(prev.id)!;
@@ -491,7 +496,7 @@ export function reconcile(reason = "manual"): ReconcileStats | null {
           entry.node.shapeId = prev.id;
         } else {
           const id = `shape:solidraw-${crypto.randomUUID()}` as TLShapeId;
-          editor.createShape({ id, ...rec } as never);
+          editor.createShape({ id, ...shapeRecord(entry, parentId, undefined, opts) } as never);
           entry.node.shapeId = id;
           stats.created++;
         }
@@ -670,14 +675,17 @@ export function refreshRootScene(getScene: () => () => unknown): void {
 }
 
 /** Entry-file refresh: new container + keyed reconcile (not used for child-module solid-refresh). */
-export function hotRefreshEntryScene(getScene: () => () => unknown): ReconcileStats | null {
+export function hotRefreshEntryScene(
+  getScene: () => () => unknown,
+  opts?: ReconcileOptions,
+): ReconcileStats | null {
   if (!disposeRoot) return null;
   disposeRoot();
   const next: SolidrawNode = { type: "container", props: {}, children: [], parent: null };
   disposeRoot = render(() => createComponent(getScene() as () => SolidrawNode, {}), next);
   container = next;
   removalHold.clear();
-  return reconcile("hmr");
+  return reconcile("hmr", opts);
 }
 
 /** Called when `import.meta.hot.accept` receives no module (full invalidation). */
