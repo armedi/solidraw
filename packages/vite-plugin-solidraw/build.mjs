@@ -17,6 +17,7 @@ await build({
   platform: "browser",
   jsx: "automatic",
   jsxImportSource: "react",
+  external: ["vite-plugin-solidraw/renderer"],
 });
 execSync("tsc -p tsconfig.build.json", { stdio: "inherit" });
 console.log("built dist/");
