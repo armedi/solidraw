@@ -9,6 +9,7 @@
  * `server.ws` custom events and are reconciled in place (no page reloads).
  */
 import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { IncomingMessage } from "node:http";
@@ -16,6 +17,8 @@ import type { Plugin, ViteDevServer } from "vite";
 import solid from "vite-plugin-solid";
 import { api, type ApiContext, type ApiMethod } from "./server/api.ts";
 import { changeAffectsOpenedScene } from "./server/scene-import-graph.ts";
+import { computeStructuralIds } from "./server/ids.ts";
+import { layoutSlotFingerprint } from "./server/jsx-structure.ts";
 import { parseModule, tagLayoutElements } from "./server/source-tag.ts";
 
 export type SolidrawOptions = {
@@ -75,6 +78,15 @@ export default function solidraw(options: SolidrawOptions = {}): Plugin[] {
   /** Content last shown on the canvas per file (dedupes duplicate watcher events). */
   const shownContent = new Map<string, string>();
   const erroredFiles = new Set<string>();
+  const layoutSnapshot = new Map<string, { count: number; slots: string; slotSet: string }>();
+
+  const layoutFingerprint = (code: string) => {
+    const ast = parseModule(code);
+    const ids: string[] = [];
+    for (const { id } of computeStructuralIds(ast as never)) ids.push(id);
+    const { slots, slotSet } = layoutSlotFingerprint(code);
+    return { count: ids.length, slots, slotSet };
+  };
 
   const isUserSource = (id: string) => {
     const file = posix(id.split("?")[0]);
@@ -152,6 +164,19 @@ if (import.meta.hot) {
       const log = (msg: string) => s.config.logger.warn(msg);
       const ctx: ApiContext = { root, log };
 
+      const seedFileSnapshot = (abs: string) => {
+        try {
+          const content = readFileSync(abs, "utf8");
+          parseModule(content);
+          const file = posix(abs);
+          shownContent.set(file, hash(content));
+          layoutSnapshot.set(file, layoutFingerprint(content));
+        } catch {
+          /* unparseable on disk */
+        }
+      };
+      seedFileSnapshot(entryAbs);
+
       s.middlewares.use(async (req, res, next) => {
         const url = req.url ?? "/";
         if (url.startsWith(API_PREFIX) && req.method === "POST") {
@@ -209,12 +234,25 @@ if (import.meta.hot) {
       if (shownContent.get(file) === hash(content)) return [];
       shownContent.set(file, hash(content));
 
+      const entryRel = posix(path.relative(root, entryAbs));
+      const layout = layoutFingerprint(content);
+      const prevLayout = layoutSnapshot.get(file);
+      layoutSnapshot.set(file, layout);
+      const entryHotRefresh =
+        rel === entryRel && !!prevLayout && layout.count !== prevLayout.count;
+      const entryOrderRefresh =
+        rel === entryRel &&
+        !!prevLayout &&
+        layout.count === prevLayout.count &&
+        layout.slots !== prevLayout.slots &&
+        layout.slotSet === prevLayout.slotSet;
+
       revision++;
       const ts = Date.now();
       server.ws.send({
         type: "custom",
         event: "solidraw:scene-changed",
-        data: { revision, ts, file: rel },
+        data: { revision, ts, file: rel, entryHotRefresh, entryOrderRefresh },
       });
       // Parse/dedupe handled here; still return modules so solid-refresh can run.
       return hmr.modules;

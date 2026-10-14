@@ -7,6 +7,7 @@ import {
   mountScene,
   onReconcile,
   hotRefreshEntryScene,
+  syncLayoutOrderFromTree,
   setEditor,
 } from "vite-plugin-solidraw/renderer";
 import { wireCanvasToCode } from "./canvas-sync.ts";
@@ -134,23 +135,36 @@ export function DesignSurface({ options }: { options: SolidrawClientOptions }) {
 
     const sceneEntryRel = options.sceneModuleUrl?.replace(/^\//, "") ?? null;
     let lastEntryRefreshTs = -1;
-    const refreshEntryFromDisk = (ts: number) => {
-      if (!options.loadScene || ts === lastEntryRefreshTs) return;
+    const applyEntryHotRefresh = (ts: number) => {
+      if (ts === lastEntryRefreshTs) return;
       lastEntryRefreshTs = ts;
       metrics.pendingEntryLoadTs = null;
-      void options.loadScene(Date.now()).then((mod) => {
-        const Scene = mod.default;
+      const run = (Scene: () => unknown) => {
         if (typeof Scene !== "function") return;
         hotRefreshEntryScene(() => Scene);
         commitStructuralRemovals();
-      });
+      };
+      if (options.getScene) {
+        run(options.getScene() as () => unknown);
+        return;
+      }
+      if (!options.loadScene) return;
+      void options.loadScene(Date.now()).then((mod) => run(mod.default as () => unknown));
     };
     options.hot?.on("solidraw:scene-changed", (raw) => {
-      const data = raw as { revision: number; file: string; ts: number };
+      const data = raw as {
+        revision: number;
+        file: string;
+        ts: number;
+        entryHotRefresh?: boolean;
+        entryOrderRefresh?: boolean;
+      };
       metrics.sceneChangeEvents++;
       metrics.lastRevision = data.revision;
       metrics.pendingSaveFile = data.file;
       metrics.lastBatchReasons = [];
+      metrics.entryHotRefresh = !!data.entryHotRefresh;
+      metrics.entryOrderRefresh = !!data.entryOrderRefresh;
       if (sceneEntryRel && data.file === sceneEntryRel) {
         metrics.pendingEntryLoadTs = data.ts;
       }
@@ -166,20 +180,27 @@ export function DesignSurface({ options }: { options: SolidrawClientOptions }) {
     hot?.on?.("vite:beforeUpdate", (raw) => {
       const payload = raw as { updates?: Array<{ path?: string }> };
       metrics.lastHotUpdateFiles = (payload.updates ?? []).map((u) => u.path ?? "").filter(Boolean);
-      const norm = (p: string) => p.replace(/^\//, "");
+      const matchesEntry = (p: string) => {
+        if (!sceneEntryRel) return false;
+        const s = p.replace(/^\//, "");
+        if (s === sceneEntryRel) return true;
+        return s.endsWith(`/${sceneEntryRel}`) || s.endsWith(`\\${sceneEntryRel}`);
+      };
       metrics.pendingEntryHmr =
-        !!sceneEntryRel &&
-        metrics.lastHotUpdateFiles.some((p) => norm(p) === sceneEntryRel);
+        !!sceneEntryRel && metrics.lastHotUpdateFiles.some(matchesEntry);
     });
     hot?.on?.("vite:afterUpdate", () => {
       queueMicrotask(() => {
         queueMicrotask(() => {
           const ts = metrics.pendingEntryLoadTs;
-          if (ts != null && metrics.pendingEntryHmr) {
-            refreshEntryFromDisk(ts);
+          if (ts != null && metrics.pendingEntryHmr && metrics.entryHotRefresh) {
+            applyEntryHotRefresh(ts);
             return;
           }
           commitStructuralRemovals();
+          if (metrics.entryOrderRefresh) {
+            queueMicrotask(() => syncLayoutOrderFromTree("hmr"));
+          }
         });
       });
     });
@@ -203,6 +224,7 @@ export function DesignSurface({ options }: { options: SolidrawClientOptions }) {
           win.__solidrawLastReconcile = getLastReconcileStats;
           exposeSolidrawSyncMetricsOnWindow();
           wireCanvasToCode(ed);
+          ed.focus();
           setEd(ed);
         }}
       />

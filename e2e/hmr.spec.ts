@@ -50,6 +50,7 @@ test("App.tsx prop edit: solid-refresh remounts module components; shapes kept i
   await expect.poll(async () => (await shapes(page))[RECT_A].x).toBe(120);
   const m = await expectSettled(page);
   expect(m.fallbackRemountCount).toBe(0);
+  expect(m.reconcileCount).toBe(0);
   expect(m.shapesCreated).toBe(0);
   expect(m.shapesDeleted).toBe(0);
   expect(m.hmrBatchCount).toBeGreaterThanOrEqual(1);

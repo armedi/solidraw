@@ -102,30 +102,31 @@ function shapeRecord(entry: PlanEntry, parentId: TLShapeId, existing?: TLShape) 
   let props: Record<string, unknown>;
   if (type === "solidraw-rect") {
     props = {
-      ...prev,
-      w: num(p.w ?? p.width, 120),
-      h: num(p.h ?? p.height, 80),
-      r: num(p.r, 0),
-      color: pick(p.color, COLORS, "blue"),
-      fill: pick(p.fill, FILLS, "semi"),
-      dash: pick(p.dash ?? p.stroke, DASHES, "draw"),
-      size: pick(p.size, SIZES, "m"),
+      w: num(p.w ?? p.width, num(prev.w, 120)),
+      h: num(p.h ?? p.height, num(prev.h, 80)),
+      r: num(p.r, num(prev.r, 0)),
+      color: pick(p.color, COLORS, String(prev.color ?? "blue")),
+      fill: pick(p.fill, FILLS, String(prev.fill ?? "semi")),
+      dash: pick(p.dash ?? p.stroke, DASHES, String(prev.dash ?? "draw")),
+      size: pick(p.size, SIZES, String(prev.size ?? "m")),
     };
   } else if (type === "text") {
     props = {
-      ...(existing ? prev : { w: 200, autoSize: true, scale: 1 }),
+      w: num(prev.w, 200),
+      autoSize: prev.autoSize !== false,
+      scale: num(prev.scale, 1),
       richText: toRichText(textOf(n) || (existing ? "" : "Text")),
-      color: pick(p.color, COLORS, "blue"),
-      size: pick(p.fontSize ?? p.size, SIZES, "m"),
-      font: pick(p.font, FONTS, "draw"),
-      textAlign: pick(p.textAlign, ALIGNS, "start"),
+      color: pick(p.color, COLORS, String(prev.color ?? "blue")),
+      size: pick(p.fontSize ?? p.size, SIZES, String(prev.size ?? "m")),
+      font: pick(p.font, FONTS, String(prev.font ?? "draw")),
+      textAlign: pick(p.textAlign, ALIGNS, String(prev.textAlign ?? "start")),
     };
   } else {
     props = {
-      ...(existing ? prev : { color: "black" }),
-      w: num(p.w ?? p.width, 400),
-      h: num(p.h ?? p.height, 300),
-      name: String(p.name ?? "Frame"),
+      w: num(p.w ?? p.width, num(prev.w, 400)),
+      h: num(p.h ?? p.height, num(prev.h, 300)),
+      name: String(p.name ?? prev.name ?? "Frame"),
+      color: pick(p.color, COLORS, String(prev.color ?? "black")),
     };
   }
   return { ...base, props };
@@ -225,6 +226,14 @@ export function commitStructuralRemovals(): ReconcileStats | null {
       removalHold.delete(key);
       continue;
     }
+    const onCanvas = editor
+      .getCurrentPageShapes()
+      .find((s) => s.meta?.solidrawKey === key);
+    if (onCanvas) {
+      if (onCanvas.id !== held.shapeId) deleteIds.push(held.shapeId);
+      removalHold.delete(key);
+      continue;
+    }
     deleteIds.push(held.shapeId);
     removalHold.delete(key);
   }
@@ -303,7 +312,16 @@ function flushBatch(reason: string) {
           cur.x !== rec.x || cur.y !== rec.y || cur.rotation !== rec.rotation || cur.opacity !== rec.opacity ||
           !sameJson(cur.props, rec.props) || !sameJson(cur.meta, rec.meta)
         ) {
-          editor.updateShape({ id: prev.id, ...rec } as never);
+          editor.updateShape({
+            id: prev.id,
+            type: rec.type,
+            x: rec.x,
+            y: rec.y,
+            rotation: rec.rotation,
+            opacity: rec.opacity,
+            props: rec.props,
+            meta: rec.meta,
+          } as never);
           stats.updated++;
         }
         keyToShapeId.set(entry.key, prev.id);
@@ -333,7 +351,16 @@ function flushBatch(reason: string) {
           const prev = editor.getShape(reused)!;
           const rec = shapeRecord(entry, parentId, prev);
           if (prev.parentId !== parentId) editor.reparentShapes([prev.id], parentId);
-          editor.updateShape({ id: reused, ...rec } as never);
+          editor.updateShape({
+            id: reused,
+            type: rec.type,
+            x: rec.x,
+            y: rec.y,
+            rotation: rec.rotation,
+            opacity: rec.opacity,
+            props: rec.props,
+            meta: rec.meta,
+          } as never);
           entry.node.shapeId = reused;
           stats.updated++;
         } else {
@@ -421,7 +448,7 @@ export function reconcile(reason = "manual"): ReconcileStats | null {
     const list = bySig.get(contentSignature(entry));
     while (list?.length) {
       const s = list.shift()!;
-      if (existing.has(String(s.meta?.solidrawKey))) {
+      if (existing.has(String(s.meta?.solidrawKey)) && typeOk(entry, s)) {
         take(entry, s);
         break;
       }
@@ -430,7 +457,7 @@ export function reconcile(reason = "manual"): ReconcileStats | null {
   for (const entry of plan) {
     if (matched.has(entry)) continue;
     const prev = existing.get(entry.key);
-    if (typeOk(entry, prev)) take(entry, prev!);
+    if (typeOk(entry, prev) && prev!.meta?.solidrawSig === contentSignature(entry)) take(entry, prev!);
   }
 
   const keyToShapeId = new Map<string, TLShapeId>();
@@ -449,7 +476,16 @@ export function reconcile(reason = "manual"): ReconcileStats | null {
             cur.x !== rec.x || cur.y !== rec.y || cur.rotation !== rec.rotation || cur.opacity !== rec.opacity ||
             !sameJson(cur.props, rec.props) || !sameJson(cur.meta, rec.meta)
           ) {
-            editor.updateShape({ id: prev.id, ...rec } as never);
+            editor.updateShape({
+              id: prev.id,
+              type: rec.type,
+              x: rec.x,
+              y: rec.y,
+              rotation: rec.rotation,
+              opacity: rec.opacity,
+              props: rec.props,
+              meta: rec.meta,
+            } as never);
             stats.updated++;
           }
           entry.node.shapeId = prev.id;
@@ -482,6 +518,51 @@ export function reconcile(reason = "manual"): ReconcileStats | null {
     }, { history: "ignore" });
   });
 
+  emitStats(stats, reason);
+  return stats;
+}
+
+/** Match tldraw z-indices to layout sibling order in the live tree (entry reorders). */
+export function syncLayoutOrderFromTree(reason = "hmr"): ReconcileStats | null {
+  const editor = editorRef;
+  const root = container;
+  if (!editor || !root) return null;
+  const stats: ReconcileStats = { created: 0, updated: 0, deleted: 0, reordered: 0 };
+  editor.store.mergeRemoteChanges(() => {
+    editor.run(() => {
+      const orderParents = new Set<SolidrawNode>();
+      const collect = (nodes: SolidrawNode[]) => {
+        for (const n of nodes) {
+          if (n.type === "#text") continue;
+          if (shapeTypeForElement(n.type)) orderParents.add(n);
+          collect(n.children);
+        }
+      };
+      collect(root.children);
+      for (const parent of orderParents) {
+        const ids: TLShapeId[] = [];
+        const walk = (nodes: SolidrawNode[]) => {
+          for (const n of nodes) {
+            if (n.type === "#text") continue;
+            if (!shapeTypeForElement(n.type)) {
+              walk(n.children);
+              continue;
+            }
+            if (n.shapeId) ids.push(n.shapeId);
+            walk(n.children);
+          }
+        };
+        walk(parent.children);
+        if (ids.length < 2) continue;
+        const shapes = ids.map((id) => editor.getShape(id)!).filter(Boolean);
+        const sorted = [...shapes].sort((a, b) => (a.index < b.index ? -1 : a.index > b.index ? 1 : 0));
+        if (sorted.every((s, i) => s.id === shapes[i].id)) continue;
+        const indices = getIndicesBetween(undefined, undefined, shapes.length) as IndexKey[];
+        editor.updateShapes(shapes.map((s, i) => ({ id: s.id, type: s.type, index: indices[i] })) as never);
+        stats.reordered++;
+      }
+    }, { history: "ignore" });
+  });
   emitStats(stats, reason);
   return stats;
 }
