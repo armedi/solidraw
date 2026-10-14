@@ -11,22 +11,27 @@ declare module "solid-js" {
         width?: number;
         height?: number;
         rotation?: number;
+        opacity?: number;
         r?: number;
         color?: string;
         fill?: string;
         dash?: string;
         stroke?: string;
-        "data-solidraw-source"?: string;
+        size?: "s" | "m" | "l" | "xl";
+        "data-solidraw-id"?: string;
       };
       text: {
         x?: number;
         y?: number;
         text?: string;
         rotation?: number;
+        opacity?: number;
         color?: string;
         fontSize?: string;
         size?: string;
-        "data-solidraw-source"?: string;
+        font?: "draw" | "sans" | "serif" | "mono";
+        textAlign?: "start" | "middle" | "end";
+        "data-solidraw-id"?: string;
       };
       frame: {
         name?: string;
@@ -35,7 +40,8 @@ declare module "solid-js" {
         w?: number;
         h?: number;
         rotation?: number;
-        "data-solidraw-source"?: string;
+        opacity?: number;
+        "data-solidraw-id"?: string;
         children?: unknown;
       };
     }

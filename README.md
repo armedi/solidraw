@@ -1,201 +1,128 @@
 # SoliDraw
 
-SoliDraw is a desktop visual editor for **SolidJS** UI code where the **`.tsx` on disk is the single source of truth**. The preview renders Solid components onto a **tldraw** canvas through a custom Solid universal renderer; edits flow both ways (code ↔ canvas).
+SoliDraw is a **Vite plugin** for visually editing **SolidJS** UI code. Your `.tsx` files on disk are the single source of truth: `vite dev` renders your Solid scene onto a **tldraw** canvas (through a custom `solid-js/universal` renderer), using **tldraw's own default UI** (toolbar, style panel, menus, shortcuts). Edits flow both ways:
 
-This repository contains the **first proof-of-concept** implementation.
+- **canvas → code**: anything you do through tldraw's UI — move, resize, rotate, the style panel (color, fill, dash, size, opacity), text editing, z-order (bring to front / send to back / forward / backward), creating shapes with the toolbar tools (rectangle, text, frame) and deleting — rewrites just the affected bytes of your source;
+- **code → canvas**: save in your own editor and the canvas reconciles **in place** over Vite HMR (same shapes, selection and camera kept, no page reload).
 
-## Quick start
+Your project contains only Solid code. The editor (React + tldraw) is prebuilt inside the plugin.
 
-**Requirements:** [Deno](https://deno.com/) **2.9+** (for `deno desktop`).
+## Use it in a Solid project
 
 ```bash
-# Install every workspace dependency (first run)
-deno install
-
-# Native desktop (recommended)
-export PATH="$HOME/.deno/bin:$PATH"
-deno task desktop
-# or: deno desktop -A --hmr --node-modules-dir=none main.ts
-
-# Dev in a browser (HTTP bindings fallback — no native window)
-deno task dev
-# Open http://127.0.0.1:8000/ (port from Deno.serve)
+pnpm add -D vite vite-plugin-solidraw
+pnpm add solid-js
 ```
 
-**Default project:** `examples/basic` (override with `deno task dev /path/to/project`).
+```ts
+// vite.config.ts
+import { defineConfig } from "vite";
+import solidraw from "vite-plugin-solidraw";
 
-**Open another folder:** use **Open folder…** in the toolbar and paste an absolute path. Native folder pickers are not exposed in `deno desktop` yet ([docs](https://docs.deno.com/runtime/desktop/dialogs/)); the PoC uses a path prompt.
+export default defineConfig({
+  plugins: [solidraw({ entry: "src/App.tsx" })], // default entry: src/App.tsx
+});
+```
 
-## Workspace layout
+```tsx
+// src/App.tsx — the default export is the canvas scene
+import Badge from "./Badge";
 
-The repo is a [Deno workspace](https://docs.deno.com/runtime/fundamentals/workspaces/): the root `deno.json` declares the members. `apps/shell/` and `apps/preview/` use a `deno.json` for their npm dependencies and tasks only. They are not packages: no name, no exports. Vite loads each one by file path. The libraries and `examples/basic/` are packages (`deno.json` or `package.json`, plus a `tsconfig.json` where TypeScript options matter). Each `packages/` library ships **both** manifests so each toolchain picks its own entry: `deno.json` (`exports: "./mod.ts"` → the TypeScript source) for Deno, and `package.json` for npm — `@solidraw/vite-plugin-solid-source` exports `index.js`, while `@solidraw/renderer` exports the built ESM bundle in `dist/` (`npm run build`). `examples/basic/` stays npm-only. Deno accepts either manifest for a member, and `nodeModulesDir: "auto"` hoists their npm dependencies into the root `node_modules`.
+export default function App() {
+  return (
+    <frame name="Canvas" w={640} h={480}>
+      <rect x={80} y={100} w={200} h={110} r={16} color="blue" fill="semi" />
+      <text x={100} y={280} text="Hello SoliDraw" />
+      <Badge />
+    </frame>
+  );
+}
+```
 
-| Member | Package | Role |
-|--------|---------|------|
-| `.` | `solidraw` | `main.ts`: `Deno.serve`, desktop window, HTTP proxy. Imports `@solidraw/server`. |
-| `apps/server/` | `@solidraw/server` | Bindings, project indexing, JSX patch/structure, and the shell + preview Vite processes. |
-| `apps/shell/` | — | Monaco + file tree, split/splitter, view modes, agent placeholder, dev log drawer. Vite server started from `apps/server/shell-dev.ts`. |
-| `apps/preview/` | — | **The preview chrome**: `preview.html`, tldraw React shell (toolbar, layers, inspector, `solidraw-rect`), canvas↔code bridge. Vite server started from `apps/server/preview-dev.ts`. |
-| `packages/solid-tldraw-renderer/` | `@solidraw/renderer` | Solid `createRenderer` → tldraw shapes (`solidraw-rect`, `frame`, `text`); batched in `editor.run`. Deno entry `mod.ts` → `src/index.ts`; npm entry is the built ESM bundle `dist/index.mjs`. |
-| `packages/vite-plugin-solid-source/` | `@solidraw/vite-plugin-solid-source` | Babel transform adds `data-solidraw-source="file:line:column"` on each JSX opening tag. Deno entry `mod.ts`; npm entry `index.js`. |
-| `examples/basic/` | `@solidraw/example-basic` | **Canvas content only**, packaged as a normal npm project (`package.json`, `tsconfig.json`): `src/App.tsx` (the scene) and `src/jsx.d.ts` (element props). |
+Run `vite` (or `vite dev`) and open the usual dev URL (`http://localhost:5173/`). No `index.html` is needed — the plugin serves the editor page. Do not add `vite-plugin-solid` yourself; `solidraw()` includes it, configured for the universal renderer.
 
-### What an opened project provides
+Canvas elements and how tldraw's UI maps onto their props:
 
-SoliDraw owns everything except the canvas content, so a project folder only needs:
+| Element | Props | tldraw |
+|---|---|---|
+| `frame` | `name x y w h rotation opacity` | frame shape (name = frame label) |
+| `rect` | `x y w h r rotation opacity color fill dash size` | custom `solidraw-rect` shape (rounded corners `r`); `color/fill/dash/size` are tldraw's default style props, so the style panel edits them like a geo rectangle |
+| `text` | `x y text color fontSize font textAlign rotation opacity` | text shape (`fontSize` = style-panel size) |
 
-- **`src/App.tsx`** — default export is the scene rendered onto the canvas. It is resolved by the preview Vite server as `@solidraw/scene`. Missing file → the canvas shows a placeholder instead of failing.
-- `src/jsx.d.ts` (optional but recommended) — TS props for the canvas elements (`frame`, `rect`, `text`).
-- **`package.json`** — the project manifest of a normal Solid project: whatever `solid-js` version and scripts its own source needs. SoliDraw's canvas runtime comes from the workspace `solid-js`, so a project does not have to match it. `examples/basic/package.json` is the reference; a `deno.json` in an opened project is not required.
+Style values use tldraw's names (`color="red"`, `fill="solid"`, `dash="dashed"`, `size="l"`, …). Components, `For`, `Show`, signals etc. work as normal Solid code. Only literal props can be changed from the canvas: if you edit something whose prop is computed (`x={left * 2}`), the edit is refused and the canvas snaps back to what the source says. See `examples/basic/src/jsx.d.ts` for the JSX typings.
 
-Nothing else from SoliDraw (preview HTML, panels, bridge, Vite config) lives in the project.
+## This repository
 
-## Architecture
+A pnpm workspace:
+
+| Path | What |
+|------|------|
+| `packages/vite-plugin-solidraw/` | The plugin (`vite-plugin-solidraw`). |
+| `├─ src/index.ts` | Vite plugin: serves the editor page, `/__solidraw/api/*` middleware (source edits), HMR → `server.ws` custom events, scoped Solid compile. |
+| `├─ src/server/` | AST locate/patch/structure edits (`@babel/parser` + recast), structural ids, serialized atomic file store. |
+| `├─ src/renderer/` | Solid universal renderer → tldraw shapes, keyed in-place reconcile. |
+| `├─ src/client/` | `<Tldraw>` with its default UI, the `solidraw-rect` shape util, and the canvas→code bridge. Prebuilt by `build.mjs` (esbuild) into `dist/client.js`. |
+| `└─ test/` | Vitest unit tests. |
+| `examples/basic/` | A plain Solid project (`vite.config.ts` + `src/`) using the plugin via `workspace:*`. |
+| `e2e/` | Playwright tests against `vite dev` in `examples/basic`. |
+
+```bash
+pnpm install
+pnpm dev          # build the plugin, then vite dev in examples/basic → http://localhost:5173/
+pnpm test         # vitest unit tests
+pnpm build        # build the plugin (dist/)
+pnpm test:e2e     # build + Playwright (first time: pnpm exec playwright install chromium)
+pnpm typecheck
+```
+
+E2E tests edit `examples/basic/src/*.tsx` on disk and restore them after each test; screenshots go to `$SOLIDRAW_ARTIFACTS` (default `/workspace/solidraw-artifacts`).
+
+## How it works
 
 ```mermaid
 flowchart LR
-  subgraph desktop [Deno desktop shell]
-    Main[main.ts Deno.serve]
-    Bindings[win.bind bindings]
-    Patch[recast JSX patch]
-    Structure[recast JSX structure]
-    Main --> Bindings
-    Bindings --> Patch
-    Bindings --> Structure
+  subgraph vite [vite dev server]
+    Plugin[vite-plugin-solidraw]
+    Tag[transform: tag layout JSX with structural ids]
+    Solid[vite-plugin-solid universal → renderer]
+    API[/__solidraw/api middleware/]
+    Store[serialized atomic file store]
+    HMR[handleHotUpdate → ws solidraw:scene-changed]
   end
-  subgraph shellUI [Shell Vite app: apps/shell]
-    Monaco[Monaco editor]
-    Layout[bolt.new-style layout]
-    Monaco --> Layout
+  subgraph page [browser: the dev URL]
+    UI[tldraw default UI]
+    R[Solid universal renderer]
   end
-  subgraph preview [Preview Vite app: apps/preview]
-    Vite[Vite dev server]
-    Chrome[preview.html + tldraw React]
-    Renderer[solid-tldraw-renderer]
-    Vite --> Chrome
-    Chrome --> Renderer
-  end
-  Scene[Opened project src/App.tsx] -->|@solidraw/scene| Chrome
-  Main --> shellUI
-  Main --> preview
-  Layout -->|iframe| Chrome
-  Chrome -->|postMessage patch / structure| Layout
-  Layout --> Bindings
-  Patch -->|write + Monaco edit| Monaco
-  Structure -->|write + Monaco edit| Monaco
+  Disk[(your src/*.tsx)]
+  Disk --> Tag --> Solid --> R --> UI
+  UI -->|patch / structure request| API --> Store --> Disk
+  Disk -->|watcher| HMR -->|import entry?t=| R
 ```
 
-| Piece | Role |
-|--------|------|
-| `main.ts` | `Deno.serve` proxies the shell UI, registers `win.bind` handlers (or `/api/rpc` in browser dev), starts both Vite servers. |
-| `apps/shell/` | Monaco + file tree, split/splitter, view modes, agent placeholder, dev log drawer. |
-| `apps/preview/` | Preview entry (`preview.html`), tldraw React chrome, `@solidraw/scene` import, canvas↔code messaging. |
-| `packages/vite-plugin-solid-source/` | Adds `data-solidraw-source="file:line:column"` on each JSX opening tag. |
-| `packages/solid-tldraw-renderer/` | Solid universal runtime → tldraw shapes; batched in `editor.run`. |
-| `examples/basic/` | Demo Solid scene (`frame`, `rect`, `text`) — canvas content only. |
-| `apps/server/preview-dev.ts` | Vite server for the preview chrome; aliases `@solidraw/scene` to the opened project's `src/App.tsx`. |
-| `apps/server/patch-jsx.ts` | Canvas → code: literal prop updates via recast. |
-| `apps/server/jsx-structure.ts` | Reorder / insert / delete / reparent JSX siblings (literal layout trees only). |
+**Compilation.** The plugin adds `vite-plugin-solid` with `generate: "universal"` and `moduleName: "vite-plugin-solidraw/renderer"`, scoped to your project's `.tsx/.jsx` (never `node_modules` or the plugin). The React UI is precompiled with React's JSX runtime, so React and Solid JSX never meet in one compiler. The UI and your compiled scene import the same renderer module.
 
-### Desktop choice: `deno desktop` (Deno 2.9+)
+**Code → canvas.** When a file in the scene's import graph changes, `handleHotUpdate`:
+1. parses the new content — if it doesn't parse, sends `solidraw:scene-error` (the canvas keeps the last good state and shows a banner) and stops;
+2. dedupes by content hash (duplicate watcher events, or a revert to what's shown, cause no reconcile);
+3. invalidates the changed module and its importers up to the entry, sends one `solidraw:scene-changed`, and returns `[]` so Vite does not fall back to a full reload.
 
-The owner asked for a **deno-desktop** shell. **SoliDraw uses [`deno desktop`](https://docs.deno.com/runtime/desktop/)** — Deno’s native desktop runner (WebView by default, optional CEF) with in-process `win.bind()` / `bindings.*` between the webview and Deno (no Electron-style IPC). It fits this PoC because:
+The client re-imports the entry (`?t=`), renders it into a fresh node tree, disposes the previous root and runs **one reconcile**: shapes are matched by key (and, for siblings renumbered by an insert/delete, by content signature), updated in place, and only new/removed nodes are created/deleted. Reconciles run as tldraw *remote* changes with history ignored, so they are never mistaken for user edits (no write-back loop) and don't enter undo. Edits to imported child component files work the same way.
 
-- The shell is a local HTTP UI (`Deno.serve` + Vite middleware).
-- Deno can spawn the preview Vite server and perform AST file patches with full permissions.
-- Same entry compiles to a distributable binary (`deno task desktop:compile`).
+**Canvas → code.** User edits go to the middleware, which edits the file through a per-file queue: the edit is built from the latest on-disk content inside the lock, the result must parse, the write is atomic (temp file + rename), and unchanged content is not written. User changes in the tldraw store are collected per gesture and flushed once the pointer is up and no text is being edited, sending only the props that actually changed — one drag / one style-panel click / one text edit = one write. Prop patches are **text splices of just the attribute value** (your formatting and comments survive); inserts, deletes and z-order reorders are splices too. A shape drawn with a toolbar tool is provisional: it's replaced by the JSX-rendered shape (and selected) once the insert lands. The write then flows back through the HMR path above: exactly one reconcile per save.
 
-If `Deno.BrowserWindow` is unavailable (plain `deno run`), the app falls back to **HTTP RPC** at `/api/rpc` so the shell can still be tested in a browser.
+### Element identity: no ids in your source
 
-## Canvas ↔ code behavior (PoC)
+Earlier versions wrote a `data-solidraw-id="<uuid>"` attribute into every JSX element. That is gone. An element's id is now **structural** — its position in the file's tree of layout elements (`frame`/`rect`/`text`), e.g. `0`, `0.2`, `0.2.1` — computed by one function on the AST both by the Vite transform (which adds the id, file and location to the *compiled* module only) and by the server-side patcher (to find the element to edit). Shape keys are `file#id` (plus `~n` for repeated instances of a component).
 
-- **Code → canvas:** edit `src/App.tsx` in Monaco; Vite HMR reloads the preview; the universal renderer updates tldraw shapes. (The scene lives outside the preview Vite root, so it is served through `/@fs/` and watched like any other module.)
-- **Canvas → code (props):** drag/resize a mapped shape; on pointer-up, the preview posts `solidraw:patch`; the shell calls `patchJsxProp`, writes disk, and applies an undoable Monaco full-buffer edit.
-- **Canvas ↔ code (structure):** layer ▲/▼, z-order (index) changes, toolbar create/delete, and reparenting another frame post `solidraw:structure-request` → `reorderJsxSibling` / `reorderJsxChildren` / `insertJsxChild` / `deleteJsxElement` / `moveJsxToParent` with the same Monaco write path.
-- **Selection → editor:** selecting a shape sends `solidraw:select`; the shell reveals the JSX line.
-- **Computed / dynamic children:** non-`frame`/`rect`/`text` siblings (e.g. `<For>`) lock reorder/insert; layers show a lock icon.
-- **Corner radius:** `r` on `<rect>` renders via custom `solidraw-rect` shape (SVG `rx`/`ry`) and round-trips through the inspector.
+Structural ids are stable under prop edits, formatting changes, comments and edits elsewhere in the file — i.e. everything the canvas writes except structure changes. Insert/delete/reorder renumbers the later siblings; the reconciler then re-matches unchanged siblings by content signature, so their shapes are kept too. If you need a pinned identity you can still write `data-solidraw-id="hero"` by hand; it's honored but never inserted.
 
-## Layout & persistence
+## Known limitations
 
-- Left: collapsible **agent** placeholder (future chat).
-- Main: **Code | Split | Preview** toolbar (⌘/Ctrl+1/2/3); hidden panes stay mounted (`visibility: hidden`).
-- Resizable split; ratio + view mode + agent collapse stored under `~/.solidraw/` per project path.
-
-## Agent-ready edit path
-
-All file mutations go through `apps/server/handlers.ts` (`patchJsxProp`, structure handlers, `writeProjectFile`). A future agent should call the same bindings so Monaco, disk, Vite HMR, and the canvas stay in sync.
-
-## Figma-style preview chrome
-
-The preview iframe (`apps/preview/preview.html`) hides tldraw’s default UI (`hideUi`) and wraps the canvas in a custom **React** shell:
-
-| Region | Role |
-|--------|------|
-| **Layers** (left) | Tree of Solid-mapped shapes; ▲/▼ reorder JSX siblings; lock when children are dynamic |
-| **Toolbar** (top) | Select / frame / rect / text tools, zoom −/+ and fit |
-| **Canvas** (center) | tldraw + Solid scene (`solidraw-rect` for rounded rects) |
-| **Design** (right) | Inspector including **Radius** (`r`) |
-
-## Known limitations (PoC)
-
-- Monaco only (not `@codingame/monaco-vscode-api`).
-- Native **folder picker** not wired; path prompt / CLI arg only.
-- One scene entry per project: `src/App.tsx` (no multi-file component discovery yet).
-- Elements: `frame`, `rect`, `text` only in the layout AST helpers.
-- Layer **drag-and-drop** reorder in the panel is not implemented (use ▲/▼ or canvas z-order).
-- Toolbar create briefly adds an orphan tldraw shape, then removes it after JSX insert + HMR (possible single-frame flicker).
-- Reparenting only syncs when tldraw changes `parentId` to another mapped frame.
-- No multi-file component graph; mapping is per JSX opening tag.
-- `deno desktop` requires Deno 2.9+; Linux CI often runs browser dev mode only.
-- tldraw runs in **React** inside the preview iframe; Solid runs via the universal renderer alongside it.
-
-## Tests
-
-```bash
-deno test -A --no-check apps/server/patch-jsx.test.ts apps/server/jsx-structure.test.ts
-```
-
-## Type checking
-
-Every workspace member is type-checkable. One command runs all of them:
-
-```bash
-deno task check   # deno graph + apps/shell + apps/preview + examples/basic
-```
-
-| Member | Checked by |
-|--------|-----------|
-| `.` (root), `apps/server/`, `packages/vite-plugin-solid-source/`, `packages/solid-tldraw-renderer/` | `deno check` (Deno graph) |
-| `apps/shell/` | `tsc` via `apps/shell/tsconfig.json` |
-| `apps/preview/` | `tsc` via `apps/preview/tsconfig.json` |
-| `examples/basic/` | `tsc` via `examples/basic/tsconfig.json` |
-
-Each member also owns a `check` task (`deno.json` for the workspace members, `package.json` for `examples/basic/`), so it can be verified in isolation:
-
-```bash
-deno task --cwd apps/server check
-deno task --cwd apps/shell check
-deno task --cwd examples/basic check
-deno task --cwd apps/preview check
-deno task --cwd packages/solid-tldraw-renderer check
-deno task --cwd packages/vite-plugin-solid-source check
-```
-
-`@solidraw/renderer` is the only member with a build step: `npm run build` in `packages/solid-tldraw-renderer/` runs tsdown and emits the ESM-only npm entry (`dist/index.mjs` + `dist/index.d.mts`) from `src/index.ts`. Deno never needs that output — its `deno.json` resolves `mod.ts` → `src/index.ts` directly — and `dist/` is excluded from the Deno graph.
-
-Why two tools:
-
-- **`deno check`** covers the Deno graph — `main.ts`, `apps/server/`, `packages/vite-plugin-solid-source/`, `packages/solid-tldraw-renderer/`, `bindings.d.ts`. Their imports are npm/JSR specifiers Deno resolves on its own, so the Deno type checker owns them.
-- **`tsc`** covers the Vite/browser members. `apps/shell/` and `apps/preview/` need it for what Deno cannot resolve (`?worker`, `.css`, `import.meta.hot`, the `@solidraw/scene` and `@solidraw/renderer` aliases); `examples/basic/` needs it because its Solid JSX options (`jsxImportSource: "solid-js"`) live in its own project `tsconfig.json`, which the workspace `deno.json` compiler options would otherwise override. Each `tsconfig.json` mirrors the aliases it needs in `paths`; `vite/client` supplies the ambient module declarations for the app members, and `skipLibCheck` keeps third-party `.d.ts` noise (e.g. Vite's Node `Buffer` references) from masking our own errors.
-- **`SoliDraw.app/`** stays in the top-level `exclude`: it is the generated `deno desktop` bundle, not source. `apps/shell/`, `apps/preview/` and `examples/basic/` are excluded from `deno check` only — `tsc` owns them.
-
-## Screenshots
-
-PoC demos (PR artifacts):
-
-- `solidraw_layer_reorder.png` — Layers ▲/▼ reorder vs Monaco sibling order
-- `solidraw_create_rect.png` — Toolbar rect → new JSX node in `src/App.tsx`
-- `solidraw_corner_radius.png` — `r` prop visible on canvas + inspector
-
-See also `solidraw_shell_split.png` from the initial shell walkthrough.
+- Canvas edits target literal props only; computed props are refused (canvas snaps back). Insert/reorder are refused when the parent has computed children (`{list.map(...)}`, `<For>`, `<Show>`…); z-order is applied among the parent's own literal `frame`/`rect`/`text` children (component children like `<Badge />` keep their place).
+- Only the rectangle, text and frame tools map to Solid elements; other tldraw shapes (draw, arrow, ellipse, note…) stay canvas-only and are not written to source. Geo shapes from the rectangle tool become `<rect>` (other geo kinds also become `<rect>`).
+- tldraw's "bring forward / send backward" only moves past *overlapping* shapes (tldraw behavior); "to front / to back" always reorders.
+- Duplicating (Ctrl+D) / copy-paste of mapped shapes is not synced to source yet.
+- Only one scene entry (`entry` option). Coordinates are relative to the parent frame.
+- Structural ids are per file; if two canvas edits race with a *structural* edit made in your editor before the canvas reconciles, the canvas edit could target the renumbered element. Prop-only edits are unaffected.
+- Toolbar create briefly shows the provisional tldraw shape until the JSX insert reconciles.
+- Dev server only: `vite build` of a SoliDraw project is not a supported workflow yet.

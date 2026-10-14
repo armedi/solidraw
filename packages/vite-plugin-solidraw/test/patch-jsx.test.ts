@@ -1,0 +1,45 @@
+import { test } from "vitest";
+import { patchJsxAttribute } from "../src/server/patch-jsx.ts";
+
+const sample = `export default function App() {
+  return (
+    <frame name="Canvas" w={640} h={480}>
+      <rect x={80} y={60} w={220} h={140} />
+    </frame>
+  );
+}
+`;
+
+test("patchJsxAttribute updates numeric prop", () => {
+  // Column for `<rect` opening tag in sample (0-based babel column).
+  const result = patchJsxAttribute(sample, 4, 6, "x", 120);
+  if (!result.ok) throw new Error(result.error);
+  if (!result.content.includes("x={120}")) throw new Error("expected x={120}");
+});
+
+test("patchJsxAttribute rejects computed props", () => {
+  const src = `<rect x={offset + 1} y={10} w={100} h={50} />`;
+  const result = patchJsxAttribute(src, 1, 0, "x", 5);
+  if (result.ok || !result.locked) throw new Error("expected locked failure");
+});
+
+test("patchJsxAttribute splices only the value bytes (formatting preserved)", () => {
+  const src = `export default () => (
+  <frame   name='Canvas'   w={640}>
+    <rect
+      x={80}   // keep this comment
+      y={60}
+      color={"blue"} />
+  </frame>
+);
+`;
+  const r = patchJsxAttribute(src, 0, 0, "x", 123.456, "0.0");
+  if (!r.ok) throw new Error(r.error);
+  if (r.content !== src.replace("x={80}", "x={123.46}")) throw new Error(r.content);
+  const r2 = patchJsxAttribute(r.content, 0, 0, "color", "red", "0.0");
+  if (!r2.ok || r2.content !== r.content.replace('{"blue"}', '{"red"}')) throw new Error("color");
+  const r3 = patchJsxAttribute(src, 0, 0, "h", 10, "0");
+  if (!r3.ok || r3.content !== src.replace("w={640}>", "w={640} h={10}>")) throw new Error("insert");
+  const r4 = patchJsxAttribute(src, 0, 0, "name", 'say "hi"', "0");
+  if (!r4.ok || !r4.content.includes(`name={"say \\"hi\\""}`)) throw new Error(r4.ok ? r4.content : r4.error);
+});

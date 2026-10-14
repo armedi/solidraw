@@ -3,11 +3,16 @@
   "version": "0.0.0",
   "private": true,
   "type": "module",
-  "exports": "./src/App.tsx",
   "scripts": {
-    "check": "deno run -A npm:typescript@^5.9.3/tsc --noEmit -p tsconfig.json"
+    "dev": "vite",
+    "typecheck": "tsc --noEmit -p tsconfig.json"
   },
   "dependencies": {
     "solid-js": "^1.9.9"
+  },
+  "devDependencies": {
+    "typescript": "^5.9.3",
+    "vite": "6.3.5",
+    "vite-plugin-solidraw": "workspace:*"
   }
 }
