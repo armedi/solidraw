@@ -1,17 +1,29 @@
 import { useEffect, useState } from "react";
 import { Tldraw, type Editor } from "tldraw";
-import { getLastReconcileStats, mountScene, onReconcile, setEditor } from "vite-plugin-solidraw/renderer";
+import {
+  fallbackRemount,
+  getLastReconcileStats,
+  hotRefreshScene,
+  mountScene,
+  onReconcile,
+  setEditor,
+} from "vite-plugin-solidraw/renderer";
 import { wireCanvasToCode } from "./canvas-sync.ts";
 import { SolidrawRectUtil } from "./SolidrawRectUtil.tsx";
-import { exposeSolidrawSyncMetricsOnWindow, metrics } from "./solidraw-sync-metrics.ts";
+import {
+  exposeSolidrawSyncMetricsOnWindow,
+  metrics,
+  recordBatchStats,
+} from "./solidraw-sync-metrics.ts";
 
 export type HotContext = {
-  on: (event: string, cb: (data: any) => void) => void;
+  on: (event: string, cb: (data: unknown) => void) => void;
 };
 
 export type SolidrawClientOptions = {
-  /** Import the scene entry; `t` busts the module cache after an edit. */
-  loadScene: (t?: number) => Promise<{ default?: () => unknown }>;
+  getScene?: () => (() => unknown) | undefined;
+  loadScene?: (t?: number) => Promise<{ default?: () => unknown }>;
+  sceneModuleUrl?: string;
   hot?: HotContext;
 };
 
@@ -41,67 +53,103 @@ export function DesignSurface({ options }: { options: SolidrawClientOptions }) {
   useEffect(() => {
     if (!editor) return;
     let cancelled = false;
-    let latestTs: number | undefined;
-    let running: Promise<void> | null = null;
-    let dirty = false;
 
-    const load = async (first: boolean) => {
-      try {
-        const mod = await options.loadScene(latestTs);
-        if (cancelled) return;
-        const App = mod.default;
-        if (typeof App !== "function") throw new Error("Scene entry has no default export component");
-        const stats = mountScene(() => App(), first ? "mount" : "hmr");
-        metrics.reconcileCount++;
-        if (stats) {
-          metrics.shapesCreated += stats.created;
-          metrics.shapesDeleted += stats.deleted;
-        }
+    const resolveScene = async () => {
+      if (options.getScene) return options.getScene()!;
+      const mod = await options.loadScene!();
+      const Scene = mod.default;
+      if (typeof Scene !== "function") throw new Error("Scene entry has no default export component");
+      return Scene;
+    };
+
+    void resolveScene()
+      .then((Scene) => {
+        mountScene(Scene, "mount");
         setSceneError(null);
-        if (first) requestAnimationFrame(() => editor.zoomToFit({ animation: { duration: 0 } }));
-      } catch (e) {
-        // Keep the last good canvas; surface the error.
+        requestAnimationFrame(() => editor.zoomToFit({ animation: { duration: 0 } }));
+      })
+      .catch((e) => {
         console.error("[solidraw] scene load failed", e);
         setSceneError(e instanceof Error ? e.message : String(e));
-      }
-    };
+      });
 
-    // Coalesce bursts: at most one load in flight, one queued.
-    const request = () => {
-      if (running) {
-        dirty = true;
+    const offReconcile = onReconcile((stats, reason) => {
+      if (reason === "mount") {
+        metrics.reconcileCount++;
+        metrics.shapesCreated += stats.created;
+        metrics.shapesUpdated += stats.updated;
+        metrics.shapesDeleted += stats.deleted;
         return;
       }
-      running = (async () => {
-        do {
-          dirty = false;
-          await load(false);
-        } while (dirty && !cancelled);
-        running = null;
-      })();
+      if (reason === "fallback") {
+        metrics.fallbackRemountCount++;
+        metrics.reconcileCount++;
+        metrics.shapesCreated += stats.created;
+        metrics.shapesUpdated += stats.updated;
+        metrics.shapesDeleted += stats.deleted;
+        return;
+      }
+      if (reason === "hmr") {
+        metrics.hmrBatchCount++;
+        metrics.shapesCreated += stats.created;
+        metrics.shapesUpdated += stats.updated;
+        metrics.shapesDeleted += stats.deleted;
+        metrics.lastBatchReasons.push(reason);
+        return;
+      }
+      recordBatchStats(stats, reason);
+    });
+
+    const win = window as unknown as Record<string, unknown>;
+    win.__solidrawHmrInvalidate = () => {
+      if (cancelled) return;
+      void (options.loadScene ? options.loadScene(Date.now()) : resolveScene())
+        .then(async (res) => {
+          const Scene = typeof res === "function" ? res : (res as { default?: () => unknown }).default!;
+          fallbackRemount(Scene);
+          metrics.reconcileCount++;
+        })
+        .catch((e) => {
+          console.error("[solidraw] fallback remount failed", e);
+          setSceneError(e instanceof Error ? e.message : String(e));
+        });
     };
 
-    void load(true);
-    const offSignal = onReconcile((_s, reason) => {
-      if (reason === "signal") metrics.signalReconcileCount++;
-    });
-    options.hot?.on("solidraw:scene-changed", (data: { ts: number; revision: number }) => {
+    options.hot?.on("solidraw:scene-changed", (raw) => {
+      const data = raw as { revision: number; file: string; ts: number };
       metrics.sceneChangeEvents++;
       metrics.lastRevision = data.revision;
-      latestTs = data.ts;
-      request();
+      metrics.pendingSaveFile = data.file;
+      metrics.lastBatchReasons = [];
+      if (!options.loadScene) return;
+      void options
+        .loadScene(data.ts)
+        .then((mod) => {
+          const Scene = mod.default;
+          if (typeof Scene !== "function") throw new Error("Scene entry has no default export component");
+          hotRefreshScene(Scene);
+        })
+        .catch((e) => console.error("[solidraw] hot refresh failed", e));
     });
-    options.hot?.on("solidraw:scene-error", (data: { file: string; message: string }) => {
+    options.hot?.on("solidraw:scene-error", (raw) => {
+      const data = raw as { file: string; message: string };
       metrics.sceneErrors++;
       setSceneError(`${data.file}: ${data.message}`);
     });
     options.hot?.on("solidraw:scene-error-cleared", () => setSceneError(null));
 
+    const hot = options.hot as (HotContext & { on?: (event: string, cb: (payload: unknown) => void) => void }) | undefined;
+    hot?.on?.("vite:beforeUpdate", (raw) => {
+      const payload = raw as { updates?: Array<{ path?: string }> };
+      metrics.lastHotUpdateFiles = (payload.updates ?? []).map((u) => u.path ?? "").filter(Boolean);
+    });
+
     return () => {
       cancelled = true;
-      offSignal();
+      offReconcile();
+      delete win.__solidrawHmrInvalidate;
     };
-  }, [editor]);
+  }, [editor, options]);
 
   return (
     <div style={{ position: "fixed", inset: 0 }}>
@@ -120,7 +168,7 @@ export function DesignSurface({ options }: { options: SolidrawClientOptions }) {
       {sceneError
         ? (
           <div role="alert" data-testid="scene-error" style={errorStyle}>
-            Source has an error — showing the last good canvas.{"\n"}{sceneError}
+            Source has error — showing the last good canvas.{"\n"}{sceneError}
           </div>
         )
         : null}

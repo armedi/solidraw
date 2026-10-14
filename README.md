@@ -96,17 +96,21 @@ flowchart LR
   Disk[(your src/*.tsx)]
   Disk --> Tag --> Solid --> R --> UI
   UI -->|patch / structure request| API --> Store --> Disk
-  Disk -->|watcher| HMR -->|import entry?t=| R
+  Disk -->|watcher| HMR -->|solid-refresh + hotRefreshScene| R
 ```
 
-**Compilation.** The plugin adds `vite-plugin-solid` with `generate: "universal"` and `moduleName: "vite-plugin-solidraw/renderer"`, scoped to your project's `.tsx/.jsx` (never `node_modules` or the plugin). The React UI is precompiled with React's JSX runtime, so React and Solid JSX never meet in one compiler. The UI and your compiled scene import the same renderer module.
+**Compilation.** The plugin adds `vite-plugin-solid` (`hot: true`, `solid-refresh` via the `2.11.7` dependency) with `generate: "universal"` and `moduleName: "vite-plugin-solidraw/renderer"`, scoped to your project's `.tsx/.jsx`. The dev entry statically imports the scene through a virtual `@solidraw/scene` re-export (so the HMR preamble is not duplicated). The React UI is precompiled with React's JSX runtime.
 
-**Code → canvas.** When a file in the scene's import graph changes, `handleHotUpdate`:
-1. parses the new content — if it doesn't parse, sends `solidraw:scene-error` (the canvas keeps the last good state and shows a banner) and stops;
-2. dedupes by content hash (duplicate watcher events, or a revert to what's shown, cause no reconcile);
-3. invalidates the changed module and its importers up to the entry, sends one `solidraw:scene-changed`, and returns `[]` so Vite does not fall back to a full reload.
+**Code → canvas (HMR).** On each valid save in the scene import graph, `handleHotUpdate`:
+1. parses the new content — on failure, sends `solidraw:scene-error` and returns `[]` (canvas stays on the last good tree);
+2. dedupes duplicate content hashes (returns `[]` without re-applying);
+3. emits `solidraw:scene-changed` and returns `hmr.modules` so **vite-plugin-solid / solid-refresh** can hot-swap compiled components.
 
-The client re-imports the entry (`?t=`), renders it into a fresh node tree, disposes the previous root and runs **one reconcile**: shapes are matched by key (and, for siblings renumbered by an insert/delete, by content signature), updated in place, and only new/removed nodes are created/deleted. Reconciles run as tldraw *remote* changes with history ignored, so they are never mistaken for user edits (no write-back loop) and don't enter undo. Edits to imported child component files work the same way.
+The client keeps a **single Solid root** alive. On `solidraw:scene-changed` it cache-busts the scene entry (`import(scene?t=…)`), re-renders into a fresh container node, and runs **one keyed reconcile** (`hotRefreshScene` → `reconcile("hmr")`) so tldraw shapes are matched by `file#id` (and content signature for renumbered siblings). That reconcile is a counted, logged fallback path; incremental renderer batches (`setProperty` / insert / remove coalesced per microtask) handle in-tree signal updates without a full remount. If `import.meta.hot.accept` on the scene entry fails, `fallbackRemount` runs a full `reconcile("fallback")` (metrics: `fallbackRemountCount`).
+
+**solid-refresh granularity:** by default, editing a module re-runs every component declared in that file (not just the edited function). Opt into finer swaps with `@refresh granular` in a file. Saving a child component file still triggers a scene refresh today, so **signal state in other components is not preserved** unless you use granular refresh or split state into an untouched module.
+
+Metrics exposed on `window.__solidrawSyncMetrics()`: `hmrBatchCount`, `fallbackRemountCount`, per-save `shapesCreated` / `shapesUpdated` / `shapesDeleted`, `pendingSaveFile`, and `lastHotUpdateFiles` from `vite:beforeUpdate`.
 
 **Canvas → code.** User edits go to the middleware, which edits the file through a per-file queue: the edit is built from the latest on-disk content inside the lock, the result must parse, the write is atomic (temp file + rename), and unchanged content is not written. User changes in the tldraw store are collected per gesture and flushed once the pointer is up and no text is being edited, sending only the props that actually changed — one drag / one style-panel click / one text edit = one write. Prop patches are **text splices of just the attribute value** (your formatting and comments survive); inserts, deletes and z-order reorders are splices too. A shape drawn with a toolbar tool is provisional: it's replaced by the JSX-rendered shape (and selected) once the insert lands. The write then flows back through the HMR path above: exactly one reconcile per save.
 
@@ -114,7 +118,7 @@ The client re-imports the entry (`?t=`), renders it into a fresh node tree, disp
 
 Earlier versions wrote a `data-solidraw-id="<uuid>"` attribute into every JSX element. That is gone. An element's id is now **structural** — its position in the file's tree of layout elements (`frame`/`rect`/`text`), e.g. `0`, `0.2`, `0.2.1` — computed by one function on the AST both by the Vite transform (which adds the id, file and location to the *compiled* module only) and by the server-side patcher (to find the element to edit). Shape keys are `file#id` (plus `~n` for repeated instances of a component).
 
-Structural ids are stable under prop edits, formatting changes, comments and edits elsewhere in the file — i.e. everything the canvas writes except structure changes. Insert/delete/reorder renumbers the later siblings; the reconciler then re-matches unchanged siblings by content signature, so their shapes are kept too. If you need a pinned identity you can still write `data-solidraw-id="hero"` by hand; it's honored but never inserted.
+Structural ids are scoped **per component function**: the default-export component keeps unprefixed ids (`0`, `0.2`, …). Other components in the same file use `{Name}.0`, `{Name}.0.1`, … so their ids stay valid when unrelated components change. Insert/delete/reorder renumbers affected siblings; the reconciler re-matches by content signature. Explicit `data-solidraw-id="hero"` overrides are still honored.
 
 ## Known limitations
 

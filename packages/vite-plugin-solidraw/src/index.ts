@@ -12,7 +12,7 @@ import { createHash } from "node:crypto";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { IncomingMessage } from "node:http";
-import type { ModuleNode, Plugin, ViteDevServer } from "vite";
+import type { Plugin, ViteDevServer } from "vite";
 import solid from "vite-plugin-solid";
 import { api, type ApiContext, type ApiMethod } from "./server/api.ts";
 import { changeAffectsOpenedScene } from "./server/scene-import-graph.ts";
@@ -28,6 +28,8 @@ export type SolidrawOptions = {
 const RENDERER_ID = "vite-plugin-solidraw/renderer";
 const ENTRY_URL = "/@solidraw/entry";
 const ENTRY_ID = "\0solidraw-entry";
+const SCENE_ID = "\0solidraw-scene";
+const SCENE_PUBLIC = "@solidraw/scene";
 const API_PREFIX = "/__solidraw/api/";
 
 const posix = (p: string) => p.replace(/\\/g, "/");
@@ -107,26 +109,37 @@ export default function solidraw(options: SolidrawOptions = {}): Plugin[] {
     resolveId(id) {
       if (id === RENDERER_ID) return rendererFile;
       if (id === ENTRY_URL || id === "@solidraw/entry") return ENTRY_ID;
+      if (id === SCENE_PUBLIC) return SCENE_ID;
       return null;
     },
     load(id) {
-      if (id !== ENTRY_ID) return null;
       const rel = posix(path.relative(root, entryAbs));
       const sceneUrl = rel.startsWith("..") ? `/@fs${entryAbs}` : `/${rel}`;
+      if (id === SCENE_ID) {
+        return `export { default } from ${JSON.stringify(sceneUrl)};\n`;
+      }
+      if (id !== ENTRY_ID) return null;
       return `
 import { mountSolidraw } from ${JSON.stringify(posix(clientFile))};
+import Scene from ${JSON.stringify(SCENE_PUBLIC)};
 const SCENE_URL = ${JSON.stringify(sceneUrl)};
 mountSolidraw(document.getElementById("solidraw-root"), {
   apiBase: ${JSON.stringify(API_PREFIX.slice(0, -1))},
   hot: import.meta.hot,
+  getScene: () => Scene,
+  sceneModuleUrl: SCENE_URL,
   loadScene: (t) => import(/* @vite-ignore */ t ? SCENE_URL + "?t=" + t : SCENE_URL),
 });
+if (import.meta.hot) {
+  import.meta.hot.accept(SCENE_URL, (mod) => {
+    if (!mod) globalThis.__solidrawHmrInvalidate?.();
+  });
+}
 `;
     },
     transform(code, id) {
       if (!isUserSource(id)) return null;
       const file = posix(id.split("?")[0]);
-      shownContent.set(file, hash(code));
       const rel = posix(path.relative(root, file));
       try {
         return tagLayoutElements(code, rel);
@@ -192,36 +205,24 @@ mountSolidraw(document.getElementById("solidraw-root"), {
       if (erroredFiles.delete(file)) {
         server.ws.send({ type: "custom", event: "solidraw:scene-error-cleared", data: { file: rel } });
       }
-      // Duplicate watcher events (or a revert to what is already shown): no reconcile.
+      // Duplicate watcher events (or a revert to what is already shown): skip HMR.
       if (shownContent.get(file) === hash(content)) return [];
       shownContent.set(file, hash(content));
 
-      // Invalidate the changed module and its importers up to the scene entry so
-      // the client's `import(entry?t=…)` re-evaluates exactly the changed chain.
-      const ts = Date.now();
-      const seen = new Set<ModuleNode>();
-      const queue = [...hmr.modules];
-      const visited = new Set<ModuleNode>();
-      while (queue.length) {
-        const mod = queue.shift()!;
-        if (visited.has(mod)) continue;
-        visited.add(mod);
-        server.moduleGraph.invalidateModule(mod, seen, ts, true);
-        for (const imp of mod.importers) if (imp.file && isUserSource(imp.file)) queue.push(imp);
-      }
       revision++;
+      const ts = Date.now();
       server.ws.send({
         type: "custom",
         event: "solidraw:scene-changed",
         data: { revision, ts, file: rel },
       });
-      // Handled: suppress Vite's default propagation (which would full-reload).
-      return [];
+      // Parse/dedupe handled here; still return modules so solid-refresh can run.
+      return hmr.modules;
     },
   };
 
   const solidPlugin = solid({
-    hot: false,
+    hot: true,
     dev: true,
     include: [/\.[jt]sx$/],
     exclude: [/node_modules/, new RegExp(posix(dist).replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))],

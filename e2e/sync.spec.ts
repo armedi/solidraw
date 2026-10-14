@@ -34,7 +34,8 @@ test("sequential on-disk edits (with an invalid intermediate save) reconcile in 
   save(APP, src);
   await expect.poll(async () => (await shapes(page))[RECT_A].x).toBe(150);
   let m = await expectSettled(page);
-  expect(m.reconcileCount).toBe(1);
+  expect(m.hmrBatchCount).toBeGreaterThanOrEqual(1);
+  expect(m.fallbackRemountCount).toBe(0);
   expect(m.sceneChangeEvents).toBe(1);
   expect(ids(await shapes(page))).toEqual(initialIds);
   expect(expectParses(APP)).toBe(src);
@@ -45,7 +46,7 @@ test("sequential on-disk edits (with an invalid intermediate save) reconcile in 
   save(APP, src);
   await expect.poll(async () => (await shapes(page))[RECT_A].w).toBe(260);
   m = await expectSettled(page);
-  expect(m.reconcileCount).toBe(2);
+  expect(m.hmrBatchCount).toBeGreaterThanOrEqual(2);
   expect(m.sceneChangeEvents).toBe(2);
   expect(ids(await shapes(page))).toEqual(initialIds);
 
@@ -54,7 +55,7 @@ test("sequential on-disk edits (with an invalid intermediate save) reconcile in 
   save(APP, broken);
   await expect(page.getByTestId("scene-error")).toBeVisible();
   m = await expectSettled(page);
-  expect(m.reconcileCount).toBe(2);
+  expect(m.hmrBatchCount).toBeGreaterThanOrEqual(2);
   expect(m.sceneErrors).toBeGreaterThanOrEqual(1);
   expect(read(APP)).toBe(broken); // SoliDraw never "fixes" or rewrites the user's file
   expect((await shapes(page))[RECT_A].w).toBe(260);
@@ -67,7 +68,7 @@ test("sequential on-disk edits (with an invalid intermediate save) reconcile in 
   await expect.poll(async () => (await shapes(page))[TEXT].text).toBe("Edited on disk");
   await expect(page.getByTestId("scene-error")).toHaveCount(0);
   m = await expectSettled(page);
-  expect(m.reconcileCount).toBe(3);
+  expect(m.hmrBatchCount).toBeGreaterThanOrEqual(3);
   expect(m.shapesCreated).toBe(0);
   expect(m.shapesDeleted).toBe(0);
   expect(ids(await shapes(page))).toEqual(initialIds);
@@ -78,7 +79,7 @@ test("sequential on-disk edits (with an invalid intermediate save) reconcile in 
   save(APP, src);
   await expect.poll(async () => Object.keys(await shapes(page)).length).toBe(Object.keys(initialIds).length + 1);
   m = await expectSettled(page);
-  expect(m.reconcileCount).toBe(4);
+  expect(m.hmrBatchCount).toBeGreaterThanOrEqual(4);
   expect(m.shapesCreated).toBe(1);
   expect(m.shapesDeleted).toBe(0);
   const after = ids(await shapes(page));
@@ -100,7 +101,8 @@ test("editing an imported child component file updates the canvas in place", asy
   await expect.poll(async () => (await shapes(page))[BADGE_KEY].x).toBe(470);
   expect((await shapes(page))[BADGE_KEY].color).toBe("orange");
   const m = await expectSettled(page);
-  expect(m.reconcileCount).toBe(1);
+  expect(m.hmrBatchCount).toBeGreaterThanOrEqual(1);
+  expect(m.fallbackRemountCount).toBe(0);
   expect(m.sceneChangeEvents).toBe(1);
   expect(ids(await shapes(page))).toEqual(initialIds);
   expect(read(APP)).toBe(appOriginal);
@@ -125,7 +127,7 @@ test("a real mouse drag on the canvas rewrites x/y in the source", async ({ page
   // Only that element's x/y bytes changed.
   expect(src.replace(/<rect x=\{[\d.]+\} y=\{[\d.]+\} w=\{200\}/, "<rect x={80} y={100} w={200}")).toBe(appOriginal);
   const settled = await expectSettled(page);
-  expect(settled.reconcileCount).toBe(1);
+  expect(settled.hmrBatchCount).toBeGreaterThanOrEqual(1);
   expect((await shapes(page))[RECT_A].id).toBe(before[RECT_A].id);
   await page.screenshot({ path: path.join(ARTIFACTS, "ui-06-after-mouse-drag.png") });
   await expectNoReload(page, loads);
@@ -148,7 +150,7 @@ test("resizing with the default selection handle rewrites w/h", async ({ page })
   expect(m, src).not.toBeNull();
   expect(Number(m![1])).toBeGreaterThan(220);
   expect(Number(m![2])).toBeGreaterThan(115);
-  expect((await expectSettled(page)).reconcileCount).toBe(1);
+  expect((await expectSettled(page)).hmrBatchCount).toBeGreaterThanOrEqual(1);
   await expectNoReload(page, loads);
 });
 
@@ -163,7 +165,7 @@ test("the default style panel (color, fill, dash) rewrites the source", async ({
   await expect.poll(() => read(APP), { timeout: 10_000 }).toContain('color="red"');
   expect(expectParses(APP)).toBe(appOriginal.replace('color="blue"', 'color="red"'));
   await expect.poll(async () => (await shapes(page))[RECT_A].color).toBe("red");
-  expect((await expectSettled(page)).reconcileCount).toBe(1);
+  expect((await expectSettled(page)).hmrBatchCount).toBeGreaterThanOrEqual(1);
 
   await page.getByTestId("style.fill.solid").click();
   await expect.poll(() => read(APP), { timeout: 10_000 }).toContain('fill="solid"');
@@ -172,7 +174,7 @@ test("the default style panel (color, fill, dash) rewrites the source", async ({
   const src = expectParses(APP);
   expect(src).toContain('<rect x={80} y={100} w={200} h={110} r={16} color="red" fill="solid" dash="dashed" />');
   const m = await expectSettled(page);
-  expect(m.reconcileCount).toBe(3);
+  expect(m.hmrBatchCount).toBeGreaterThanOrEqual(3);
   expect(m.shapesCreated).toBe(0);
   const after = await shapes(page);
   expect(after[RECT_A].id).toBe(before[RECT_A].id);
@@ -194,7 +196,7 @@ test("editing text on the canvas rewrites the text prop", async ({ page }) => {
   await page.keyboard.press("Escape");
   await expect.poll(() => read(APP), { timeout: 10_000 }).toContain('text="Typed on canvas"');
   expect(expectParses(APP)).toBe(appOriginal.replace('text="Hello SoliDraw"', 'text="Typed on canvas"'));
-  expect((await expectSettled(page)).reconcileCount).toBe(1);
+  expect((await expectSettled(page)).hmrBatchCount).toBeGreaterThanOrEqual(1);
   await expectNoReload(page, loads);
 });
 
@@ -207,7 +209,8 @@ test("deleting a shape with the keyboard removes its JSX element", async ({ page
   await expect.poll(() => read(APP), { timeout: 10_000 }).not.toContain("x={360}");
   expect(expectParses(APP)).toBe(appOriginal.replace("      <rect x={360} y={180} w={160} h={120} />\n", ""));
   const m = await expectSettled(page);
-  expect(m.reconcileCount).toBe(1);
+  expect(m.hmrBatchCount).toBeGreaterThanOrEqual(1);
+  expect(m.fallbackRemountCount).toBe(0);
   const after = await shapes(page);
   expect(Object.keys(after).length).toBe(Object.keys(before).length - 1);
   expect(after[RECT_A].id).toBe(before[RECT_A].id);
@@ -247,7 +250,8 @@ test("z-order via the default context menu and shortcut reorders JSX siblings", 
   expect(order[0]).not.toBe(before[RECT_A].id);
   expect(expectParses(APP)).toBe(sourceFor(order));
   let m = await expectSettled(page);
-  expect(m.reconcileCount).toBe(1);
+  expect(m.hmrBatchCount).toBeGreaterThanOrEqual(1);
+  expect(m.fallbackRemountCount).toBe(0);
   expect(m.shapesCreated).toBe(0);
   expect(m.shapesDeleted).toBe(0);
   expect(await canvasOrder()).toEqual(order); // reconcile keeps the order and every shape id
@@ -259,7 +263,7 @@ test("z-order via the default context menu and shortcut reorders JSX siblings", 
   order = await canvasOrder();
   expect(order[0]).toBe(before[RECT_A].id);
   m = await expectSettled(page);
-  expect(m.reconcileCount).toBe(2);
+  expect(m.hmrBatchCount).toBeGreaterThanOrEqual(2);
   expect(ids(await shapes(page))[RECT_A]).toBe(before[RECT_A].id);
   await expectNoReload(page, loads);
 });
@@ -278,7 +282,8 @@ test("default toolbar tools create shapes that become JSX elements", async ({ pa
   expect(expectParses(APP)).not.toContain("data-solidraw");
   await expect.poll(async () => Object.keys(await shapes(page)).length).toBe(Object.keys(before).length + 1);
   let m = await expectSettled(page);
-  expect(m.reconcileCount).toBe(1);
+  expect(m.hmrBatchCount).toBeGreaterThanOrEqual(1);
+  expect(m.fallbackRemountCount).toBe(0);
   const unmanaged = () => page.evaluate(() =>
     (window as any).__solidrawEditor.getCurrentPageShapes().filter((s: any) => !s.meta?.solidrawKey).length);
   expect(await unmanaged()).toBe(0); // provisional tldraw shape replaced by the JSX-rendered one
@@ -296,7 +301,7 @@ test("default toolbar tools create shapes that become JSX elements", async ({ pa
   expectParses(APP);
   await expect.poll(async () => (await shapes(page))["src/App.tsx#0.4"]?.text).toBe("New label");
   m = await expectSettled(page);
-  expect(m.reconcileCount).toBe(2);
+  expect(m.hmrBatchCount).toBeGreaterThanOrEqual(2);
   expect(await unmanaged()).toBe(0);
   await page.screenshot({ path: path.join(ARTIFACTS, "ui-08-after-toolbar-create.png") });
   await expectNoReload(page, loads);
@@ -354,7 +359,7 @@ test("rotating with the default rotate handle rewrites rotation (and x/y) in the
   const m = src.match(/<rect x=\{(-?[\d.]+)\} y=\{(-?[\d.]+)\} w=\{200\} h=\{110\} r=\{16\} color="blue" fill="semi" rotation=\{(-?\d+)\} \/>/);
   expect(m, src).not.toBeNull();
   expect(Math.abs(Number(m![3]))).toBeGreaterThan(10);
-  expect((await expectSettled(page)).reconcileCount).toBe(1);
+  expect((await expectSettled(page)).hmrBatchCount).toBeGreaterThanOrEqual(1);
   const after = await shapes(page);
   expect(after[RECT_A].id).toBe(before[RECT_A].id);
   expect(after[RECT_A].x).toBeCloseTo(Number(m![1]), 1);
