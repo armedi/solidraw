@@ -1,7 +1,9 @@
 import { useEffect, useState } from "react";
 import { Tldraw, type Editor } from "tldraw";
 import {
+  beginSuppressIncrementalSync,
   commitStructuralRemovals,
+  endSuppressIncrementalSync,
   fallbackRemount,
   getLastReconcileStats,
   mountScene,
@@ -134,6 +136,7 @@ export function DesignSurface({ options }: { options: SolidrawClientOptions }) {
 
     const sceneEntryRel = options.sceneModuleUrl?.replace(/^\//, "") ?? null;
     let lastEntryRefreshTs = -1;
+    let entryIncrementalSuppressed = false;
     const applyEntrySceneRefresh = (ts: number, preserveInstanceKeys: boolean) => {
       if (ts === lastEntryRefreshTs) return;
       lastEntryRefreshTs = ts;
@@ -167,6 +170,10 @@ export function DesignSurface({ options }: { options: SolidrawClientOptions }) {
       metrics.entryOrderRefresh = !!data.entryOrderRefresh;
       if (sceneEntryRel && data.file === sceneEntryRel) {
         metrics.pendingEntryLoadTs = data.ts;
+        if (data.entryHotRefresh || data.entryOrderRefresh) {
+          beginSuppressIncrementalSync();
+          entryIncrementalSuppressed = true;
+        }
       }
     });
     options.hot?.on("solidraw:scene-error", (raw) => {
@@ -192,16 +199,23 @@ export function DesignSurface({ options }: { options: SolidrawClientOptions }) {
     hot?.on?.("vite:afterUpdate", () => {
       queueMicrotask(() => {
         queueMicrotask(() => {
-          const ts = metrics.pendingEntryLoadTs;
-          if (ts != null && metrics.pendingEntryHmr && metrics.entryHotRefresh) {
-            applyEntrySceneRefresh(ts, false);
-            return;
+          try {
+            const ts = metrics.pendingEntryLoadTs;
+            if (ts != null && metrics.pendingEntryHmr && metrics.entryHotRefresh) {
+              applyEntrySceneRefresh(ts, false);
+              return;
+            }
+            if (ts != null && metrics.pendingEntryHmr && metrics.entryOrderRefresh) {
+              applyEntrySceneRefresh(ts, true);
+              return;
+            }
+            commitStructuralRemovals();
+          } finally {
+            if (entryIncrementalSuppressed) {
+              endSuppressIncrementalSync();
+              entryIncrementalSuppressed = false;
+            }
           }
-          if (ts != null && metrics.pendingEntryHmr && metrics.entryOrderRefresh) {
-            applyEntrySceneRefresh(ts, true);
-            return;
-          }
-          commitStructuralRemovals();
         });
       });
     });

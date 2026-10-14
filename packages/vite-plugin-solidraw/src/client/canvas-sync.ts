@@ -184,25 +184,6 @@ export function wireCanvasToCode(editor: Editor) {
     }
   });
 
-  // tldraw binds reorder shortcuts on body via hotkeys-js; some automation paths deliver `[`
-  // without triggering that handler. If z-order did not change, apply send-to-back ourselves.
-  const onSendToBackKey = (e: KeyboardEvent) => {
-    if (e.key !== "[" || e.altKey || e.metaKey || e.ctrlKey) return;
-    if (editor.menus.hasAnyOpenMenus() || editor.getEditingShapeId()) return;
-    const ids = editor.getSelectedShapeIds();
-    if (!ids.length || !editor.isIn("select")) return;
-    const before = ids.map((id) => editor.getShape(id)?.index).join("|");
-    queueMicrotask(() => {
-      const after = ids.map((id) => editor.getShape(id)?.index).join("|");
-      if (before === after) {
-        editor.markHistoryStoppingPoint("send to back");
-        editor.sendToBack(ids);
-      }
-    });
-  };
-  const keyRoot = editor.getContainer().ownerDocument.body;
-  keyRoot.addEventListener("keydown", onSendToBackKey);
-
   editor.on("event", (info) => {
     if (info.name === "pointer_up" || info.name === "key_up") schedule(0);
   });
@@ -282,8 +263,4 @@ export function wireCanvasToCode(editor: Editor) {
     // snap the canvas back to what the source says.
     if (refused) reconcile("restore");
   }
-
-  return () => {
-    keyRoot.removeEventListener("keydown", onSendToBackKey);
-  };
 }

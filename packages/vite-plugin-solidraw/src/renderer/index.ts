@@ -29,7 +29,21 @@ let editorRef: Editor | null = null;
 let container: SolidrawNode | null = null;
 let disposeRoot: (() => void) | null = null;
 let building = false;
+/** While Vite applies solid-refresh between beforeUpdate and afterUpdate, skip incremental batch sync. */
+let suppressIncremental = 0;
 let batchScheduled = false;
+
+export function beginSuppressIncrementalSync() {
+  suppressIncremental++;
+}
+
+export function endSuppressIncrementalSync() {
+  suppressIncremental = Math.max(0, suppressIncremental - 1);
+}
+
+function incrementalSyncPaused() {
+  return building || suppressIncremental > 0;
+}
 let lastStats: ReconcileStats | null = null;
 let lastFlushReason = "manual";
 const listeners = new Set<(stats: ReconcileStats, reason: string) => void>();
@@ -94,7 +108,10 @@ function shapeRecord(entry: PlanEntry, parentId: TLShapeId, existing?: TLShape, 
   const n = entry.node;
   const p = n.props;
   const type = shapeTypeForElement(n.type)!;
-  const prev = (existing?.props ?? {}) as Record<string, unknown>;
+  const prev =
+    existing && existing.type === type
+      ? (existing.props as Record<string, unknown>)
+      : ({} as Record<string, unknown>);
   const base = {
     type,
     parentId,
@@ -171,7 +188,7 @@ function parentShapeId(node: SolidrawNode, pageId: TLShapeId, keyToShapeId: Map<
 }
 
 function trackStructural(parent: SolidrawNode, node: SolidrawNode, kind: "insert" | "remove") {
-  if (building) return;
+  if (incrementalSyncPaused()) return;
   if (shapeTypeForElement(node.type)) {
     if (kind === "insert") pending.inserted.push(node);
     else pending.removed.push(node);
@@ -181,7 +198,7 @@ function trackStructural(parent: SolidrawNode, node: SolidrawNode, kind: "insert
 }
 
 function scheduleBatch(reason: string) {
-  if (building) return;
+  if (incrementalSyncPaused()) return;
   lastFlushReason = reason;
   if (batchScheduled) return;
   batchScheduled = true;
@@ -591,7 +608,7 @@ const runtime = createRenderer<SolidrawNode>({
   setProperty(node: SolidrawNode, name: string, value: unknown) {
     if (name === "children" || name === "ref") return;
     node.props[name] = value;
-    if (!building && shapeTypeForElement(node.type)) {
+    if (!incrementalSyncPaused() && shapeTypeForElement(node.type)) {
       pending.props.add(node);
       scheduleBatch("signal");
     }
@@ -682,9 +699,19 @@ export function hotRefreshEntryScene(
   if (!disposeRoot) return null;
   disposeRoot();
   const next: SolidrawNode = { type: "container", props: {}, children: [], parent: null };
-  disposeRoot = render(() => createComponent(getScene() as () => SolidrawNode, {}), next);
+  building = true;
+  try {
+    disposeRoot = render(() => createComponent(getScene() as () => SolidrawNode, {}), next);
+  } finally {
+    building = false;
+  }
   container = next;
   removalHold.clear();
+  pending.removed = [];
+  pending.inserted = [];
+  pending.props.clear();
+  pending.parents.clear();
+  batchScheduled = false;
   return reconcile("hmr", opts);
 }
 

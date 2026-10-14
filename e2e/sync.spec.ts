@@ -258,7 +258,12 @@ test("z-order via the default context menu and shortcut reorders JSX siblings", 
   expect(await page.evaluate(() => (window as any).__solidrawEditor.getSelectedShapeIds())).toEqual([before[RECT_A].id]);
 
   // tldraw's "send to back" shortcut (`[`) restores the source order.
-  await page.keyboard.press("[");
+  await page.keyboard.press("Escape");
+  await page.mouse.click(c.x, c.y);
+  await page.evaluate(() => {
+    (window as any).__solidrawEditor.focus();
+  });
+  await page.getByRole("application", { name: "tldraw" }).press("[");
   await expect.poll(() => read(APP), { timeout: 10_000 }).toBe(appOriginal);
   order = await canvasOrder();
   expect(order[0]).toBe(before[RECT_A].id);
