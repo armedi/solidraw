@@ -96,19 +96,19 @@ flowchart LR
   Disk[(your src/*.tsx)]
   Disk --> Tag --> Solid --> R --> UI
   UI -->|patch / structure request| API --> Store --> Disk
-  Disk -->|watcher| HMR -->|solid-refresh + hotRefreshScene| R
+  Disk -->|watcher| HMR -->|solid-refresh + incremental renderer| R
 ```
 
-**Compilation.** The plugin adds `vite-plugin-solid` (`hot: true`, `solid-refresh` via the `2.11.7` dependency) with `generate: "universal"` and `moduleName: "vite-plugin-solidraw/renderer"`, scoped to your project's `.tsx/.jsx`. The dev entry statically imports the scene through a virtual `@solidraw/scene` re-export (so the HMR preamble is not duplicated). The React UI is precompiled with React's JSX runtime.
+**Compilation.** The plugin adds `vite-plugin-solid` (`hot: true`, `solid-refresh` via the `2.11.7` dependency) with `generate: "universal"` and `moduleName: "vite-plugin-solidraw/renderer"`, scoped to your project's `.tsx/.jsx`. The dev entry imports the scene module directly; the prebuilt React UI imports the **same** `renderer.js` singleton (see `build.mjs` — do not bundle the renderer into `client.js`).
 
 **Code → canvas (HMR).** On each valid save in the scene import graph, `handleHotUpdate`:
 1. parses the new content — on failure, sends `solidraw:scene-error` and returns `[]` (canvas stays on the last good tree);
 2. dedupes duplicate content hashes (returns `[]` without re-applying);
-3. emits `solidraw:scene-changed` and returns `hmr.modules` so **vite-plugin-solid / solid-refresh** can hot-swap compiled components.
+3. emits `solidraw:scene-changed` (metrics / `pendingSaveFile`) and returns `hmr.modules` so **vite-plugin-solid / solid-refresh** runs.
 
-The client keeps a **single Solid root** alive. On `solidraw:scene-changed` it cache-busts the scene entry (`import(scene?t=…)`), re-renders into a fresh container node, and runs **one keyed reconcile** (`hotRefreshScene` → `reconcile("hmr")`) so tldraw shapes are matched by `file#id` (and content signature for renumbered siblings). That reconcile is a counted, logged fallback path; incremental renderer batches (`setProperty` / insert / remove coalesced per microtask) handle in-tree signal updates without a full remount. If `import.meta.hot.accept` on the scene entry fails, `fallbackRemount` runs a full `reconcile("fallback")` (metrics: `fallbackRemountCount`).
+The client keeps a **single Solid root** alive. **Child modules** hot-swap via solid-refresh; universal `insertNode` / `removeNode` / `setProperty` batch per microtask into tldraw ops (id reuse: key → signature → key+type). **Scene entry** saves additionally run `loadScene` + `refreshRootScene` + keyed `reconcile("hmr")` after `vite:afterUpdate` (static IIFE entry output). **`fallbackRemount`** (full `reconcile("fallback")`, metrics: `fallbackRemountCount`) runs only when `import.meta.hot.accept` on the scene entry receives no module.
 
-**solid-refresh granularity:** by default, editing a module re-runs every component declared in that file (not just the edited function). Opt into finer swaps with `@refresh granular` in a file. Saving a child component file still triggers a scene refresh today, so **signal state in other components is not preserved** unless you use granular refresh or split state into an untouched module.
+**solid-refresh granularity:** by default, editing a module re-runs every component declared in that file. Opt into finer swaps with `@refresh granular`. Unrelated component signal state survives edits to other **files** (see HMR e2e).
 
 Metrics exposed on `window.__solidrawSyncMetrics()`: `hmrBatchCount`, `fallbackRemountCount`, per-save `shapesCreated` / `shapesUpdated` / `shapesDeleted`, `pendingSaveFile`, and `lastHotUpdateFiles` from `vite:beforeUpdate`.
 

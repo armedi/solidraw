@@ -41,6 +41,9 @@ const pending = {
   parents: new Set<SolidrawNode>(),
 };
 
+/** Shapes removed by solid-refresh before the replacement insert lands (matched by key on insert). */
+const removalHold = new Map<string, { shapeId: TLShapeId; meta: Record<string, unknown>; type: string }>();
+
 export function setEditor(editor: Editor) {
   editorRef = editor;
 }
@@ -182,6 +185,60 @@ function scheduleBatch(reason: string) {
   });
 }
 
+/** After Vite/solid-refresh finishes a hot update, drop shapes that were removed without a replacement insert. */
+function shapeIdsInTree(): Set<TLShapeId> {
+  const ids = new Set<TLShapeId>();
+  const walk = (nodes: SolidrawNode[]) => {
+    for (const n of nodes) {
+      if (n.shapeId) ids.add(n.shapeId);
+      walk(n.children);
+    }
+  };
+  if (container) walk(container.children);
+  return ids;
+}
+
+export function commitStructuralRemovals(): ReconcileStats | null {
+  if (batchScheduled || pending.removed.length || pending.inserted.length || pending.props.size) {
+    scheduleBatch("hmr");
+    queueMicrotask(() => commitStructuralRemovals());
+    return null;
+  }
+  flushBatch("hmr");
+  if (batchScheduled || pending.removed.length || pending.inserted.length || pending.props.size) {
+    scheduleBatch("hmr");
+    queueMicrotask(() => commitStructuralRemovals());
+    return null;
+  }
+  const editor = editorRef;
+  const root = container;
+  if (!editor || !root || removalHold.size === 0) return null;
+  const liveIds = shapeIdsInTree();
+  if (liveIds.size === 0 && removalHold.size > 0) {
+    queueMicrotask(() => commitStructuralRemovals());
+    return null;
+  }
+  const stats: ReconcileStats = { created: 0, updated: 0, deleted: 0, reordered: 0 };
+  const deleteIds: TLShapeId[] = [];
+  for (const [key, held] of removalHold) {
+    if (liveIds.has(held.shapeId)) {
+      removalHold.delete(key);
+      continue;
+    }
+    deleteIds.push(held.shapeId);
+    removalHold.delete(key);
+  }
+  if (!deleteIds.length) return null;
+  editor.store.mergeRemoteChanges(() => {
+    editor.run(() => {
+      editor.deleteShapes(deleteIds);
+      stats.deleted = deleteIds.length;
+    }, { history: "ignore" });
+  });
+  emitStats(stats, "hmr");
+  return stats;
+}
+
 function flushBatch(reason: string) {
   const editor = editorRef;
   const root = container;
@@ -199,14 +256,13 @@ function flushBatch(reason: string) {
   const stats: ReconcileStats = { created: 0, updated: 0, deleted: 0, reordered: 0 };
   const pageId = editor.getCurrentPageId() as unknown as TLShapeId;
 
-  const removedPool = new Map<string, { shapeId: TLShapeId; meta: Record<string, unknown>; type: string }>();
   for (const node of removed) {
     if (!node.shapeId || !shapeTypeForElement(node.type)) continue;
     const entry = planEntryForNode(node, root);
     if (!entry) continue;
     const shape = editor.getShape(node.shapeId);
     if (shape) {
-      removedPool.set(entry.key, {
+      removalHold.set(entry.key, {
         shapeId: node.shapeId,
         meta: (shape.meta ?? {}) as Record<string, unknown>,
         type: shape.type,
@@ -214,6 +270,8 @@ function flushBatch(reason: string) {
     }
     node.shapeId = undefined;
   }
+
+  const removedPool = new Map(removalHold);
 
   const insertedEntries: PlanEntry[] = [];
   for (const node of inserted) {
@@ -254,8 +312,24 @@ function flushBatch(reason: string) {
       for (const entry of insertedEntries) {
         if (entry.node.shapeId) continue;
         const parentId = entry.parentKey ? keyToShapeId.get(entry.parentKey) ?? pageId : pageId;
-        const reused = matched.get(entry);
+        let reused = matched.get(entry);
+        if (!reused) {
+          const onCanvas = keyToShapeId.get(entry.key);
+          if (onCanvas) reused = onCanvas;
+        }
+        if (!reused) {
+          const sig = contentSignature(entry);
+          const type = shapeTypeForElement(entry.node.type);
+          for (const s of editor.getCurrentPageShapes()) {
+            if (s.type !== type || String(s.meta?.solidrawSig ?? "") !== sig) continue;
+            reused = s.id;
+            const holdKey = String(s.meta?.solidrawKey ?? "");
+            if (holdKey) removalHold.delete(holdKey);
+            break;
+          }
+        }
         if (reused) {
+          removalHold.delete(entry.key);
           const prev = editor.getShape(reused)!;
           const rec = shapeRecord(entry, parentId, prev);
           if (prev.parentId !== parentId) editor.reparentShapes([prev.id], parentId);
@@ -269,13 +343,6 @@ function flushBatch(reason: string) {
           stats.created++;
         }
         keyToShapeId.set(entry.key, entry.node.shapeId!);
-      }
-
-      const deleteIds: TLShapeId[] = [];
-      for (const [, s] of removedPool) deleteIds.push(s.shapeId);
-      if (deleteIds.length) {
-        editor.deleteShapes(deleteIds);
-        stats.deleted += deleteIds.length;
       }
 
       const orderParents = new Set<SolidrawNode>();
@@ -492,14 +559,14 @@ export const {
 } = runtime;
 
 /** Mount the scene once; solid-refresh keeps this root alive across saves. */
-export function mountScene(Scene: () => unknown, reason = "mount"): ReconcileStats | null {
+export function mountScene(getScene: () => () => unknown, reason = "mount"): ReconcileStats | null {
   if (disposeRoot && reason !== "fallback") return null;
   const next: SolidrawNode = { type: "container", props: {}, children: [], parent: null };
   building = true;
   let dispose: () => void;
   try {
-    // Root must go through createComponent so solid-refresh can hot-swap the export.
-    dispose = render(() => (Scene as () => SolidrawNode)(), next);
+    // Read the scene export on each root render so live ESM bindings + solid-refresh apply.
+    dispose = render(() => createComponent(getScene() as () => SolidrawNode, {}), next);
   } finally {
     building = false;
   }
@@ -510,21 +577,30 @@ export function mountScene(Scene: () => unknown, reason = "mount"): ReconcileSta
 }
 
 /**
- * Re-run the scene export on the existing Solid root (live ESM binding). Used
- * on each valid save so the universal renderer receives fresh setProp/insert
- * ops; solid-refresh keeps the root handle alive.
+ * Re-run the scene export on the existing container (no full reconcile). Used when
+ * the scene entry module accepts an HMR update so a new default export is applied.
  */
-export function hotRefreshScene(Scene: () => unknown): void {
-  if (!disposeRoot) return;
-  const next: SolidrawNode = { type: "container", props: {}, children: [], parent: null };
+export function refreshRootScene(getScene: () => () => unknown): void {
+  if (!disposeRoot || !container) return;
   disposeRoot();
-  disposeRoot = render(() => (Scene as () => SolidrawNode)(), next);
+  container.children = [];
+  disposeRoot = render(() => createComponent(getScene() as () => SolidrawNode, {}), container);
+  scheduleBatch("hmr");
+}
+
+/** Entry-file refresh: new container + keyed reconcile (not used for child-module solid-refresh). */
+export function hotRefreshEntryScene(getScene: () => () => unknown): ReconcileStats | null {
+  if (!disposeRoot) return null;
+  disposeRoot();
+  const next: SolidrawNode = { type: "container", props: {}, children: [], parent: null };
+  disposeRoot = render(() => createComponent(getScene() as () => SolidrawNode, {}), next);
   container = next;
-  reconcile("hmr");
+  removalHold.clear();
+  return reconcile("hmr");
 }
 
 /** Called when `import.meta.hot.accept` receives no module (full invalidation). */
-export function fallbackRemount(Scene: () => unknown): ReconcileStats | null {
+export function fallbackRemount(getScene: () => () => unknown): ReconcileStats | null {
   console.warn("[solidraw] HMR fallback: full reconcile after module invalidation");
-  return mountScene(Scene, "fallback");
+  return mountScene(getScene, "fallback");
 }

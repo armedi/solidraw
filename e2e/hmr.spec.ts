@@ -58,8 +58,7 @@ test("App.tsx prop edit: solid-refresh remounts module components; shapes kept i
   await expectNoReload(page, loads);
 });
 
-// Full scene refresh on child-module saves re-mounts the tree today; granular solid-refresh is opt-in (@refresh granular).
-test.skip("signal state in Counter.tsx survives an edit to Badge.tsx", async ({ page }) => {
+test("signal state in Counter.tsx survives an edit to Badge.tsx", async ({ page }) => {
   const withCounter = appOriginal
     .replace('import Badge from "./Badge";', 'import Badge from "./Badge";\nimport Counter from "./Counter";')
     .replace("<Badge />", "<Badge />\n      <Counter />");

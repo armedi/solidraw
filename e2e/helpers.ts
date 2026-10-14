@@ -8,7 +8,7 @@ export const EXAMPLE = path.resolve(path.dirname(fileURLToPath(import.meta.url))
 export const APP = path.join(EXAMPLE, "src/App.tsx");
 export const BADGE = path.join(EXAMPLE, "src/Badge.tsx");
 export const COUNTER = path.join(EXAMPLE, "src/Counter.tsx");
-export const ARTIFACTS = process.env.SOLIDRAW_ARTIFACTS ?? "/workspace/solidraw-artifacts";
+export const ARTIFACTS = process.env.SOLIDRAW_ARTIFACTS ?? "/opt/cursor/artifacts";
 
 export type ShapeInfo = { id: string; type: string; x: number; y: number; w?: number; h?: number; text?: string; color?: string };
 

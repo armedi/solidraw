@@ -121,7 +121,7 @@ export default function solidraw(options: SolidrawOptions = {}): Plugin[] {
       if (id !== ENTRY_ID) return null;
       return `
 import { mountSolidraw } from ${JSON.stringify(posix(clientFile))};
-import Scene from ${JSON.stringify(SCENE_PUBLIC)};
+import Scene from ${JSON.stringify(sceneUrl)};
 const SCENE_URL = ${JSON.stringify(sceneUrl)};
 mountSolidraw(document.getElementById("solidraw-root"), {
   apiBase: ${JSON.stringify(API_PREFIX.slice(0, -1))},

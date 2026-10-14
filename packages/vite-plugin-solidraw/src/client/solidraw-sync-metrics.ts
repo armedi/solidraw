@@ -19,6 +19,9 @@ export type SolidrawSyncMetrics = {
   lastRevision: number;
   /** File path from the latest save-driven HMR (before the next batch flush). */
   pendingSaveFile: string | null;
+  /** Scene entry module was in the last Vite HMR batch (internal). */
+  pendingEntryHmr: boolean;
+  pendingEntryLoadTs: number | null;
   /** Component modules Vite reported in the last `vite:beforeUpdate`. */
   lastHotUpdateFiles: string[];
   /** Reason strings from the last batch flush(es) in the current save window. */
@@ -37,6 +40,8 @@ const store: SolidrawSyncMetrics = {
   sceneErrors: 0,
   lastRevision: 0,
   pendingSaveFile: null,
+  pendingEntryHmr: false,
+  pendingEntryLoadTs: null,
   lastHotUpdateFiles: [],
   lastBatchReasons: [],
 };
@@ -59,6 +64,8 @@ export function exposeSolidrawSyncMetricsOnWindow() {
     for (const k of Object.keys(store) as Array<keyof SolidrawSyncMetrics>) {
       if (k === "lastRevision") continue;
       if (k === "pendingSaveFile") store[k] = null;
+      else if (k === "pendingEntryHmr") store[k] = false;
+      else if (k === "pendingEntryLoadTs") store[k] = null;
       else if (k === "lastHotUpdateFiles" || k === "lastBatchReasons") store[k] = [];
       else store[k] = 0;
     }
