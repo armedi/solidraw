@@ -26,7 +26,7 @@ function jsxElementChildren(path) {
   return path.node.children ?? [];
 }
 
-const LAYOUT_TAGS = new Set(["frame", "rect", "text"]);
+import { LAYOUT_TAGS } from "../shared/shapes.ts";
 
 function isLockedChildrenList(children) {
   for (const child of children ?? []) {

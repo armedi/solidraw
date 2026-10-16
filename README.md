@@ -1,11 +1,50 @@
 # SoliDraw
 
-SoliDraw is a **Vite plugin** for visually editing **SolidJS** UI code. Your `.tsx` files on disk are the single source of truth: `vite dev` renders your Solid scene onto a **tldraw** canvas (through a custom `solid-js/universal` renderer), using **tldraw's own default UI** (toolbar, style panel, menus, shortcuts). Edits flow both ways:
+SoliDraw is a **Vite plugin** for visually editing **SolidJS** UI code. Your `.tsx` files on disk are the single source of truth: `vite dev` renders your Solid scene onto a **tldraw** (^3.15) canvas (through a custom `solid-js/universal` renderer), using **tldraw's own default UI** (toolbar, style panel, menus, shortcuts). Edits flow both ways:
 
-- **canvas → code**: anything you do through tldraw's UI — move, resize, rotate, the style panel (color, fill, dash, size, opacity), text editing, z-order (bring to front / send to back / forward / backward), creating shapes with the toolbar tools (rectangle, text, frame) and deleting — rewrites just the affected bytes of your source;
-- **code → canvas**: save in your own editor and the canvas reconciles **in place** over Vite HMR (same shapes, selection and camera kept, no page reload).
+- **canvas → code**: move, resize, rotate, style panel, text editing, z-order, toolbar creation, grouping, arrow bindings, duplicate/paste (new elements), delete;
+- **code → canvas**: save in your editor and the canvas reconciles **in place** over Vite HMR (same shapes, selection and camera kept).
 
-Your project contains only Solid code. The editor (React + tldraw) is prebuilt inside the plugin.
+## JSX tags (native tldraw shapes)
+
+Convenience geo tags map to tldraw `geo` with a fixed `geo` kind; use `<geo geo="…">` for any kind. `<rect>` is native **geo** (`geo="rectangle"`). Corner radius **`r` is not supported** on native geo (ignored); use a plain rectangle or accept square corners.
+
+| Tag | Maps to | Main props (literal-only from canvas) |
+|-----|---------|----------------------------------------|
+| `rect`, `ellipse`, `triangle`, `diamond`, `star`, … | `geo` | `x y w h rotation opacity color labelColor fill dash size font align verticalAlign growY scale url` + text via `text` or children |
+| `geo` | `geo` | above + **`geo`** kind |
+| `text` | `text` | `x y text/w/h autoSize scale color size/fontSize font textAlign rotation opacity` |
+| `note` | `note` | `x y w h text scale color labelColor size font align verticalAlign growY url fontSizeAdjustment` |
+| `arrow` | `arrow` | `x y start end` (point or **ref**), `bend text kind color fill dash size font labelColor arrowheadStart arrowheadEnd labelPosition scale rotation opacity` |
+| `line` | `line` | `x y points[] color dash size spline scale rotation opacity` |
+| `draw` | `draw` | `x y segments[] color fill dash size scale isComplete isClosed isPen rotation opacity` |
+| `highlight` | `highlight` | `x y segments[] color size scale isComplete isPen rotation opacity` |
+| `frame` | `frame` | `name x y w h rotation opacity color` + children |
+| `group` | `group` | `x y rotation opacity` + children |
+| `image` | `image` | `x y w h src/url altText playing flipX flipY rotation opacity` |
+| `video` | `video` | `x y w h src/url altText playing autoplay time rotation opacity` |
+| `bookmark` | `bookmark` | `x y w h url rotation opacity` |
+| `embed` | `embed` | `x y w h url rotation opacity` |
+
+Shared on all tags: `x`, `y`, `rotation` (full precision degrees in source), `opacity`, `isLocked`, optional `meta` (JSON primitives merged into shape meta, never overwriting SoliDraw keys).
+
+### Arrow `ref` bindings
+
+Declare refs on target shapes, then point arrows at them:
+
+```tsx
+let a;
+let b;
+<rect ref={a} x={40} y={40} w={80} h={60} />
+<rect ref={b} x={200} y={40} w={80} h={60} />
+<arrow start={a} end={b} />
+```
+
+Code → canvas creates tldraw arrow **bindings**. Canvas → code: rebinding writes `start={refName}` / `end={refName}`; if the target had no ref, SoliDraw adds `let refName;` and `ref={refName}` on that element. Unbinding writes a `{x,y}` point literal.
+
+### Assets
+
+`image` / `video` use `src` (or `url`). Pasted or dropped files can be saved under `public/solidraw-assets/` via the dev API (`saveAsset`).
 
 ## Use it in a Solid project
 
@@ -20,109 +59,27 @@ import { defineConfig } from "vite";
 import solidraw from "vite-plugin-solidraw";
 
 export default defineConfig({
-  plugins: [solidraw({ entry: "src/App.tsx" })], // default entry: src/App.tsx
+  plugins: [solidraw({ entry: "src/App.tsx" })],
 });
 ```
 
-```tsx
-// src/App.tsx — the default export is the canvas scene
-import Badge from "./Badge";
-
-export default function App() {
-  return (
-    <frame name="Canvas" w={640} h={480}>
-      <rect x={80} y={100} w={200} h={110} r={16} color="blue" fill="semi" />
-      <text x={100} y={280} text="Hello SoliDraw" />
-      <Badge />
-    </frame>
-  );
-}
-```
-
-Run `vite` (or `vite dev`) and open the usual dev URL (`http://localhost:5173/`). No `index.html` is needed — the plugin serves the editor page. Do not add `vite-plugin-solid` yourself; `solidraw()` includes it, configured for the universal renderer.
-
-Canvas elements and how tldraw's UI maps onto their props:
-
-| Element | Props | tldraw |
-|---|---|---|
-| `frame` | `name x y w h rotation opacity` | frame shape (name = frame label) |
-| `rect` | `x y w h r rotation opacity color fill dash size` | custom `solidraw-rect` shape (rounded corners `r`); `color/fill/dash/size` are tldraw's default style props, so the style panel edits them like a geo rectangle |
-| `text` | `x y text color fontSize font textAlign rotation opacity` | text shape (`fontSize` = style-panel size) |
-
-Style values use tldraw's names (`color="red"`, `fill="solid"`, `dash="dashed"`, `size="l"`, …). Components, `For`, `Show`, signals etc. work as normal Solid code. Only literal props can be changed from the canvas: if you edit something whose prop is computed (`x={left * 2}`), the edit is refused and the canvas snaps back to what the source says. See `examples/basic/src/jsx.d.ts` for the JSX typings.
+See `examples/basic/src/jsx.d.ts` for full typings and `examples/basic/src/App.tsx` for a shape gallery.
 
 ## This repository
 
-A pnpm workspace:
-
 | Path | What |
 |------|------|
-| `packages/vite-plugin-solidraw/` | The plugin (`vite-plugin-solidraw`). |
-| `├─ src/index.ts` | Vite plugin: serves the editor page, `/__solidraw/api/*` middleware (source edits), HMR → `server.ws` custom events, scoped Solid compile. |
-| `├─ src/server/` | AST locate/patch/structure edits (`@babel/parser` + recast), structural ids, serialized atomic file store. |
-| `├─ src/renderer/` | Solid universal renderer → tldraw shapes, keyed in-place reconcile. |
-| `├─ src/client/` | `<Tldraw>` with its default UI, the `solidraw-rect` shape util, and the canvas→code bridge. Prebuilt by `build.mjs` (esbuild) into `dist/client.js`. |
-| `└─ test/` | Vitest unit tests. |
-| `examples/basic/` | A plain Solid project (`vite.config.ts` + `src/`) using the plugin via `workspace:*`. |
-| `e2e/` | Playwright tests against `vite dev` in `examples/basic`. |
+| `packages/vite-plugin-solidraw/` | Plugin, renderer, client, server AST tools |
+| `examples/basic/` | Demo Solid project |
+| `e2e/` | Playwright tests |
 
 ```bash
 pnpm install
-pnpm dev          # build the plugin, then vite dev in examples/basic → http://localhost:5173/
-pnpm test         # vitest unit tests
-pnpm build        # build the plugin (dist/)
-pnpm test:e2e     # build + Playwright (first time: pnpm exec playwright install chromium)
+pnpm dev          # plugin build + example → http://localhost:5173/
+pnpm test         # vitest
+pnpm build
+pnpm test:e2e
 pnpm typecheck
 ```
 
-E2E tests edit `examples/basic/src/*.tsx` on disk and restore them after each test; screenshots go to `$SOLIDRAW_ARTIFACTS` (default `/workspace/solidraw-artifacts`).
-
-## How it works
-
-```mermaid
-flowchart LR
-  subgraph vite [vite dev server]
-    Plugin[vite-plugin-solidraw]
-    Tag[transform: tag layout JSX with structural ids]
-    Solid[vite-plugin-solid universal → renderer]
-    API[/__solidraw/api middleware/]
-    Store[serialized atomic file store]
-    HMR[handleHotUpdate → ws solidraw:scene-changed]
-  end
-  subgraph page [browser: the dev URL]
-    UI[tldraw default UI]
-    R[Solid universal renderer]
-  end
-  Disk[(your src/*.tsx)]
-  Disk --> Tag --> Solid --> R --> UI
-  UI -->|patch / structure request| API --> Store --> Disk
-  Disk -->|watcher| HMR -->|import entry?t=| R
-```
-
-**Compilation.** The plugin adds `vite-plugin-solid` with `generate: "universal"` and `moduleName: "vite-plugin-solidraw/renderer"`, scoped to your project's `.tsx/.jsx` (never `node_modules` or the plugin). The React UI is precompiled with React's JSX runtime, so React and Solid JSX never meet in one compiler. The UI and your compiled scene import the same renderer module.
-
-**Code → canvas.** When a file in the scene's import graph changes, `handleHotUpdate`:
-1. parses the new content — if it doesn't parse, sends `solidraw:scene-error` (the canvas keeps the last good state and shows a banner) and stops;
-2. dedupes by content hash (duplicate watcher events, or a revert to what's shown, cause no reconcile);
-3. invalidates the changed module and its importers up to the entry, sends one `solidraw:scene-changed`, and returns `[]` so Vite does not fall back to a full reload.
-
-The client re-imports the entry (`?t=`), renders it into a fresh node tree, disposes the previous root and runs **one reconcile**: shapes are matched by key (and, for siblings renumbered by an insert/delete, by content signature), updated in place, and only new/removed nodes are created/deleted. Reconciles run as tldraw *remote* changes with history ignored, so they are never mistaken for user edits (no write-back loop) and don't enter undo. Edits to imported child component files work the same way.
-
-**Canvas → code.** User edits go to the middleware, which edits the file through a per-file queue: the edit is built from the latest on-disk content inside the lock, the result must parse, the write is atomic (temp file + rename), and unchanged content is not written. User changes in the tldraw store are collected per gesture and flushed once the pointer is up and no text is being edited, sending only the props that actually changed — one drag / one style-panel click / one text edit = one write. Prop patches are **text splices of just the attribute value** (your formatting and comments survive); inserts, deletes and z-order reorders are splices too. A shape drawn with a toolbar tool is provisional: it's replaced by the JSX-rendered shape (and selected) once the insert lands. The write then flows back through the HMR path above: exactly one reconcile per save.
-
-### Element identity: no ids in your source
-
-Earlier versions wrote a `data-solidraw-id="<uuid>"` attribute into every JSX element. That is gone. An element's id is now **structural** — its position in the file's tree of layout elements (`frame`/`rect`/`text`), e.g. `0`, `0.2`, `0.2.1` — computed by one function on the AST both by the Vite transform (which adds the id, file and location to the *compiled* module only) and by the server-side patcher (to find the element to edit). Shape keys are `file#id` (plus `~n` for repeated instances of a component).
-
-Structural ids are stable under prop edits, formatting changes, comments and edits elsewhere in the file — i.e. everything the canvas writes except structure changes. Insert/delete/reorder renumbers the later siblings; the reconciler then re-matches unchanged siblings by content signature, so their shapes are kept too. If you need a pinned identity you can still write `data-solidraw-id="hero"` by hand; it's honored but never inserted.
-
-## Known limitations
-
-- Canvas edits target literal props only; computed props are refused (canvas snaps back). Insert/reorder are refused when the parent has computed children (`{list.map(...)}`, `<For>`, `<Show>`…); z-order is applied among the parent's own literal `frame`/`rect`/`text` children (component children like `<Badge />` keep their place).
-- Only the rectangle, text and frame tools map to Solid elements; other tldraw shapes (draw, arrow, ellipse, note…) stay canvas-only and are not written to source. Geo shapes from the rectangle tool become `<rect>` (other geo kinds also become `<rect>`).
-- tldraw's "bring forward / send backward" only moves past *overlapping* shapes (tldraw behavior); "to front / to back" always reorders.
-- Duplicating (Ctrl+D) / copy-paste of mapped shapes is not synced to source yet.
-- Only one scene entry (`entry` option). Coordinates are relative to the parent frame.
-- Structural ids are per file; if two canvas edits race with a *structural* edit made in your editor before the canvas reconciles, the canvas edit could target the renumbered element. Prop-only edits are unaffected.
-- Toolbar create briefly shows the provisional tldraw shape until the JSX insert reconciles.
-- Dev server only: `vite build` of a SoliDraw project is not a supported workflow yet.
+Only **literal** props can be changed from the canvas; computed props are refused and the canvas snaps back.

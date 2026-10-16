@@ -2,7 +2,6 @@ import { useEffect, useState } from "react";
 import { Tldraw, type Editor } from "tldraw";
 import { getLastReconcileStats, mountScene, onReconcile, setEditor } from "vite-plugin-solidraw/renderer";
 import { wireCanvasToCode } from "./canvas-sync.ts";
-import { SolidrawRectUtil } from "./SolidrawRectUtil.tsx";
 import { exposeSolidrawSyncMetricsOnWindow, metrics } from "./solidraw-sync-metrics.ts";
 
 export type HotContext = {
@@ -14,8 +13,6 @@ export type SolidrawClientOptions = {
   loadScene: (t?: number) => Promise<{ default?: () => unknown }>;
   hot?: HotContext;
 };
-
-const SHAPE_UTILS = [SolidrawRectUtil];
 
 const errorStyle: React.CSSProperties = {
   position: "absolute",
@@ -106,7 +103,6 @@ export function DesignSurface({ options }: { options: SolidrawClientOptions }) {
   return (
     <div style={{ position: "fixed", inset: 0 }}>
       <Tldraw
-        shapeUtils={SHAPE_UTILS}
         onMount={(ed) => {
           setEditor(ed);
           const win = window as unknown as Record<string, unknown>;

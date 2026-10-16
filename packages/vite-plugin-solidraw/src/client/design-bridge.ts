@@ -78,6 +78,14 @@ export function moveJsxToParent(source: SolidrawSource, parent: SolidrawSource) 
   });
 }
 
+export function ensureRefOnShape(source: SolidrawSource) {
+  return callApi<StructureEditResult & { refName?: string }>("ensureRefOnShape", sourceArgs(source));
+}
+
+export function patchArrowTerminal(source: SolidrawSource, prop: "start" | "end", value: string) {
+  return callApi<StructureEditResult>("patchArrowTerminal", { ...sourceArgs(source), prop, value });
+}
+
 export function richTextToPlain(richText: unknown): string {
   if (!richText || typeof richText !== "object") return "";
   const doc = richText as { content?: Array<{ content?: Array<{ text?: string }> }> };

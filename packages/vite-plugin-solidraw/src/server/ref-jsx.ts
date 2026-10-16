@@ -1,0 +1,97 @@
+// @ts-nocheck
+import * as t from "@babel/types";
+import { findJsxElementPath, parseAst } from "./jsx-locator.ts";
+import { literalText } from "./patch-jsx.ts";
+
+export type RefPatchResult =
+  | { ok: true; content: string; refName: string }
+  | { ok: false; error: string; locked?: boolean };
+
+/** Ensure a layout element has `ref={name}` and `let name;` in the enclosing function. */
+export function ensureRefOnElement(
+  source: string,
+  line: number,
+  column: number,
+  stableId?: string,
+  preferredName?: string,
+): RefPatchResult {
+  const parsed = parseAst(source);
+  if (parsed.error) return { ok: false, error: parsed.error };
+  const elPath = findJsxElementPath(parsed.ast, { line, column, stableId });
+  if (!elPath) return { ok: false, error: "Element not found" };
+
+  const opening = elPath.node.openingElement;
+  for (const a of opening.attributes ?? []) {
+    if (t.isJSXAttribute(a) && t.isJSXIdentifier(a.name) && a.name.name === "ref") {
+      const refName = refIdentifierName(a);
+      if (refName) return { ok: true, content: source, refName };
+      return { ok: false, error: "ref is computed", locked: true };
+    }
+  }
+
+  const refName = preferredName ?? suggestRefName(opening);
+  let content = source;
+  const anchor = opening.attributes?.length ? opening.attributes[opening.attributes.length - 1].end : opening.name.end;
+  content = content.slice(0, anchor) + ` ref={${refName}}` + content.slice(anchor);
+
+  content = insertLetDeclaration(content, elPath, refName);
+  return { ok: true, content, refName };
+}
+
+function refIdentifierName(attr) {
+  if (!attr.value || !t.isJSXExpressionContainer(attr.value)) return null;
+  const e = attr.value.expression;
+  if (t.isIdentifier(e)) return e.name;
+  return null;
+}
+
+function suggestRefName(opening) {
+  const tag = t.isJSXIdentifier(opening.name) ? opening.name.name : "shape";
+  return `${tag}Ref`;
+}
+
+function insertLetDeclaration(source: string, elPath, name: string) {
+  let fnPath = elPath;
+  while (fnPath && fnPath.node?.type !== "FunctionDeclaration" && fnPath.node?.type !== "FunctionExpression" && fnPath.node?.type !== "ArrowFunctionExpression") {
+    fnPath = fnPath.parentPath;
+  }
+  if (!fnPath?.node?.body) return source;
+  const body = fnPath.node.body;
+  if (t.isBlockStatement(body)) {
+    const insertAt = body.body[0]?.start ?? body.start + 1;
+    return source.slice(0, insertAt) + `let ${name};\n  ` + source.slice(insertAt);
+  }
+  return source;
+}
+
+/** Patch arrow `start`/`end` to a ref identifier or point object literal. */
+export function patchArrowTerminal(
+  source: string,
+  line: number,
+  column: number,
+  prop: "start" | "end",
+  value: string,
+  stableId?: string,
+): RefPatchResult {
+  const parsed = parseAst(source);
+  if (parsed.error) return { ok: false, error: parsed.error };
+  const elPath = findJsxElementPath(parsed.ast, { line, column, stableId });
+  if (!elPath) return { ok: false, error: "Arrow element not found" };
+  const opening = elPath.node.openingElement;
+  const attrs = opening.attributes ?? [];
+  const attr = attrs.find((a) => t.isJSXAttribute(a) && t.isJSXIdentifier(a.name) && a.name.name === prop);
+  let expr: string;
+  if (value.startsWith("@ref:")) {
+    expr = value.slice(5);
+  } else {
+    expr = value.startsWith("{") ? value : `{${value}}`;
+  }
+  let next: string;
+  if (attr?.value) {
+    next = source.slice(0, attr.value.start) + (expr.startsWith("{") ? expr : `{${expr}}`) + source.slice(attr.value.end);
+  } else {
+    const anchor = attrs.length ? attrs[attrs.length - 1].end : opening.name.end;
+    next = source.slice(0, anchor) + ` ${prop}={${expr.startsWith("{") ? expr.slice(1, -1) : expr}}` + source.slice(anchor);
+  }
+  return { ok: true, content: next, refName: value.startsWith("@ref:") ? value.slice(5) : "" };
+}

@@ -3,22 +3,21 @@
  * through tldraw's default UI: select/drag/resize/rotate, style panel, text
  * editing, toolbar tools, delete, z-order actions) and turns them into source
  * edits. Code-driven reconciles are remote changes and never reach here.
- *
- * Changes are collected per gesture and flushed once the pointer is released
- * and no text is being edited, so one drag or one style click = one write.
  */
 import type { Editor, TLShape, TLShapeId } from "tldraw";
 import { onReconcile, reconcile } from "vite-plugin-solidraw/renderer";
 import {
   deleteJsxElement,
+  ensureRefOnShape,
   insertJsxChild,
   moveJsxToParent,
+  patchArrowTerminal,
   patchJsx,
   reorderJsxChildren,
-  richTextToPlain,
   type PatchProps,
   type SolidrawSource,
 } from "./design-bridge.ts";
+import { shapeToPatchProps, tagForNewShape } from "./shape-patch.ts";
 
 export function metaFromShape(meta: Record<string, unknown> | undefined): (SolidrawSource & { key: string }) | undefined {
   const key = meta?.solidrawKey;
@@ -32,46 +31,10 @@ export function metaFromShape(meta: Record<string, unknown> | undefined): (Solid
   };
 }
 
-const round = (n: number) => Math.round(n * 100) / 100;
-
-/** tldraw shape → the Solid props it corresponds to. */
-export function shapeToPatchProps(shape: TLShape): PatchProps {
-  const p = shape.props as Record<string, unknown>;
-  const props: PatchProps = {
-    x: round(shape.x),
-    y: round(shape.y),
-    rotation: Math.round((shape.rotation * 180) / Math.PI),
-    opacity: round(shape.opacity),
-  };
-  if (shape.type === "solidraw-rect" || shape.type === "geo") {
-    props.w = round(Number(p.w));
-    props.h = round(Number(p.h));
-    for (const k of ["color", "fill", "dash", "size"]) if (typeof p[k] === "string") props[k] = p[k] as string;
-    if (shape.type === "solidraw-rect") props.r = Number(p.r ?? 0);
-  } else if (shape.type === "frame") {
-    props.w = round(Number(p.w));
-    props.h = round(Number(p.h));
-    if (typeof p.name === "string") props.name = p.name;
-  } else if (shape.type === "text") {
-    props.text = richTextToPlain(p.richText);
-    if (typeof p.color === "string") props.color = p.color;
-    if (typeof p.size === "string") props.fontSize = p.size;
-    if (typeof p.font === "string") props.font = p.font;
-    if (typeof p.textAlign === "string") props.textAlign = p.textAlign;
-  }
-  return props;
-}
-
-function tagForNewShape(shape: TLShape): string | null {
-  if (shape.type === "geo" || shape.type === "solidraw-rect") return "rect";
-  if (shape.type === "frame") return "frame";
-  if (shape.type === "text") return "text";
-  return null;
-}
+export { shapeToPatchProps };
 
 const byIndex = (a: TLShape, b: TLShape) => (a.index < b.index ? -1 : a.index > b.index ? 1 : 0);
 
-/** Managed children of a parent that come from the parent's own file, in z-order. */
 function siblingKeys(editor: Editor, parentId: string, file: string): string[] {
   return editor
     .getCurrentPageShapes()
@@ -89,9 +52,17 @@ function nearestManagedParent(editor: Editor, shape: TLShape) {
     if (src) return src;
     pid = p.parentId;
   }
-  // Drawn on the page outside any frame: insert into the first root frame.
   const root = editor.getCurrentPageShapes().find((s) => s.meta?.solidrawTag === "frame" && s.parentId === editor.getCurrentPageId());
   return metaFromShape(root?.meta);
+}
+
+function stripDuplicateMeta(editor: Editor, shape: TLShape) {
+  const key = shape.meta?.solidrawKey;
+  if (typeof key !== "string" || !key) return false;
+  const clash = editor.getCurrentPageShapes().some((s) => s.id !== shape.id && s.meta?.solidrawKey === key);
+  if (!clash) return false;
+  editor.updateShape({ id: shape.id, type: shape.type, meta: {} });
+  return true;
 }
 
 export function wireCanvasToCode(editor: Editor) {
@@ -100,6 +71,7 @@ export function wireCanvasToCode(editor: Editor) {
   const deletes = new Map<TLShapeId, SolidrawSource>();
   const reparents = new Map<TLShapeId, { source: SolidrawSource; originalParent: string }>();
   const reorderParents = new Set<string>();
+  const bindingDirty = new Set<TLShapeId>();
   let selectAfterReconcile: string | null = null;
   let timer: ReturnType<typeof setTimeout> | null = null;
   let flushing = false;
@@ -137,7 +109,7 @@ export function wireCanvasToCode(editor: Editor) {
   editor.sideEffects.registerBeforeChangeHandler("shape", (prev, next, source) => {
     if (source !== "user") return next;
     const src = metaFromShape(next.meta);
-    if (src && !patches.has(next.id)) patches.set(next.id, { source: src, original: shapeToPatchProps(prev) });
+    if (src && !patches.has(next.id)) patches.set(next.id, { source: src, original: shapeToPatchProps(prev, editor) });
     if (src && prev.parentId !== next.parentId && !reparents.has(next.id)) {
       reparents.set(next.id, { source: src, originalParent: String(prev.parentId) });
     }
@@ -150,20 +122,43 @@ export function wireCanvasToCode(editor: Editor) {
   });
 
   editor.sideEffects.registerAfterCreateHandler("shape", (shape, source) => {
-    if (source !== "user" || metaFromShape(shape.meta) || !tagForNewShape(shape)) return;
+    if (source !== "user") return;
+    if (stripDuplicateMeta(editor, shape)) {
+      creates.add(shape.id);
+      schedule();
+      return;
+    }
+    if (metaFromShape(shape.meta) || !tagForNewShape(shape)) return;
     creates.add(shape.id);
     schedule();
   });
 
   editor.sideEffects.registerBeforeDeleteHandler("shape", (shape, source) => {
     if (source !== "user") return;
-    if (creates.delete(shape.id)) return; // e.g. an empty text the user abandoned
+    if (creates.delete(shape.id)) return;
     const src = metaFromShape(shape.meta);
     if (src) {
       deletes.set(shape.id, src);
       patches.delete(shape.id);
       schedule(0);
     }
+  });
+
+  editor.sideEffects.registerAfterCreateHandler("binding", (binding, source) => {
+    if (source !== "user" || binding.type !== "arrow") return;
+    bindingDirty.add(binding.fromId);
+    schedule();
+  });
+  editor.sideEffects.registerBeforeDeleteHandler("binding", (binding, source) => {
+    if (source !== "user" || binding.type !== "arrow") return;
+    bindingDirty.add(binding.fromId);
+    schedule();
+  });
+  editor.sideEffects.registerBeforeChangeHandler("binding", (_prev, next, source) => {
+    if (source !== "user" || next.type !== "arrow") return next;
+    bindingDirty.add(next.fromId);
+    schedule();
+    return next;
   });
 
   editor.on("event", (info) => {
@@ -180,22 +175,48 @@ export function wireCanvasToCode(editor: Editor) {
       }
     };
     try {
-      // 1. Prop patches (only props that actually changed in this gesture).
       const ps = [...patches.entries()];
       patches.clear();
       for (const [id, { source, original }] of ps) {
         const shape = editor.getShape(id);
         if (!shape) continue;
-        const now = shapeToPatchProps(shape);
+        const now = shapeToPatchProps(shape, editor);
         const changed: PatchProps = {};
         for (const [k, v] of Object.entries(now)) if (original[k] !== v) changed[k] = v;
         if (Object.keys(changed).length) check(await patchJsx(source, changed));
       }
-      // 2. Deletes.
+
+      const bd = [...bindingDirty];
+      bindingDirty.clear();
+      for (const arrowId of bd) {
+        const shape = editor.getShape(arrowId);
+        const src = metaFromShape(shape?.meta);
+        if (!shape || !src || shape.type !== "arrow") continue;
+        const now = shapeToPatchProps(shape, editor);
+        for (const term of ["start", "end"] as const) {
+          const v = now[term];
+          if (v == null) continue;
+          if (typeof v === "string" && v.startsWith("@needref:")) {
+            const targetKey = v.slice(9);
+            const target = editor.getCurrentPageShapes().find((s) => s.meta?.solidrawKey === targetKey);
+            const tsrc = metaFromShape(target?.meta);
+            if (tsrc) {
+              const refRes = await ensureRefOnShape(tsrc);
+              check(refRes);
+              if (refRes.ok && refRes.refName) {
+                check(await patchArrowTerminal(src, term, `@ref:${refRes.refName}`));
+              }
+            }
+          } else {
+            check(await patchArrowTerminal(src, term, String(v)));
+          }
+        }
+      }
+
       const ds = [...deletes.values()];
       deletes.clear();
       for (const src of ds) check(await deleteJsxElement(src));
-      // 3. Z-order (bring forward / send backward / to front / to back).
+
       const rs = [...reorderParents];
       reorderParents.clear();
       for (const parentId of rs) {
@@ -207,7 +228,7 @@ export function wireCanvasToCode(editor: Editor) {
         check(await reorderJsxChildren(psrc, keys));
       }
       orderSnapshot.clear();
-      // 4. Reparent into another frame.
+
       const ms = [...reparents.entries()];
       reparents.clear();
       for (const [id, { source, originalParent }] of ms) {
@@ -217,14 +238,14 @@ export function wireCanvasToCode(editor: Editor) {
         if (parentSrc) check(await moveJsxToParent(source, parentSrc));
         else refused = true;
       }
-      // 5. New shapes from the default toolbar tools → JSX inserts.
+
       const cs = [...creates];
       creates.clear();
       for (const id of cs) {
         const shape = editor.getShape(id);
         if (!shape) continue;
         const tag = tagForNewShape(shape)!;
-        const props = shapeToPatchProps(shape);
+        const props = shapeToPatchProps(shape, editor);
         if (!props.rotation) delete props.rotation;
         if (props.opacity === 1) delete props.opacity;
         if (tag === "text" && !String(props.text ?? "").trim()) continue;
@@ -234,15 +255,12 @@ export function wireCanvasToCode(editor: Editor) {
         check(res);
         if (res.ok) {
           if (res.stableId) selectAfterReconcile = `${parent.file}#${res.stableId}`;
-          // The JSX element (rendered by the next reconcile) replaces the provisional shape.
           editor.run(() => editor.deleteShapes([id]), { history: "ignore" });
         }
       }
     } finally {
       flushing = false;
     }
-    // Something could not be expressed in source (computed prop, locked parent…):
-    // snap the canvas back to what the source says.
     if (refused) reconcile("restore");
   }
 }

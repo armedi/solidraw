@@ -1,5 +1,6 @@
 import path from "node:path";
 import { patchJsxAttribute } from "./patch-jsx.ts";
+import { ensureRefOnElement, patchArrowTerminal as patchArrowTerminalAst } from "./ref-jsx.ts";
 import {
   deleteJsxElement,
   insertJsxChild,
@@ -7,6 +8,7 @@ import {
   reorderJsxChildrenByKeys,
 } from "./jsx-structure.ts";
 import { commitSource, type BuildResult } from "./file-store.ts";
+import { saveAssetFile } from "./save-asset.ts";
 
 type Req = Record<string, any>;
 export type ApiContext = { root: string; log: (msg: string) => void; onWrite?: (file: string) => void };
@@ -60,6 +62,21 @@ export const api = {
   moveJsxToParent(ctx: ApiContext, r: Req) {
     return mutate(ctx, r.file, (cur) =>
       moveJsxToParent(cur, r.line, r.column, r.parentLine, r.parentColumn, r.stableId, r.parentStableId) as never);
+  },
+  ensureRefOnShape(ctx: ApiContext, r: Req) {
+    return mutate(ctx, r.file, (cur) => ensureRefOnElement(cur, r.line, r.column, r.stableId) as never);
+  },
+  patchArrowTerminal(ctx: ApiContext, r: Req) {
+    return mutate(ctx, r.file, (cur) => patchArrowTerminalAst(cur, r.line, r.column, r.prop, r.value, r.stableId) as never);
+  },
+  async saveAsset(ctx: ApiContext, r: Req) {
+    try {
+      const out = await saveAssetFile(ctx.root, String(r.fileName ?? "paste.png"), String(r.data ?? ""));
+      ctx.onWrite?.(path.join(ctx.root, "public", "solidraw-assets"));
+      return { ok: true as const, ...out };
+    } catch (e) {
+      return { ok: false as const, error: e instanceof Error ? e.message : String(e) };
+    }
   },
 };
 

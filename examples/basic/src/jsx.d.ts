@@ -1,49 +1,165 @@
 import "solid-js";
 
+type SolidrawStyleColor =
+  | "black"
+  | "grey"
+  | "light-violet"
+  | "violet"
+  | "blue"
+  | "light-blue"
+  | "yellow"
+  | "orange"
+  | "green"
+  | "light-green"
+  | "light-red"
+  | "red"
+  | "white";
+
+type GeoKind =
+  | "rectangle"
+  | "ellipse"
+  | "triangle"
+  | "diamond"
+  | "pentagon"
+  | "hexagon"
+  | "octagon"
+  | "star"
+  | "rhombus"
+  | "rhombus-2"
+  | "oval"
+  | "trapezoid"
+  | "heart"
+  | "cloud"
+  | "x-box"
+  | "check-box"
+  | "arrow-up"
+  | "arrow-down"
+  | "arrow-left"
+  | "arrow-right";
+
+type LayoutCommon = {
+  x?: number;
+  y?: number;
+  rotation?: number;
+  opacity?: number;
+  isLocked?: boolean;
+  meta?: Record<string, unknown>;
+  ref?: unknown;
+  "data-solidraw-id"?: string;
+};
+
+type BoxProps = LayoutCommon & {
+  w?: number;
+  h?: number;
+  width?: number;
+  height?: number;
+};
+
+type GeoProps = BoxProps & {
+  geo?: GeoKind;
+  color?: SolidrawStyleColor | string;
+  labelColor?: SolidrawStyleColor | string;
+  fill?: "none" | "semi" | "solid" | "pattern" | "fill";
+  dash?: "draw" | "solid" | "dashed" | "dotted";
+  size?: "s" | "m" | "l" | "xl";
+  font?: "draw" | "sans" | "serif" | "mono";
+  align?: "start" | "middle" | "end" | "start-legacy" | "end-legacy" | "middle-legacy";
+  verticalAlign?: "start" | "middle" | "end";
+  growY?: number;
+  scale?: number;
+  url?: string;
+  text?: string;
+  /** @deprecated Native tldraw geo has no corner radius; ignored at render time. */
+  r?: number;
+};
+
+type TextProps = LayoutCommon & {
+  w?: number;
+  text?: string;
+  color?: SolidrawStyleColor | string;
+  fontSize?: "s" | "m" | "l" | "xl" | string;
+  size?: "s" | "m" | "l" | "xl" | string;
+  font?: "draw" | "sans" | "serif" | "mono";
+  textAlign?: "start" | "middle" | "end" | "start-legacy" | "end-legacy";
+  scale?: number;
+  autoSize?: boolean;
+  children?: unknown;
+};
+
 declare module "solid-js" {
   namespace JSX {
     interface IntrinsicElements {
-      rect: {
-        x?: number;
-        y?: number;
+      geo: GeoProps & { children?: unknown };
+      rect: GeoProps;
+      ellipse: GeoProps;
+      triangle: GeoProps;
+      diamond: GeoProps;
+      star: GeoProps;
+      text: TextProps;
+      note: TextProps &
+        BoxProps & {
+          labelColor?: SolidrawStyleColor | string;
+          fontSizeAdjustment?: number;
+        };
+      arrow: LayoutCommon & {
+        start?: { x: number; y: number } | unknown;
+        end?: { x: number; y: number } | unknown;
+        bend?: number;
+        text?: string;
+        label?: string;
+        kind?: "arc" | "elbow";
+        color?: SolidrawStyleColor | string;
+        labelColor?: SolidrawStyleColor | string;
+        fill?: string;
+        dash?: string;
+        size?: string;
+        font?: string;
+        arrowheadStart?: string;
+        arrowheadEnd?: string;
+        startHead?: string;
+        endHead?: string;
+        labelPosition?: number;
+        scale?: number;
+      };
+      line: LayoutCommon & {
         w?: number;
         h?: number;
-        width?: number;
-        height?: number;
-        rotation?: number;
-        opacity?: number;
-        r?: number;
+        color?: string;
+        dash?: string;
+        size?: string;
+        spline?: "line" | "cubic";
+        scale?: number;
+        points?: Array<{ x: number; y: number }>;
+      };
+      draw: LayoutCommon & {
         color?: string;
         fill?: string;
         dash?: string;
-        stroke?: string;
-        size?: "s" | "m" | "l" | "xl";
-        "data-solidraw-id"?: string;
-      };
-      text: {
-        x?: number;
-        y?: number;
-        text?: string;
-        rotation?: number;
-        opacity?: number;
-        color?: string;
-        fontSize?: string;
         size?: string;
-        font?: "draw" | "sans" | "serif" | "mono";
-        textAlign?: "start" | "middle" | "end";
-        "data-solidraw-id"?: string;
+        scale?: number;
+        isComplete?: boolean;
+        isClosed?: boolean;
+        isPen?: boolean;
+        segments?: unknown[];
       };
-      frame: {
+      highlight: LayoutCommon & {
+        color?: string;
+        size?: string;
+        scale?: number;
+        isComplete?: boolean;
+        isPen?: boolean;
+        segments?: unknown[];
+      };
+      frame: BoxProps & {
         name?: string;
-        x?: number;
-        y?: number;
-        w?: number;
-        h?: number;
-        rotation?: number;
-        opacity?: number;
-        "data-solidraw-id"?: string;
+        color?: SolidrawStyleColor | string;
         children?: unknown;
       };
+      group: LayoutCommon & { children?: unknown };
+      image: BoxProps & { src?: string; url?: string; altText?: string; playing?: boolean; flipX?: boolean; flipY?: boolean };
+      video: BoxProps & { src?: string; url?: string; altText?: string; playing?: boolean; autoplay?: boolean; time?: number };
+      bookmark: BoxProps & { url?: string };
+      embed: BoxProps & { url?: string };
     }
   }
 }

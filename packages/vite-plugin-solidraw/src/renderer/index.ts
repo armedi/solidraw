@@ -9,8 +9,11 @@
  * (no canvas → code write-back loop) and never enter the undo stack.
  */
 import { createRenderer } from "solid-js/universal";
-import { getIndicesBetween, toRichText, type Editor, type IndexKey, type TLShape, type TLShapeId } from "tldraw";
+import { getIndicesBetween, type Editor, type IndexKey, type TLShape, type TLShapeId } from "tldraw";
+import { syncArrowBindings } from "./arrow-bindings.ts";
+import { shapeRecord, signature } from "./shape-props.ts";
 import { buildPlan, shapeTypeForElement, textOf, type PlanEntry, type ReconcileStats, type SolidrawNode } from "./reconcile.ts";
+import { tagToTldrawType } from "../shared/shapes.ts";
 
 export type { ReconcileStats, SolidrawNode };
 export { buildPlan, shapeTypeForElement };
@@ -46,95 +49,6 @@ function scheduleReconcile() {
   });
 }
 
-function num(v: unknown, fallback: number) {
-  const n = Number(v);
-  return v == null || Number.isNaN(n) ? fallback : n;
-}
-
-function metaFor(entry: PlanEntry) {
-  const n = entry.node;
-  const [line, column] = String(n.props["data-solidraw-loc"] ?? "0:0").split(":").map(Number);
-  return {
-    solidrawKey: entry.key,
-    solidrawStableId: entry.sourceId,
-    solidrawFile: entry.file,
-    solidrawLine: line || 0,
-    solidrawColumn: column || 0,
-    solidrawTag: n.type.toLowerCase(),
-    solidrawName: String(n.props.name ?? textOf(n) ?? ""),
-    solidrawRadius: num(n.props.r, 0),
-    solidrawSig: signature(entry),
-  };
-}
-
-function shapeRecord(entry: PlanEntry, parentId: TLShapeId, existing?: TLShape) {
-  const n = entry.node;
-  const p = n.props;
-  const type = shapeTypeForElement(n.type)!;
-  const prev = (existing?.props ?? {}) as Record<string, unknown>;
-  const base = {
-    type,
-    parentId,
-    x: num(p.x, 0),
-    y: num(p.y, 0),
-    rotation: num(p.rotation, 0) * (Math.PI / 180),
-    opacity: Math.max(0, Math.min(1, num(p.opacity, 1))),
-    meta: metaFor(entry),
-  };
-  let props: Record<string, unknown>;
-  if (type === "solidraw-rect") {
-    props = {
-      ...prev,
-      w: num(p.w ?? p.width, 120),
-      h: num(p.h ?? p.height, 80),
-      r: num(p.r, 0),
-      color: pick(p.color, COLORS, "blue"),
-      fill: pick(p.fill, FILLS, "semi"),
-      dash: pick(p.dash ?? p.stroke, DASHES, "draw"),
-      size: pick(p.size, SIZES, "m"),
-    };
-  } else if (type === "text") {
-    props = {
-      ...(existing ? prev : { w: 200, autoSize: true, scale: 1 }),
-      richText: toRichText(textOf(n) || (existing ? "" : "Text")),
-      color: pick(p.color, COLORS, "blue"),
-      size: pick(p.fontSize ?? p.size, SIZES, "m"),
-      font: pick(p.font, FONTS, "draw"),
-      textAlign: pick(p.textAlign, ALIGNS, "start"),
-    };
-  } else {
-    props = {
-      ...(existing ? prev : { color: "black" }),
-      w: num(p.w ?? p.width, 400),
-      h: num(p.h ?? p.height, 300),
-      name: String(p.name ?? "Frame"),
-    };
-  }
-  return { ...base, props };
-}
-
-/** Content signature: tag + file + literal props (excluding ids/locations). */
-function signature(entry: PlanEntry): string {
-  const props: Record<string, unknown> = {};
-  for (const [k, v] of Object.entries(entry.node.props)) {
-    if (k === "data-solidraw-id" || k === "data-solidraw-loc") continue;
-    props[k] = v;
-  }
-  return JSON.stringify([entry.node.type, entry.file, props, textOf(entry.node)]);
-}
-
-const COLORS = ["black", "grey", "light-violet", "violet", "blue", "light-blue", "yellow", "orange", "green", "light-green", "light-red", "red", "white"];
-const FILLS = ["none", "semi", "solid", "pattern", "fill"];
-const DASHES = ["draw", "solid", "dashed", "dotted"];
-const SIZES = ["s", "m", "l", "xl"];
-const FONTS = ["draw", "sans", "serif", "mono"];
-const ALIGNS = ["start", "middle", "end"];
-/** tldraw validates style props; map anything else to a sane default. */
-function pick(v: unknown, allowed: string[], fallback: string) {
-  const s = String(v ?? "");
-  return allowed.includes(s) ? s : fallback;
-}
-
 function sameJson(a: unknown, b: unknown) {
   return JSON.stringify(a) === JSON.stringify(b);
 }
@@ -160,7 +74,14 @@ export function reconcile(reason = "manual"): ReconcileStats | null {
     matched.set(entry, shape);
     existing.delete(String(shape.meta?.solidrawKey));
   };
-  const typeOk = (entry: PlanEntry, s: TLShape | undefined) => !!s && s.type === shapeTypeForElement(entry.node.type);
+  const typeOk = (entry: PlanEntry, s: TLShape | undefined) => {
+    if (!s) return false;
+    const want = tagToTldrawType(entry.node.type);
+    if (s.type === want) return true;
+    // Legacy canvas shapes from older SoliDraw builds.
+    if (want === "geo" && s.type === "solidraw-rect") return true;
+    return false;
+  };
   // 1. Same key and unchanged content.
   for (const entry of plan) {
     const prev = existing.get(entry.key);
@@ -199,12 +120,20 @@ export function reconcile(reason = "manual"): ReconcileStats | null {
       for (const entry of plan) {
         const parentId = entry.parentKey ? keyToShapeId.get(entry.parentKey) ?? pageId : pageId;
         const prev = matched.get(entry);
-        const rec = shapeRecord(entry, parentId, prev);
-        if (prev) {
+        const raw = shapeRecord(entry, parentId, prev);
+        const { _sig: _s, _arrowTerminals: _a, ...rec } = raw as typeof raw & { _sig?: string; _arrowTerminals?: unknown };
+        if (prev && prev.type === "solidraw-rect" && rec.type === "geo") {
+          editor.deleteShapes([prev.id]);
+          const id = `shape:solidraw-${crypto.randomUUID()}` as TLShapeId;
+          editor.createShape({ id, ...rec } as never);
+          entry.node.shapeId = id;
+          stats.created++;
+        } else if (prev) {
           if (prev.parentId !== parentId) editor.reparentShapes([prev.id], parentId);
           const cur = editor.getShape(prev.id)!;
           if (
             cur.x !== rec.x || cur.y !== rec.y || cur.rotation !== rec.rotation || cur.opacity !== rec.opacity ||
+            cur.isLocked !== rec.isLocked ||
             !sameJson(cur.props, rec.props) || !sameJson(cur.meta, rec.meta)
           ) {
             editor.updateShape({ id: prev.id, ...rec } as never);
@@ -239,6 +168,7 @@ export function reconcile(reason = "manual"): ReconcileStats | null {
         editor.updateShapes(shapes.map((s, i) => ({ id: s.id, type: s.type, index: indices[i] })) as never);
         stats.reordered++;
       }
+      syncArrowBindings(editor, plan, keyToShapeId);
     }, { history: "ignore" });
   });
 

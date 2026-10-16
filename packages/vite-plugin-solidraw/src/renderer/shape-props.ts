@@ -1,0 +1,307 @@
+/** Map Solid layout nodes ↔ tldraw shape records (props + meta). */
+import { toRichText, type TLShape } from "tldraw";
+import type { PlanEntry, SolidrawNode } from "./reconcile.ts";
+import { textOf } from "./reconcile.ts";
+import {
+  ARROW_HEADS,
+  ARROW_KINDS,
+  GEO_KINDS,
+  LINE_SPLINES,
+  geoKindForTag,
+  pickStyle,
+  STYLE_ALIGNS,
+  STYLE_COLORS,
+  STYLE_DASHES,
+  STYLE_FILLS,
+  STYLE_FONTS,
+  STYLE_SIZES,
+  STYLE_TEXT_ALIGNS,
+  STYLE_VERTICAL_ALIGNS,
+  tagToTldrawType,
+} from "../shared/shapes.ts";
+
+export function num(v: unknown, fallback: number) {
+  const n = Number(v);
+  return v == null || Number.isNaN(n) ? fallback : n;
+}
+
+export function isSolidrawNode(v: unknown): v is SolidrawNode {
+  return !!v && typeof v === "object" && "type" in v && "props" in v && Array.isArray((v as SolidrawNode).children);
+}
+
+export function isPoint(v: unknown): v is { x: number; y: number } {
+  return !!v && typeof v === "object" && "x" in v && "y" in v && !("type" in v);
+}
+
+function jsonMeta(raw: unknown): Record<string, string | number | boolean> {
+  const out: Record<string, string | number | boolean> = {};
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return out;
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    if (typeof v === "string" || typeof v === "number" || typeof v === "boolean") out[k] = v;
+  }
+  return out;
+}
+
+export function metaFor(entry: PlanEntry, sig: string) {
+  const n = entry.node;
+  const [line, column] = String(n.props["data-solidraw-loc"] ?? "0:0").split(":").map(Number);
+  const refName = n.props["data-solidraw-ref"];
+  const meta: Record<string, string | number | boolean> = {
+    solidrawKey: entry.key,
+    solidrawStableId: entry.sourceId,
+    solidrawFile: entry.file,
+    solidrawLine: line || 0,
+    solidrawColumn: column || 0,
+    solidrawTag: n.type.toLowerCase(),
+    solidrawName: String(n.props.name ?? textOf(n) ?? ""),
+    solidrawSig: sig,
+    ...jsonMeta(n.props.meta),
+  };
+  if (typeof refName === "string" && refName) meta.solidrawRef = refName;
+  return meta;
+}
+
+export function signature(entry: PlanEntry): string {
+  const props: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(entry.node.props)) {
+    if (k.startsWith("data-solidraw")) continue;
+    if (k === "ref") continue;
+    props[k] = isSolidrawNode(v) ? `@ref:${nodeSourceKey(v)}` : v;
+  }
+  return JSON.stringify([entry.node.type, entry.file, props, textOf(entry.node)]);
+}
+
+function nodeSourceKey(n: SolidrawNode): string {
+  const id = n.props["data-solidraw-id"];
+  const file = n.props["data-solidraw-file"];
+  return typeof id === "string" && typeof file === "string" ? `${file}#${id}` : n.type;
+}
+
+function styleProps(p: Record<string, unknown>, prev: Record<string, unknown>, keys: string[]) {
+  const out: Record<string, unknown> = {};
+  for (const k of keys) {
+    if (p[k] != null) out[k] = pickStyle(p[k], STYLE_COLORS, String(prev[k] ?? "blue"));
+  }
+  return out;
+}
+
+function commonStyle(p: Record<string, unknown>, prev: Record<string, unknown>) {
+  return {
+    color: pickStyle(p.color, STYLE_COLORS, String(prev.color ?? "blue")),
+    fill: pickStyle(p.fill, STYLE_FILLS, String(prev.fill ?? "none")),
+    dash: pickStyle(p.dash ?? p.stroke, STYLE_DASHES, String(prev.dash ?? "draw")),
+    size: pickStyle(p.size, STYLE_SIZES, String(prev.size ?? "m")),
+  };
+}
+
+function geoProps(n: SolidrawNode, prev: Record<string, unknown>) {
+  const p = n.props;
+  const tag = n.type.toLowerCase();
+  const geo =
+    geoKindForTag(tag) ??
+    pickStyle(p.geo, GEO_KINDS as unknown as string[], String(prev.geo ?? "rectangle"));
+  const rich =
+    p.richText != null
+      ? (typeof p.richText === "object" ? p.richText : toRichText(String(p.richText)))
+      : textOf(n)
+        ? toRichText(textOf(n))
+        : prev.richText ?? toRichText("");
+  return {
+    geo,
+    w: num(p.w ?? p.width, Number(prev.w ?? 120)),
+    h: num(p.h ?? p.height, Number(prev.h ?? 80)),
+    growY: num(p.growY, Number(prev.growY ?? 0)),
+    scale: num(p.scale, Number(prev.scale ?? 1)),
+    url: String(p.url ?? prev.url ?? ""),
+    labelColor: pickStyle(p.labelColor, STYLE_COLORS, String(prev.labelColor ?? "black")),
+    font: pickStyle(p.font, STYLE_FONTS, String(prev.font ?? "draw")),
+    align: pickStyle(p.align, STYLE_ALIGNS, String(prev.align ?? "middle")),
+    verticalAlign: pickStyle(p.verticalAlign, STYLE_VERTICAL_ALIGNS, String(prev.verticalAlign ?? "middle")),
+    richText: rich,
+    ...commonStyle(p, prev),
+  };
+}
+
+function linePointsFromProp(p: Record<string, unknown>, prev: Record<string, unknown>) {
+  if (Array.isArray(p.points)) {
+    const pts: Record<string, { id: string; index: string; x: number; y: number }> = {};
+    let i = 0;
+    for (const pt of p.points) {
+      if (!isPoint(pt)) continue;
+      i++;
+      const id = `a${i}`;
+      pts[id] = { id, index: id as never, x: num(pt.x, 0), y: num(pt.y, 0) };
+    }
+    if (i >= 2) return pts;
+  }
+  return (prev.points as Record<string, unknown>) ?? {};
+}
+
+function drawSegmentsFromProp(p: Record<string, unknown>, prev: Record<string, unknown>) {
+  if (Array.isArray(p.segments)) return p.segments;
+  return prev.segments ?? [];
+}
+
+export function shapeRecord(entry: PlanEntry, parentId: string, existing?: TLShape) {
+  const n = entry.node;
+  const p = n.props;
+  const type = tagToTldrawType(n.type)!;
+  const prev = (existing?.props ?? {}) as Record<string, unknown>;
+  const sig = signature(entry);
+  const base = {
+    type,
+    parentId,
+    x: num(p.x, 0),
+    y: num(p.y, 0),
+    rotation: num(p.rotation, 0) * (Math.PI / 180),
+    opacity: Math.max(0, Math.min(1, num(p.opacity, 1))),
+    isLocked: Boolean(p.isLocked ?? existing?.isLocked ?? false),
+    meta: metaFor(entry, sig),
+  };
+
+  let props: Record<string, unknown>;
+  switch (type) {
+    case "geo":
+      props = geoProps(n, prev);
+      break;
+    case "text":
+      props = {
+        ...(existing ? prev : { w: 200, autoSize: true, scale: 1 }),
+        richText: toRichText(textOf(n) || (existing ? "" : "Text")),
+        color: pickStyle(p.color, STYLE_COLORS, String(prev.color ?? "blue")),
+        size: pickStyle(p.fontSize ?? p.size, STYLE_SIZES, String(prev.size ?? "m")),
+        font: pickStyle(p.font, STYLE_FONTS, String(prev.font ?? "draw")),
+        textAlign: pickStyle(p.textAlign, STYLE_TEXT_ALIGNS, String(prev.textAlign ?? "start")),
+        scale: num(p.scale, Number(prev.scale ?? 1)),
+        w: num(p.w ?? p.width, Number(prev.w ?? 200)),
+        autoSize: p.autoSize != null ? Boolean(p.autoSize) : prev.autoSize ?? true,
+      };
+      break;
+    case "note":
+      props = {
+        ...(existing ? prev : { scale: 1, growY: 0 }),
+        richText: toRichText(textOf(n) || String(p.text ?? "")),
+        color: pickStyle(p.color, STYLE_COLORS, String(prev.color ?? "yellow")),
+        labelColor: pickStyle(p.labelColor, STYLE_COLORS, String(prev.labelColor ?? "black")),
+        size: pickStyle(p.size, STYLE_SIZES, String(prev.size ?? "m")),
+        font: pickStyle(p.font, STYLE_FONTS, String(prev.font ?? "draw")),
+        align: pickStyle(p.align, STYLE_ALIGNS, String(prev.align ?? "middle")),
+        verticalAlign: pickStyle(p.verticalAlign, STYLE_VERTICAL_ALIGNS, String(prev.verticalAlign ?? "middle")),
+        growY: num(p.growY, Number(prev.growY ?? 0)),
+        url: String(p.url ?? prev.url ?? ""),
+        scale: num(p.scale, Number(prev.scale ?? 1)),
+        fontSizeAdjustment: num(p.fontSizeAdjustment, Number(prev.fontSizeAdjustment ?? 0)),
+      };
+      break;
+    case "arrow": {
+      const start = isSolidrawNode(p.start) ? { x: 0, y: 0 } : isPoint(p.start) ? p.start : (prev.start as { x: number; y: number }) ?? { x: 0, y: 0 };
+      const end = isSolidrawNode(p.end) ? { x: 100, y: 0 } : isPoint(p.end) ? p.end : (prev.end as { x: number; y: number }) ?? { x: 100, y: 0 };
+      props = {
+        ...(existing ? prev : { scale: 1, bend: 0, labelPosition: 0.5, elbowMidPoint: 0.5 }),
+        kind: pickStyle(p.kind, ARROW_KINDS as unknown as string[], String(prev.kind ?? "arc")),
+        start: { x: num(start.x, 0), y: num(start.y, 0) },
+        end: { x: num(end.x, 100), y: num(end.y, 0) },
+        bend: num(p.bend, Number(prev.bend ?? 0)),
+        text: String(p.text ?? p.label ?? prev.text ?? ""),
+        labelPosition: num(p.labelPosition, Number(prev.labelPosition ?? 0.5)),
+        elbowMidPoint: num(p.elbowMidPoint, Number(prev.elbowMidPoint ?? 0.5)),
+        arrowheadStart: pickStyle(p.arrowheadStart ?? p.startHead, ARROW_HEADS as unknown as string[], String(prev.arrowheadStart ?? "none")),
+        arrowheadEnd: pickStyle(p.arrowheadEnd ?? p.endHead, ARROW_HEADS as unknown as string[], String(prev.arrowheadEnd ?? "arrow")),
+        font: pickStyle(p.font, STYLE_FONTS, String(prev.font ?? "draw")),
+        labelColor: pickStyle(p.labelColor, STYLE_COLORS, String(prev.labelColor ?? "black")),
+        scale: num(p.scale, Number(prev.scale ?? 1)),
+        ...commonStyle(p, prev),
+      };
+      break;
+    }
+    case "line":
+      props = {
+        ...(existing ? prev : { scale: 1 }),
+        spline: pickStyle(p.spline, LINE_SPLINES as unknown as string[], String(prev.spline ?? "line")),
+        points: linePointsFromProp(p, prev),
+        scale: num(p.scale, Number(prev.scale ?? 1)),
+        color: pickStyle(p.color, STYLE_COLORS, String(prev.color ?? "black")),
+        dash: pickStyle(p.dash, STYLE_DASHES, String(prev.dash ?? "draw")),
+        size: pickStyle(p.size, STYLE_SIZES, String(prev.size ?? "m")),
+      };
+      break;
+    case "draw":
+      props = {
+        ...(existing ? prev : { scale: 1, isComplete: true, isClosed: false, isPen: false }),
+        segments: drawSegmentsFromProp(p, prev),
+        scale: num(p.scale, Number(prev.scale ?? 1)),
+        isComplete: p.isComplete != null ? Boolean(p.isComplete) : prev.isComplete ?? true,
+        isClosed: Boolean(p.isClosed ?? prev.isClosed ?? false),
+        isPen: Boolean(p.isPen ?? prev.isPen ?? false),
+        ...commonStyle(p, prev),
+      };
+      break;
+    case "highlight":
+      props = {
+        ...(existing ? prev : { scale: 1, isComplete: true, isPen: false }),
+        segments: drawSegmentsFromProp(p, prev),
+        scale: num(p.scale, Number(prev.scale ?? 1)),
+        isComplete: p.isComplete != null ? Boolean(p.isComplete) : prev.isComplete ?? true,
+        isPen: Boolean(p.isPen ?? prev.isPen ?? false),
+        color: pickStyle(p.color, STYLE_COLORS, String(prev.color ?? "yellow")),
+        size: pickStyle(p.size, STYLE_SIZES, String(prev.size ?? "m")),
+      };
+      break;
+    case "frame":
+      props = {
+        ...(existing ? prev : { color: "black" }),
+        w: num(p.w ?? p.width, Number(prev.w ?? 400)),
+        h: num(p.h ?? p.height, Number(prev.h ?? 300)),
+        name: String(p.name ?? prev.name ?? "Frame"),
+        color: pickStyle(p.color, STYLE_COLORS, String(prev.color ?? "black")),
+      };
+      break;
+    case "group":
+      props = { ...(existing ? prev : {}) };
+      break;
+    case "image":
+      props = {
+        ...(existing ? prev : { playing: true, flipX: false, flipY: false, crop: null, altText: "" }),
+        w: num(p.w ?? p.width, Number(prev.w ?? 200)),
+        h: num(p.h ?? p.height, Number(prev.h ?? 200)),
+        url: String(p.url ?? p.src ?? prev.url ?? ""),
+        assetId: p.assetId ?? prev.assetId ?? null,
+        playing: Boolean(p.playing ?? prev.playing ?? true),
+        flipX: Boolean(p.flipX ?? prev.flipX ?? false),
+        flipY: Boolean(p.flipY ?? prev.flipY ?? false),
+        altText: String(p.altText ?? prev.altText ?? ""),
+      };
+      break;
+    case "video":
+      props = {
+        ...(existing ? prev : { playing: false, autoplay: false, time: 0, altText: "" }),
+        w: num(p.w ?? p.width, Number(prev.w ?? 320)),
+        h: num(p.h ?? p.height, Number(prev.h ?? 180)),
+        url: String(p.url ?? p.src ?? prev.url ?? ""),
+        assetId: p.assetId ?? prev.assetId ?? null,
+        playing: Boolean(p.playing ?? prev.playing ?? false),
+        autoplay: Boolean(p.autoplay ?? prev.autoplay ?? false),
+        time: num(p.time, Number(prev.time ?? 0)),
+        altText: String(p.altText ?? prev.altText ?? ""),
+      };
+      break;
+    case "bookmark":
+      props = {
+        w: num(p.w ?? p.width, Number(prev.w ?? 300)),
+        h: num(p.h ?? p.height, Number(prev.h ?? 320)),
+        url: String(p.url ?? prev.url ?? ""),
+        assetId: p.assetId ?? prev.assetId ?? null,
+      };
+      break;
+    case "embed":
+      props = {
+        w: num(p.w ?? p.width, Number(prev.w ?? 560)),
+        h: num(p.h ?? p.height, Number(prev.h ?? 315)),
+        url: String(p.url ?? prev.url ?? ""),
+      };
+      break;
+    default:
+      props = { ...prev };
+  }
+  return { ...base, props, _sig: sig, _arrowTerminals: type === "arrow" ? { start: p.start, end: p.end } : undefined };
+}

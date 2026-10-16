@@ -1,5 +1,6 @@
 /** Pure helpers for mapping the rendered Solid tree onto tldraw shapes. */
 import type { TLShapeId } from "tldraw";
+import { tagToTldrawType } from "../shared/shapes.ts";
 
 export type SolidrawNode = {
   type: string;
@@ -21,17 +22,12 @@ export type PlanEntry = {
   siblingIndex: number;
 };
 
+/** @deprecated use tagToTldrawType from shared/shapes */
 export function shapeTypeForElement(type: string): string | null {
-  switch (type.toLowerCase()) {
-    case "rect":
-      return "solidraw-rect";
-    case "text":
-      return "text";
-    case "frame":
-      return "frame";
-    default:
-      return null;
-  }
+  const t = tagToTldrawType(type);
+  if (t) return t;
+  if (type.toLowerCase() === "rect") return "geo";
+  return null;
 }
 
 export function nodeSourceId(node: SolidrawNode): string {

@@ -10,7 +10,8 @@ export type PatchResult =
   | { ok: true; content: string }
   | { ok: false; error: string; locked?: boolean };
 
-const NUMERIC_PROPS = new Set(["x", "y", "w", "h", "width", "height", "rotation", "r"]);
+const NUMERIC_PROPS = new Set(["x", "y", "w", "h", "width", "height", "r", "bend", "scale", "growY", "labelPosition", "opacity"]);
+const FULL_PRECISION_NUMERIC = new Set(["rotation"]);
 
 function isLockedAttribute(attr) {
   if (t.isJSXSpreadAttribute(attr)) return true;
@@ -69,9 +70,18 @@ export function patchJsxAttribute(
 
 export function literalText(prop: string, value: string | number | boolean, preferQuoted: boolean): string {
   if (typeof value === "boolean") return `{${value}}`;
-  if (typeof value === "number" || NUMERIC_PROPS.has(prop)) {
+  if (typeof value === "number" || NUMERIC_PROPS.has(prop) || FULL_PRECISION_NUMERIC.has(prop)) {
     const n = typeof value === "number" ? value : Number(value);
-    if (!Number.isNaN(n)) return `{${Math.round(n * 100) / 100}}`;
+    if (!Number.isNaN(n)) {
+      if (FULL_PRECISION_NUMERIC.has(prop)) return `{${n}}`;
+      return `{${Math.round(n * 100) / 100}}`;
+    }
+  }
+  if ((prop === "start" || prop === "end" || prop === "points" || prop === "segments") && typeof value === "string" && value.startsWith("{")) {
+    return value.startsWith("{") ? value : `{${value}}`;
+  }
+  if ((prop === "start" || prop === "end") && typeof value === "string" && value.startsWith("@ref:")) {
+    return `{${value.slice(5)}}`;
   }
   const str = String(value);
   // JSX attribute strings have no escapes; fall back to an expression when needed.
