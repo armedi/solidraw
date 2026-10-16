@@ -215,40 +215,6 @@ export function wireCanvasToCode(editor: Editor) {
       }
     };
     try {
-      const gw = [...groupWraps];
-      groupWraps.clear();
-      for (const gid of gw) {
-        const group = editor.getShape(gid);
-        if (!group || group.type !== "group") continue;
-        const childShapes = editor
-          .getCurrentPageShapes()
-          .filter((s) => String(s.parentId) === String(group.id))
-          .sort(byIndex);
-        const managed = childShapes.filter((s) => metaFromShape(s.meta));
-        if (managed.length < 1) {
-          groupWraps.add(gid);
-          schedule(120);
-          continue;
-        }
-        const parentSrc = nearestManagedParent(editor, managed[0]!);
-        if (!parentSrc) continue;
-        const orderedKeys = managed.map((s) => String(s.meta!.solidrawStableId));
-        const gp = shapeToPatchProps(group, editor);
-        const groupProps: PatchProps = { x: gp.x as number, y: gp.y as number };
-        if (gp.rotation) groupProps.rotation = gp.rotation as number;
-        if (gp.opacity != null && gp.opacity !== 1) groupProps.opacity = gp.opacity as number;
-        const wrapRes = await wrapJsxChildrenInGroup(parentSrc, orderedKeys, groupProps);
-        if (!wrapRes.ok) {
-          groupWraps.add(gid);
-          schedule(120);
-          check(wrapRes);
-          continue;
-        }
-        check(wrapRes);
-        for (const c of managed) skipReparent.add(c.id);
-        editor.run(() => editor.deleteShapes([gid]), { history: "ignore" });
-      }
-
       const uw = [...pendingUnwrap.entries()];
       pendingUnwrap.clear();
       for (const [, src] of uw) check(await unwrapJsxGroup(src));
@@ -361,9 +327,51 @@ export function wireCanvasToCode(editor: Editor) {
         }
       }
       skipReparent.clear();
+
+      const gw = new Set([...groupWraps]);
+      groupWraps.clear();
+      for (const s of editor.getCurrentPageShapes()) {
+        if (s.type === "group" && !metaFromShape(s.meta)) gw.add(s.id);
+      }
+      for (const gid of gw) {
+        const group = editor.getShape(gid);
+        if (!group || group.type !== "group") continue;
+        const childShapes = editor
+          .getCurrentPageShapes()
+          .filter((s) => String(s.parentId) === String(group.id))
+          .sort(byIndex);
+        const managed = childShapes.filter((s) => metaFromShape(s.meta));
+        if (managed.length < 2) {
+          groupWraps.add(gid);
+          schedule(120);
+          continue;
+        }
+        const parentSrc = nearestManagedParent(editor, managed[0]!);
+        if (!parentSrc) {
+          groupWraps.add(gid);
+          schedule(120);
+          continue;
+        }
+        const orderedKeys = managed.map((s) => String(s.meta!.solidrawStableId));
+        const gp = shapeToPatchProps(group, editor);
+        const groupProps: PatchProps = { x: gp.x as number, y: gp.y as number };
+        if (gp.rotation) groupProps.rotation = gp.rotation as number;
+        if (gp.opacity != null && gp.opacity !== 1) groupProps.opacity = gp.opacity as number;
+        const wrapRes = await wrapJsxChildrenInGroup(parentSrc, orderedKeys, groupProps);
+        if (!wrapRes.ok) {
+          groupWraps.add(gid);
+          schedule(120);
+          console.warn("[solidraw] group wrap retry:", wrapRes.error);
+          continue;
+        }
+        check(wrapRes);
+        for (const c of managed) skipReparent.add(c.id);
+        editor.run(() => editor.deleteShapes([gid]), { history: "ignore" });
+      }
     } finally {
       flushing = false;
     }
-    if (refused) reconcile("restore");
+    if (refused && groupWraps.size === 0) reconcile("restore");
+    else if (groupWraps.size > 0) schedule(120);
   }
 }

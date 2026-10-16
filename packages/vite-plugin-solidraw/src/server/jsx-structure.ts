@@ -143,16 +143,18 @@ export function insertJsxChild(
     return { ok: false, error: "Parent children are computed — insert locked", locked: true };
   }
 
-  const attrs = Object.entries(props)
-    .filter(([, v]) => v !== undefined)
-    .map(([name, v]) => `${name}=${literalText(name, v, true)}`);
-  const el = `<${tag}${attrs.length ? " " + attrs.join(" ") : ""} />`;
-
   const node = parentPath.node;
   const opening = node.openingElement;
   const lineStart = source.lastIndexOf("\n", opening.start - 1) + 1;
   const parentIndent = source.slice(lineStart, opening.start).match(/^[ \t]*/)[0];
   const childIndent = parentIndent + "  ";
+  const attrs = Object.entries(props)
+    .filter(([, v]) => v !== undefined)
+    .map(([name, v]) => `${name}=${literalText(name, v, true)}`);
+  const el =
+    attrs.length > 4
+      ? `<${tag}\n${childIndent}  ${attrs.join("\n" + childIndent + "  ")}\n${childIndent}/>`
+      : `<${tag}${attrs.length ? " " + attrs.join(" ") : ""} />`;
   let content: string;
   if (opening.selfClosing) {
     // <frame ... />  →  <frame ...>\n  <rect />\n</frame>

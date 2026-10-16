@@ -132,7 +132,7 @@ test("patchArrowTerminal writes point literal for unbound end", () => {
   const src = `const A = () => <arrow x={0} y={0} start={boxA} end={boxB} />;`;
   const r = patchArrowTerminal(src, 0, 0, "end", '{"x":10,"y":20}', "0");
   if (!r.ok) throw new Error(r.error);
-  if (!r.content.includes("end={ x: 10, y: 20 }")) throw new Error(r.content);
+  if (!r.content.includes("end={{ x: 10, y: 20 }}")) throw new Error(r.content);
 });
 
 test("patchArrowTerminal on slim toolbar-style arrow line", () => {
@@ -143,7 +143,7 @@ test("patchArrowTerminal on slim toolbar-style arrow line", () => {
 );`;
   const r = patchArrowTerminal(src, 3, 4, "end", '{"x":150,"y":180}', "0.0");
   if (!r.ok) throw new Error(r.error);
-  if (!r.content.includes("end={ x: 150, y: 180 }")) throw new Error(r.content);
+  if (!r.content.includes("end={{ x: 150, y: 180 }}")) throw new Error(r.content);
 });
 
 test("unwrapJsxGroup hoists children with offset", () => {

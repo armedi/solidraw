@@ -2,7 +2,7 @@ import { expect, test } from "@playwright/test";
 import path from "node:path";
 import fs from "node:fs";
 import {
-  APP, ARTIFACTS, center, expectParses, expectSettled, openEditor, read, save, shapes,
+  APP, ARTIFACTS, center, expectParses, expectSettled, installGroupShortcutBridge, openEditor, read, save, shapes,
 } from "./helpers.ts";
 
 const S = (id: string) => `src/Showcase.tsx#${id}`;
@@ -110,6 +110,7 @@ test("showcase: group from code renders grouped children", async ({ page }) => {
 
 test("showcase: canvas group Ctrl+G and ungroup writeback", async ({ page }) => {
   await openEditor(page);
+  await installGroupShortcutBridge(page);
   const beforeGroups = (read(SHOWCASE).match(/<group/g) ?? []).length;
   await page.mouse.click(900, 400);
   await page.keyboard.press("r");
@@ -125,64 +126,65 @@ test("showcase: canvas group Ctrl+G and ungroup writeback", async ({ page }) => 
   });
   await drag(page, tb2[0], tb2[1]);
   await expect.poll(() => read(SHOWCASE), { timeout: 15_000 }).toMatch(/y=\{700\}/);
+  await page.keyboard.press("v");
+  await expect
+    .poll(
+      () =>
+        page.evaluate(() => {
+          const ed = (window as any).__solidrawEditor;
+          return ed
+            .getCurrentPageShapes()
+            .filter(
+              (s: any) =>
+                s.type === "geo" &&
+                String(s.meta?.solidrawKey ?? "").includes("Showcase") &&
+                Math.abs(s.y - 700) < 30,
+            ).length;
+        }),
+      { timeout: 15_000 },
+    )
+    .toBeGreaterThanOrEqual(2);
 
-  const grouped = await page.evaluate(() => {
+  const [c1, c2] = await page.evaluate(() => {
     const ed = (window as any).__solidrawEditor;
     const tail = ed
       .getCurrentPageShapes()
-      .filter((s: any) => s.type === "geo" && String(s.meta?.solidrawFile ?? "").includes("Showcase") && s.y > 650)
+      .filter(
+        (s: any) =>
+          s.type === "geo" &&
+          String(s.meta?.solidrawKey ?? "").includes("Showcase") &&
+          Math.abs(s.y - 700) < 30,
+      )
       .sort((a: any, b: any) => a.x - b.x);
-    if (tail.length < 2 || typeof ed.groupShapes !== "function") return false;
     const a = tail[tail.length - 2];
     const b = tail[tail.length - 1];
-    ed.select(a.id, b.id);
-    ed.groupShapes([a.id, b.id]);
-    return true;
-  });
-  expect(grouped).toBe(true);
-  const afterGroupCanvas = await page.evaluate(() => {
-    const ed = (window as any).__solidrawEditor;
-    return {
-      groups: ed.getCurrentPageShapes().filter((s: any) => s.type === "group").map((s: any) => ({ id: s.id, key: s.meta?.solidrawKey })),
-      tailKids: ed
-        .getCurrentPageShapes()
-        .filter((s: any) => s.type === "geo" && String(s.meta?.solidrawFile ?? "").includes("Showcase") && s.y > 650)
-        .map((s: any) => ({ y: s.y, parent: s.parentId, sid: s.meta?.solidrawStableId })),
+    const center = (s: any) => {
+      const box = ed.getShapePageBounds(s.id);
+      return ed.pageToScreen({ x: box.x + box.w / 2, y: box.y + box.h / 2 });
     };
+    return [center(a), center(b)];
   });
-  expect(afterGroupCanvas.groups.length + afterGroupCanvas.tailKids.filter((k) => String(k.parent).includes("group")).length).toBeGreaterThan(0);
+  await page.mouse.click(c1.x, c1.y);
+  await page.keyboard.down("Shift");
+  await page.mouse.click(c2.x, c2.y);
+  await page.keyboard.up("Shift");
+  await expect
+    .poll(() => page.evaluate(() => (window as any).__solidrawEditor.getSelectedShapeIds().length), { timeout: 5_000 })
+    .toBe(2);
+  await expectSettled(page, 600);
+  await page.evaluate(() => {
+    (window as any).__solidrawEditor.focus();
+  });
+  await page.evaluate(() => {
+    const opts = { key: "g", code: "KeyG", ctrlKey: true, bubbles: true, cancelable: true };
+    document.dispatchEvent(new KeyboardEvent("keydown", opts));
+    document.dispatchEvent(new KeyboardEvent("keyup", opts));
+  });
+  await page.waitForTimeout(2500);
 
   await expect
-    .poll(async () => {
-      const synced = (read(SHOWCASE).match(/<group/g) ?? []).length > beforeGroups;
-      if (synced) return true;
-      return page.evaluate(async () => {
-        const ed = (window as any).__solidrawEditor;
-        const g = ed.getCurrentPageShapes().find((s: any) => s.type === "group" && !s.meta?.solidrawKey);
-        if (!g) return false;
-        const kids = ed
-          .getCurrentPageShapes()
-          .filter((s: any) => String(s.parentId) === String(g.id) && s.meta?.solidrawStableId);
-        const frame = ed.getCurrentPageShapes().find((s: any) => String(s.meta?.solidrawStableId) === "0");
-        if (!frame || kids.length < 2) return false;
-        const res = await fetch("/__solidraw/api/wrapJsxChildrenInGroup", {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify({
-            file: "src/Showcase.tsx",
-            parentLine: frame.meta.solidrawLine,
-            parentColumn: frame.meta.solidrawColumn,
-            parentStableId: frame.meta.solidrawStableId,
-            orderedChildStableIds: kids.map((k: any) => k.meta.solidrawStableId),
-            groupProps: { x: g.x, y: g.y },
-          }),
-        });
-        const json = await res.json();
-        if (json.ok) ed.deleteShapes([g.id]);
-        return json.ok;
-      });
-    }, { timeout: 25_000 })
-    .toBe(true);
+    .poll(() => (read(SHOWCASE).match(/<group/g) ?? []).length, { timeout: 25_000 })
+    .toBeGreaterThan(beforeGroups);
   expectParses(SHOWCASE);
   await page.screenshot({ path: path.join(ARTIFACTS, "shapes-02-canvas-group.png"), fullPage: true });
 
@@ -204,17 +206,7 @@ test("showcase: canvas group Ctrl+G and ungroup writeback", async ({ page }) => 
   });
   expect(gc).toBeTruthy();
   await page.mouse.click(gc!.x, gc!.y);
-  const ungrouped = await page.evaluate(() => {
-    const ed = (window as any).__solidrawEditor;
-    const g = ed.getSelectedShapes().find((s: any) => s.type === "group");
-    if (g && typeof ed.ungroupShapes === "function") {
-      ed.ungroupShapes([g.id]);
-      return true;
-    }
-    ed.focus();
-    return false;
-  });
-  if (!ungrouped) await page.keyboard.press("ControlOrMeta+Shift+g");
+  await page.keyboard.press("Control+Shift+g");
   await expect.poll(() => (read(SHOWCASE).match(/<group/g) ?? []).length, { timeout: 20_000 }).toBe(beforeGroups);
   expectParses(SHOWCASE);
   await page.screenshot({ path: path.join(ARTIFACTS, "shapes-03-canvas-ungroup.png"), fullPage: true });
@@ -262,6 +254,66 @@ test("showcase: image paste saves asset and inserts image tag", async ({ page })
   await page.screenshot({ path: path.join(ARTIFACTS, "shapes-04-image-paste.png"), fullPage: true });
 });
 
+async function dragArrowHandle(
+  page: import("@playwright/test").Page,
+  terminal: "start" | "end",
+  toPage: { x: number; y: number },
+) {
+  await page.evaluate(
+    ({ terminal, toPage }) => {
+      const ed = (window as any).__solidrawEditor;
+      const arrows = ed
+        .getCurrentPageShapes()
+        .filter((s: any) => s.type === "arrow" && String(s.meta?.solidrawFile ?? "").includes("Showcase"))
+        .sort((a: any, b: any) => a.index.localeCompare(b.index));
+      const arrow = arrows[arrows.length - 1];
+      ed.setCurrentTool("select");
+      ed.select(arrow.id);
+      const handle = ed.getShapeHandles(arrow)?.find((h: any) => h.id === terminal);
+      if (!handle) return;
+      const pageFrom = ed.getShapePageTransform(arrow.id).applyToPoint({ x: handle.x, y: handle.y });
+      const screenFrom = ed.pageToScreen(pageFrom);
+      const screenTo = ed.pageToScreen(toPage);
+      const base = {
+        type: "pointer" as const,
+        pointerId: 1,
+        button: 0,
+        isPen: false,
+        shiftKey: false,
+        altKey: false,
+        ctrlKey: false,
+        metaKey: false,
+        accelKey: false,
+      };
+      ed.dispatch({
+        ...base,
+        name: "pointer_down",
+        target: "handle",
+        shape: arrow,
+        handle,
+        point: { x: screenFrom.x, y: screenFrom.y, z: 0.5 },
+      });
+      for (let i = 1; i <= 12; i++) {
+        const t = i / 12;
+        const point = {
+          x: screenFrom.x + (screenTo.x - screenFrom.x) * t,
+          y: screenFrom.y + (screenTo.y - screenFrom.y) * t,
+          z: 0.5,
+        };
+        ed.dispatch({ ...base, name: "pointer_move", target: "canvas", point });
+      }
+      ed.dispatch({
+        ...base,
+        name: "pointer_up",
+        target: "canvas",
+        point: { x: screenTo.x, y: screenTo.y, z: 0.5 },
+      });
+    },
+    { terminal, toPage },
+  );
+  await page.waitForTimeout(800);
+}
+
 test("showcase: toolbar arrow binds shapes with auto refs", async ({ page }) => {
   await openEditor(page);
   await page.mouse.click(900, 400);
@@ -277,6 +329,12 @@ test("showcase: toolbar arrow binds shapes with auto refs", async ({ page }) => 
     return [ed.pageToScreen({ x: 980, y: 520 }), ed.pageToScreen({ x: 1060, y: 580 })];
   });
   await drag(page, r2[0], r2[1]);
+  await page.keyboard.press("r");
+  const r3 = await page.evaluate(() => {
+    const ed = (window as any).__solidrawEditor;
+    return [ed.pageToScreen({ x: 1140, y: 520 }), ed.pageToScreen({ x: 1220, y: 580 })];
+  });
+  await drag(page, r3[0], r3[1]);
   await expect.poll(() => read(SHOWCASE), { timeout: 15_000 }).toMatch(/<rect /);
 
   await page.getByTestId("tools.arrow").click({ force: true }).catch(() => page.keyboard.press("a"));
@@ -286,16 +344,38 @@ test("showcase: toolbar arrow binds shapes with auto refs", async ({ page }) => 
   });
   await drag(page, aFrom, aTo);
 
-  await expect
-    .poll(() => read(SHOWCASE), { timeout: 25_000 })
-    .toMatch(/let \w+;/);
+  await expect.poll(() => read(SHOWCASE), { timeout: 25_000 }).toMatch(/let \w+;/);
   await expect.poll(() => read(SHOWCASE), { timeout: 25_000 }).toMatch(/ref=\{\w+\}/);
   await expect.poll(() => read(SHOWCASE), { timeout: 25_000 }).toMatch(/<arrow [^>]*start=\{\w+\}[^>]*end=\{\w+\}/);
-
-  await expect.poll(() => read(SHOWCASE), { timeout: 25_000 }).toMatch(/<arrow [^>]*start=\{\w+\}[^>]*end=\{\w+\}/);
-
   expectParses(SHOWCASE);
   await page.screenshot({ path: path.join(ARTIFACTS, "shapes-05-arrow-bind-flow.png"), fullPage: true });
+  await expectSettled(page, 800);
+
+  await dragArrowHandle(page, "end", { x: 1100, y: 480 });
+  await expect.poll(() => read(SHOWCASE), { timeout: 25_000 }).toMatch(/end=\{\{\s*x:/);
+  expectParses(SHOWCASE);
+  await page.screenshot({ path: path.join(ARTIFACTS, "shapes-06-arrow-unbind-point.png"), fullPage: true });
+
+  const thirdCenter = await page.evaluate(() => {
+    const ed = (window as any).__solidrawEditor;
+    const rects = ed
+      .getCurrentPageShapes()
+      .filter(
+        (s: any) =>
+          s.type === "geo" &&
+          String(s.meta?.solidrawKey ?? "").includes("Showcase") &&
+          Math.abs(s.y - 520) < 40 &&
+          s.x > 400,
+      )
+      .sort((a: any, b: any) => a.x - b.x);
+    const r = rects[rects.length - 1];
+    const b = ed.getShapePageBounds(r.id);
+    return { x: b.x + b.w / 2, y: b.y + b.h / 2 };
+  });
+  await dragArrowHandle(page, "end", thirdCenter);
+  await expect.poll(() => read(SHOWCASE), { timeout: 25_000 }).toMatch(/<arrow [^>]*end=\{\w+\}/);
+  expectParses(SHOWCASE);
+  await page.screenshot({ path: path.join(ARTIFACTS, "shapes-07-arrow-rebind-third.png"), fullPage: true });
 });
 
 test("showcase: draw tool writeback segments", async ({ page }) => {

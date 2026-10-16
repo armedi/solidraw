@@ -35,6 +35,8 @@ export function ensureRefOnElement(
   content = content.slice(0, anchor) + ` ref={${refName}}` + content.slice(anchor);
 
   content = insertLetDeclaration(content, elPath, refName);
+  const reparsed = parseAst(content);
+  if (reparsed.error) return { ok: false, error: reparsed.error };
   return { ok: true, content, refName };
 }
 
@@ -99,13 +101,19 @@ export function patchArrowTerminal(
   const opening = elPath.node.openingElement;
   const attrs = opening.attributes ?? [];
   const attr = attrs.find((a) => t.isJSXAttribute(a) && t.isJSXIdentifier(a.name) && a.name.name === prop);
-  const inner = arrowTerminalInner(value);
+  const inner = arrowTerminalInner(value).trim();
+  const isPoint = inner.includes(":") && !value.startsWith("@ref:");
+  const expr = isPoint ? `{{ ${inner} }}` : `{${inner}}`;
   let next: string;
-  if (attr?.value) {
-    next = source.slice(0, attr.value.start) + `{${inner}}` + source.slice(attr.value.end);
+  if (attr?.value && t.isJSXExpressionContainer(attr.value)) {
+    next = source.slice(0, attr.value.start) + expr + source.slice(attr.value.end);
+  } else if (attr?.value) {
+    next = source.slice(0, attr.value.start) + expr + source.slice(attr.value.end);
   } else {
     const anchor = attrs.length ? attrs[attrs.length - 1].end : opening.name.end;
-    next = source.slice(0, anchor) + ` ${prop}={${inner}}` + source.slice(anchor);
+    next = source.slice(0, anchor) + ` ${prop}=${expr}` + source.slice(anchor);
   }
+  const reparsed = parseAst(next);
+  if (reparsed.error) return { ok: false, error: reparsed.error };
   return { ok: true, content: next, refName: value.startsWith("@ref:") ? value.slice(5) : "" };
 }
