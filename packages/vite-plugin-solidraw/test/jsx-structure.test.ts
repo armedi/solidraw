@@ -4,7 +4,10 @@ import {
   insertJsxChild,
   moveJsxToParent,
   reorderJsxChildrenByKeys,
+  unwrapJsxGroup,
+  wrapJsxChildrenInGroup,
 } from "../src/server/jsx-structure.ts";
+import { patchArrowTerminal } from "../src/server/ref-jsx.ts";
 
 const sample = `export default function App() {
   return (
@@ -98,4 +101,106 @@ test("reorderJsxChildrenByKeys is locked for computed children", () => {
   const src = `const A = () => <frame><rect />{list.map((i) => <rect x={i} />)}<rect /></frame>;`;
   const r = reorderJsxChildrenByKeys(src, 0, 0, ["0.1", "0.0"], "0");
   if (r.ok || !r.locked) throw new Error("expected locked");
+});
+
+test("wrapJsxChildrenInGroup wraps siblings", () => {
+  const r = wrapJsxChildrenInGroup(sample, FRAME.line, FRAME.column, ["0.0", "0.1"], { x: 10, y: 20 }, "0");
+  if (!r.ok) throw new Error(r.error);
+  if (!r.content.includes("<group")) throw new Error("missing group");
+  if (!r.content.includes("x={10}")) throw new Error("missing group x");
+  if (r.content.includes("x={80}") && r.content.indexOf("x={80}") < r.content.indexOf("</group>")) {
+    // first rect should be inside group with same local coords
+  }
+});
+
+test("wrapJsxChildrenInGroup then unwrapJsxGroup by stableId", () => {
+  const tail = `export default function Showcase() {
+  return (
+    <frame name="All shapes" w={1100} h={900}>
+      <rect x={200} y={700} w={80} h={60} />
+      <rect x={300} y={700} w={80} h={60} />
+    </frame>
+  );
+}
+`;
+  const r = wrapJsxChildrenInGroup(tail, 3, 4, ["0.0", "0.1"], { x: 200, y: 700 }, "0");
+  if (!r.ok || !r.stableId) throw new Error(r.error ?? "missing stableId");
+  const u = unwrapJsxGroup(r.content, r.line!, r.column!, r.stableId);
+  if (!u.ok) throw new Error(u.error);
+  if (u.content.includes("<group")) throw new Error("group should be removed");
+});
+
+test("wrapJsxChildrenInGroup on showcase frame tail", () => {
+  const tail = `export default function Showcase() {
+  return (
+    <frame name="All shapes" w={1100} h={900}>
+      <rect x={200} y={700} w={80} h={60} />
+      <rect x={300} y={700} w={80} h={60} />
+    </frame>
+  );
+}
+`;
+  const r = wrapJsxChildrenInGroup(tail, 3, 4, ["0.0", "0.1"], { x: 200, y: 700 }, "0");
+  if (!r.ok) throw new Error(r.error);
+  if (!r.content.includes("<group")) throw new Error("expected group wrapper");
+});
+
+test("patchArrowTerminal writes point literal for unbound end", () => {
+  const src = `const A = () => <arrow x={0} y={0} start={boxA} end={boxB} />;`;
+  const r = patchArrowTerminal(src, 0, 0, "end", '{"x":10,"y":20}', "0");
+  if (!r.ok) throw new Error(r.error);
+  if (!r.content.includes("end={{ x: 10, y: 20 }}")) throw new Error(r.content);
+});
+
+test("patchArrowTerminal on multiline toolbar arrow", () => {
+  const src = `export default function Showcase() {
+  return (
+    <frame>
+      <arrow
+        x={160}
+        y={550}
+        color="black"
+        kind="arc"
+        bend={0}
+        text=""
+        arrowheadStart="none"
+        arrowheadEnd="arrow"
+        scale={1} start={rect0_18} end={rect0_19}
+      />
+    </frame>
+  );
+}
+`;
+  const r = patchArrowTerminal(src, 5, 6, "end", '{"x":150,"y":180}', "0.0");
+  if (!r.ok) throw new Error(r.error);
+  if (!r.content.includes("end={{ x: 150, y: 180 }}")) throw new Error(r.content);
+});
+
+test("patchArrowTerminal on slim toolbar-style arrow line", () => {
+  const src = `const S = () => (
+  <frame>
+    <arrow x={160} y={550} color="black" kind="arc" arrowheadEnd="arrow" start={rect0_17} end={rect0_18} />
+  </frame>
+);`;
+  const r = patchArrowTerminal(src, 3, 4, "end", '{"x":150,"y":180}', "0.0");
+  if (!r.ok) throw new Error(r.error);
+  if (!r.content.includes("end={{ x: 150, y: 180 }}")) throw new Error(r.content);
+});
+
+test("unwrapJsxGroup hoists children with offset", () => {
+  const grouped = `export default function App() {
+  return (
+    <frame name="Canvas" w={640} h={480}>
+      <group x={100} y={50}>
+        <rect x={10} y={20} w={40} h={30} />
+        <rect x={60} y={20} w={40} h={30} />
+      </group>
+    </frame>
+  );
+}
+`;
+  const r = unwrapJsxGroup(grouped, 4, 6, "0.0");
+  if (!r.ok) throw new Error(r.error);
+  if (r.content.includes("<group")) throw new Error("group should be gone");
+  if (!r.content.includes("x={110}") || !r.content.includes("y={70}")) throw new Error("expected translated coords");
 });

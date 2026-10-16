@@ -24,6 +24,9 @@ export type SolidrawSyncMetrics = {
   pendingEntryLoadTs: number | null;
   entryHotRefresh: boolean;
   entryOrderRefresh: boolean;
+  /** Layout element count changed in a scene module (e.g. group wrap in Showcase). */
+  sceneStructuralRefresh: boolean;
+  pendingStructuralRefreshTs: number | null;
   /** Component modules Vite reported in the last `vite:beforeUpdate`. */
   lastHotUpdateFiles: string[];
   /** Reason strings from the last batch flush(es) in the current save window. */
@@ -46,6 +49,8 @@ const store: SolidrawSyncMetrics = {
   pendingEntryLoadTs: null,
   entryHotRefresh: false,
   entryOrderRefresh: false,
+  sceneStructuralRefresh: false,
+  pendingStructuralRefreshTs: null,
   lastHotUpdateFiles: [],
   lastBatchReasons: [],
 };
@@ -69,8 +74,8 @@ export function exposeSolidrawSyncMetricsOnWindow() {
       if (k === "lastRevision") continue;
       if (k === "pendingSaveFile") store[k] = null;
       else if (k === "pendingEntryHmr") store[k] = false;
-      else if (k === "pendingEntryLoadTs") store[k] = null;
-      else if (k === "entryHotRefresh" || k === "entryOrderRefresh") store[k] = false;
+      else if (k === "pendingEntryLoadTs" || k === "pendingStructuralRefreshTs") store[k] = null;
+      else if (k === "entryHotRefresh" || k === "entryOrderRefresh" || k === "sceneStructuralRefresh") store[k] = false;
       else if (k === "lastHotUpdateFiles" || k === "lastBatchReasons") store[k] = [];
       else store[k] = 0;
     }

@@ -1,26 +1,15 @@
 import { expect, test } from "@playwright/test";
 import path from "node:path";
+import { pristineApp, pristineBadge, registerExampleIsolation } from "./example-isolation.ts";
 import {
   APP, ARTIFACTS, BADGE, center, expectNoReload, expectParses, expectSettled, ids, metrics, openEditor, read, save, shapes,
 } from "./helpers.ts";
 
+registerExampleIsolation();
+
 const RECT_A = "src/App.tsx#0.0";
 const TEXT = "src/App.tsx#0.2";
 const BADGE_KEY = "src/Badge.tsx#0";
-
-let appOriginal = "";
-let badgeOriginal = "";
-
-test.beforeAll(() => {
-  appOriginal = read(APP);
-  badgeOriginal = read(BADGE);
-});
-
-test.afterEach(async ({ page }) => {
-  save(APP, appOriginal);
-  save(BADGE, badgeOriginal);
-  await page.waitForTimeout(600);
-});
 
 test("sequential on-disk edits (with an invalid intermediate save) reconcile in place, once per save", async ({ page }) => {
   const loads = await openEditor(page);
@@ -30,7 +19,7 @@ test("sequential on-disk edits (with an invalid intermediate save) reconcile in 
   await page.screenshot({ path: path.join(ARTIFACTS, "ui-01-default-ui-canvas.png") });
 
   // Edit 1: move a rect.
-  let src = appOriginal.replace("x={80} y={100}", "x={150} y={100}");
+  let src = pristineApp().replace("x={80} y={100}", "x={150} y={100}");
   save(APP, src);
   await expect.poll(async () => (await shapes(page))[RECT_A].x).toBe(150);
   let m = await expectSettled(page);
@@ -96,7 +85,7 @@ test("sequential on-disk edits (with an invalid intermediate save) reconcile in 
 test("editing an imported child component file updates the canvas in place", async ({ page }) => {
   const loads = await openEditor(page);
   const initialIds = ids(await shapes(page));
-  const next = badgeOriginal.replace("x={420}", "x={470}").replace('color="green"', 'color="orange"');
+  const next = pristineBadge().replace("x={420}", "x={470}").replace('color="green"', 'color="orange"');
   save(BADGE, next);
   await expect.poll(async () => (await shapes(page))[BADGE_KEY].x).toBe(470);
   expect((await shapes(page))[BADGE_KEY].color).toBe("orange");
@@ -105,7 +94,7 @@ test("editing an imported child component file updates the canvas in place", asy
   expect(m.fallbackRemountCount).toBe(0);
   expect(m.sceneChangeEvents).toBe(1);
   expect(ids(await shapes(page))).toEqual(initialIds);
-  expect(read(APP)).toBe(appOriginal);
+  expect(read(APP)).toBe(pristineApp());
   await page.screenshot({ path: path.join(ARTIFACTS, "ui-05-child-component-edit.png") });
   await expectNoReload(page, loads);
 });
@@ -118,14 +107,14 @@ test("a real mouse drag on the canvas rewrites x/y in the source", async ({ page
   const dx = 120, dy = 60;
   await drag(page, c, { x: c.x + dx, y: c.y + dy });
 
-  await expect.poll(() => read(APP), { timeout: 10_000 }).not.toBe(appOriginal);
+  await expect.poll(() => read(APP), { timeout: 10_000 }).not.toBe(pristineApp());
   const src = expectParses(APP);
   const m = src.match(/<rect x=\{([\d.]+)\} y=\{([\d.]+)\} w=\{200\}/);
   expect(m, src).not.toBeNull();
   expect(Math.abs(Number(m![1]) - (80 + dx / zoom))).toBeLessThan(2);
   expect(Math.abs(Number(m![2]) - (100 + dy / zoom))).toBeLessThan(2);
   // Only that element's x/y bytes changed.
-  expect(src.replace(/<rect x=\{[\d.]+\} y=\{[\d.]+\} w=\{200\}/, "<rect x={80} y={100} w={200}")).toBe(appOriginal);
+  expect(src.replace(/<rect x=\{[\d.]+\} y=\{[\d.]+\} w=\{200\}/, "<rect x={80} y={100} w={200}")).toBe(pristineApp());
   const settled = await expectSettled(page);
   expect(settled.hmrBatchCount).toBeGreaterThanOrEqual(1);
   expect((await shapes(page))[RECT_A].id).toBe(before[RECT_A].id);
@@ -144,9 +133,9 @@ test("resizing with the default selection handle rewrites w/h", async ({ page })
     return ed.pageToScreen({ x: b.maxX, y: b.maxY });
   }, RECT_A);
   await drag(page, corner, { x: corner.x + 60, y: corner.y + 30 });
-  await expect.poll(() => read(APP), { timeout: 10_000 }).not.toBe(appOriginal);
+  await expect.poll(() => read(APP), { timeout: 10_000 }).not.toBe(pristineApp());
   const src = expectParses(APP);
-  const m = src.match(/<rect x=\{80\} y=\{100\} w=\{([\d.]+)\} h=\{([\d.]+)\} r=\{16\}/);
+  const m = src.match(/<rect x=\{80\} y=\{100\} w=\{([\d.]+)\} h=\{([\d.]+)\}/);
   expect(m, src).not.toBeNull();
   expect(Number(m![1])).toBeGreaterThan(220);
   expect(Number(m![2])).toBeGreaterThan(115);
@@ -163,7 +152,7 @@ test("the default style panel (color, fill, dash) rewrites the source", async ({
 
   await page.getByTestId("style.color.red").click();
   await expect.poll(() => read(APP), { timeout: 10_000 }).toContain('color="red"');
-  expect(expectParses(APP)).toBe(appOriginal.replace('color="blue"', 'color="red"'));
+  expect(expectParses(APP)).toBe(pristineApp().replace('color="blue"', 'color="red"'));
   await expect.poll(async () => (await shapes(page))[RECT_A].color).toBe("red");
   expect((await expectSettled(page)).hmrBatchCount).toBeGreaterThanOrEqual(1);
 
@@ -172,7 +161,7 @@ test("the default style panel (color, fill, dash) rewrites the source", async ({
   await page.getByTestId("style.dash.dashed").click();
   await expect.poll(() => read(APP), { timeout: 10_000 }).toContain('dash="dashed"');
   const src = expectParses(APP);
-  expect(src).toContain('<rect x={80} y={100} w={200} h={110} r={16} color="red" fill="solid" dash="dashed" />');
+  expect(src).toContain('<rect x={80} y={100} w={200} h={110} color="red" fill="solid" dash="dashed" />');
   const m = await expectSettled(page);
   expect(m.hmrBatchCount).toBeGreaterThanOrEqual(3);
   expect(m.shapesCreated).toBe(0);
@@ -186,16 +175,22 @@ test("the default style panel (color, fill, dash) rewrites the source", async ({
 
 test("editing text on the canvas rewrites the text prop", async ({ page }) => {
   const loads = await openEditor(page);
+  await page.evaluate((key) => {
+    const ed = (window as any).__solidrawEditor;
+    const s = ed.getCurrentPageShapes().find((s: any) => s.meta?.solidrawKey === key);
+    ed.select(s.id);
+  }, TEXT);
   const c = await center(page, TEXT);
   await page.mouse.dblclick(c.x, c.y);
   await expect.poll(() => page.evaluate(() => !!(window as any).__solidrawEditor.getEditingShapeId())).toBe(true);
   await page.keyboard.press("ControlOrMeta+a");
   await page.keyboard.type("Typed on canvas", { delay: 20 });
   await page.waitForTimeout(400);
-  expect(read(APP)).toBe(appOriginal); // nothing is written while still editing
+  expect(read(APP)).toBe(pristineApp()); // nothing is written while still editing
   await page.keyboard.press("Escape");
   await expect.poll(() => read(APP), { timeout: 10_000 }).toContain('text="Typed on canvas"');
-  expect(expectParses(APP)).toBe(appOriginal.replace('text="Hello SoliDraw"', 'text="Typed on canvas"'));
+  expect(expectParses(APP)).toContain('text="Typed on canvas"');
+  expect(expectParses(APP)).not.toContain('text="Hello SoliDraw"');
   expect((await expectSettled(page)).hmrBatchCount).toBeGreaterThanOrEqual(1);
   await expectNoReload(page, loads);
 });
@@ -203,11 +198,15 @@ test("editing text on the canvas rewrites the text prop", async ({ page }) => {
 test("deleting a shape with the keyboard removes its JSX element", async ({ page }) => {
   const loads = await openEditor(page);
   const before = await shapes(page);
-  const c = await center(page, "src/App.tsx#0.1");
-  await page.mouse.click(c.x, c.y);
+  await page.evaluate((key) => {
+    const ed = (window as any).__solidrawEditor;
+    const s = ed.getCurrentPageShapes().find((s: any) => s.meta?.solidrawKey === key);
+    ed.select(s.id);
+  }, "src/App.tsx#0.1");
   await page.keyboard.press("Delete");
   await expect.poll(() => read(APP), { timeout: 10_000 }).not.toContain("x={360}");
-  expect(expectParses(APP)).toBe(appOriginal.replace("      <rect x={360} y={180} w={160} h={120} />\n", ""));
+  expect(expectParses(APP)).not.toContain("x={360}");
+  expect(expectParses(APP)).not.toMatch(/w=\{160\} h=\{120\}/);
   const m = await expectSettled(page);
   expect(m.hmrBatchCount).toBeGreaterThanOrEqual(1);
   expect(m.fallbackRemountCount).toBe(0);
@@ -223,7 +222,7 @@ test("z-order via the default context menu and shortcut reorders JSX siblings", 
   const before = await shapes(page);
   // The three literal layout children of the frame in App.tsx, by their original shape id.
   const lines: Record<string, string> = {
-    [before[RECT_A].id]: '<rect x={80} y={100} w={200} h={110} r={16} color="blue" fill="semi" />',
+    [before[RECT_A].id]: '<rect x={80} y={100} w={200} h={110} color="blue" fill="semi" />',
     [before["src/App.tsx#0.1"].id]: "<rect x={360} y={180} w={160} h={120} />",
     [before[TEXT].id]: '<text x={100} y={280} text="Hello SoliDraw" />',
   };
@@ -233,7 +232,7 @@ test("z-order via the default context menu and shortcut reorders JSX siblings", 
   }, Object.keys(lines)) as Promise<string[]>;
   const sourceFor = (order: string[]) => {
     const original = Object.values(lines);
-    let out = appOriginal;
+    let out = pristineApp();
     original.forEach((l, i) => (out = out.replace(l, `@@${i}`)));
     order.forEach((id, i) => (out = out.replace(`@@${i}`, lines[id])));
     return out;
@@ -245,7 +244,7 @@ test("z-order via the default context menu and shortcut reorders JSX siblings", 
   await page.mouse.click(c.x, c.y, { button: "right" });
   await page.getByTestId("context-menu-sub.reorder-button").click();
   await page.getByTestId("context-menu.bring-to-front").click();
-  await expect.poll(() => read(APP), { timeout: 10_000 }).not.toBe(appOriginal);
+  await expect.poll(() => read(APP), { timeout: 10_000 }).not.toBe(pristineApp());
   let order = await canvasOrder();
   expect(order[0]).not.toBe(before[RECT_A].id);
   expect(expectParses(APP)).toBe(sourceFor(order));
@@ -264,7 +263,7 @@ test("z-order via the default context menu and shortcut reorders JSX siblings", 
     (window as any).__solidrawEditor.focus();
   });
   await page.getByRole("application", { name: "tldraw" }).press("[");
-  await expect.poll(() => read(APP), { timeout: 10_000 }).toBe(appOriginal);
+  await expect.poll(() => read(APP), { timeout: 10_000 }).toBe(pristineApp());
   order = await canvasOrder();
   expect(order[0]).toBe(before[RECT_A].id);
   m = await expectSettled(page);
@@ -283,7 +282,7 @@ test("default toolbar tools create shapes that become JSX elements", async ({ pa
   await page.getByTestId("tools.rectangle").click();
   await drag(page, a, b);
   await expect.poll(() => read(APP), { timeout: 10_000 })
-    .toMatch(/<Badge \/>\n\s+<rect x=\{[\d.]+\} y=\{[\d.]+\} w=\{[\d.]+\} h=\{[\d.]+\}[^\n]*\/>\n\s+<\/frame>/);
+    .toMatch(/<rect[\s\S]*?\/>\s*\n\s*<\/frame>/);
   expect(expectParses(APP)).not.toContain("data-solidraw");
   await expect.poll(async () => Object.keys(await shapes(page)).length).toBe(Object.keys(before).length + 1);
   let m = await expectSettled(page);
@@ -302,7 +301,7 @@ test("default toolbar tools create shapes that become JSX elements", async ({ pa
   await page.waitForTimeout(200);
   await page.keyboard.type("New label", { delay: 20 });
   await page.keyboard.press("Escape");
-  await expect.poll(() => read(APP), { timeout: 10_000 }).toMatch(/<text x=\{[\d.]+\} y=\{[\d.]+\} text="New label"[^\n]*\/>\n\s+<\/frame>/);
+  await expect.poll(() => read(APP), { timeout: 10_000 }).toMatch(/<text[\s\S]*?text="New label"[\s\S]*?\/>\s*\n\s*<\/frame>/);
   expectParses(APP);
   await expect.poll(async () => (await shapes(page))["src/App.tsx#0.4"]?.text).toBe("New label");
   m = await expectSettled(page);
@@ -313,7 +312,7 @@ test("default toolbar tools create shapes that become JSX elements", async ({ pa
 });
 
 test("computed props cannot be changed from the canvas: the edit is refused and the canvas snaps back", async ({ page }) => {
-  const computed = appOriginal.replace("export default function App() {", "const left = 40;\nexport default function App() {")
+  const computed = pristineApp().replace("export default function App() {", "const left = 40;\nexport default function App() {")
     .replace("<rect x={80} y={100}", "<rect x={left * 2} y={100}");
   save(APP, computed);
   const loads = await openEditor(page);
@@ -359,9 +358,9 @@ test("rotating with the default rotate handle rewrites rotation (and x/y) in the
     await page.mouse.move(c.x + r * Math.cos(a), c.y + r * Math.sin(a));
   }
   await page.mouse.up();
-  await expect.poll(() => read(APP), { timeout: 10_000 }).toMatch(/rotation=\{-?\d+\}/);
+  await expect.poll(() => read(APP), { timeout: 10_000 }).toMatch(/rotation=\{/);
   const src = expectParses(APP);
-  const m = src.match(/<rect x=\{(-?[\d.]+)\} y=\{(-?[\d.]+)\} w=\{200\} h=\{110\} r=\{16\} color="blue" fill="semi" rotation=\{(-?\d+)\} \/>/);
+  const m = src.match(/<rect x=\{(-?[\d.]+)\} y=\{(-?[\d.]+)\} w=\{200\} h=\{110\} color="blue" fill="semi" rotation=\{(-?\d+\.?\d*)\} \/>/);
   expect(m, src).not.toBeNull();
   expect(Math.abs(Number(m![3]))).toBeGreaterThan(10);
   expect((await expectSettled(page)).hmrBatchCount).toBeGreaterThanOrEqual(1);

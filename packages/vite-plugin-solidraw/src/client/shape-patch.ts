@@ -1,0 +1,182 @@
+import type { Editor, TLArrowBinding, TLAssetId, TLShape } from "tldraw";
+import { plainTextFromRichText, richTextToSourceLiteral } from "../shared/rich-text.ts";
+import { type PatchProps } from "./design-bridge.ts";
+
+function richTextToPlain(richText: unknown): string {
+  return plainTextFromRichText(richText);
+}
+import { GEO_KINDS, tagFromTldrawShape } from "../shared/shapes.ts";
+
+const round2 = (n: number) => Math.round(n * 100) / 100;
+
+/** Full precision for rotation (degrees). */
+export function rotationDeg(rad: number) {
+  return (rad * 180) / Math.PI;
+}
+
+export function shapeToPatchProps(shape: TLShape, editor?: Editor): PatchProps {
+  const p = shape.props as Record<string, unknown>;
+  const props: PatchProps = {
+    x: round2(shape.x),
+    y: round2(shape.y),
+    rotation: rotationDeg(shape.rotation),
+    opacity: round2(shape.opacity),
+  };
+  if (shape.isLocked) props.isLocked = true;
+
+  const type = shape.type === "solidraw-rect" ? "geo" : shape.type;
+  if (type === "geo") {
+    props.w = round2(Number(p.w));
+    props.h = round2(Number(p.h));
+    if (typeof p.geo === "string") {
+      const tag = tagFromTldrawShape("geo", p);
+      if (tag === "geo") props.geo = p.geo;
+    }
+    for (const k of ["color", "fill", "dash", "size", "font", "align", "verticalAlign", "labelColor", "url"]) {
+      if (typeof p[k] === "string") props[k] = p[k] as string;
+    }
+    props.growY = Number(p.growY ?? 0);
+    props.scale = Number(p.scale ?? 1);
+    if (p.richText) {
+      const serialized = JSON.stringify(p.richText);
+      if (serialized.includes('"marks"')) props.richText = richTextToSourceLiteral(p.richText);
+      else props.text = richTextToPlain(p.richText);
+    }
+  } else if (type === "frame") {
+    props.w = round2(Number(p.w));
+    props.h = round2(Number(p.h));
+    if (typeof p.name === "string") props.name = p.name;
+    if (typeof p.color === "string") props.color = p.color;
+  } else if (type === "group") {
+    // position only
+  } else if (type === "text") {
+    if (p.richText) {
+      const serialized = JSON.stringify(p.richText);
+      if (serialized.includes('"marks"')) props.richText = richTextToSourceLiteral(p.richText);
+      else props.text = richTextToPlain(p.richText);
+    } else props.text = richTextToPlain(p.richText);
+    if (typeof p.color === "string") props.color = p.color;
+    if (typeof p.size === "string") props.fontSize = p.size;
+    if (typeof p.font === "string") props.font = p.font;
+    if (typeof p.textAlign === "string") props.textAlign = p.textAlign;
+    props.scale = Number(p.scale ?? 1);
+    props.w = round2(Number(p.w));
+    if (p.autoSize === false) props.autoSize = false;
+  } else if (type === "note") {
+    if (p.richText) {
+      const serialized = JSON.stringify(p.richText);
+      if (serialized.includes('"marks"')) props.richText = richTextToSourceLiteral(p.richText);
+      else props.text = richTextToPlain(p.richText);
+    } else props.text = richTextToPlain(p.richText);
+    for (const k of ["color", "labelColor", "size", "font", "align", "verticalAlign", "url"]) {
+      if (typeof p[k] === "string") props[k] = p[k] as string;
+    }
+    props.growY = Number(p.growY ?? 0);
+    props.scale = Number(p.scale ?? 1);
+  } else if (type === "arrow") {
+    for (const k of ["color", "fill", "dash", "size", "font", "labelColor", "kind"]) {
+      if (typeof p[k] === "string") props[k] = p[k] as string;
+    }
+    props.bend = Number(p.bend ?? 0);
+    props.text = String(p.text ?? "");
+    props.labelPosition = Number(p.labelPosition ?? 0.5);
+    if (typeof p.arrowheadStart === "string") props.arrowheadStart = p.arrowheadStart;
+    if (typeof p.arrowheadEnd === "string") props.arrowheadEnd = p.arrowheadEnd;
+    props.scale = Number(p.scale ?? 1);
+    if (editor) {
+      patchArrowTerminals(shape, editor, props);
+    } else {
+      const start = p.start as { x: number; y: number };
+      const end = p.end as { x: number; y: number };
+      props.start = JSON.stringify({ x: round2(start.x), y: round2(start.y) });
+      props.end = JSON.stringify({ x: round2(end.x), y: round2(end.y) });
+    }
+  } else if (type === "line") {
+    for (const k of ["color", "dash", "size", "spline"]) if (typeof p[k] === "string") props[k] = p[k] as string;
+    props.scale = Number(p.scale ?? 1);
+    const pts = Object.values((p.points as Record<string, { x: number; y: number }>) ?? {}).sort((a, b) =>
+      String(a).localeCompare(String(b)),
+    );
+    props.points = JSON.stringify(pts.map((pt) => ({ x: round2(pt.x), y: round2(pt.y) })));
+  } else if (type === "draw" || type === "highlight") {
+    if (typeof p.color === "string") props.color = p.color;
+    if (typeof p.size === "string") props.size = p.size;
+    if (typeof p.dash === "string") props.dash = p.dash;
+    props.scale = Number(p.scale ?? 1);
+    props.segments = JSON.stringify(p.segments ?? []);
+  } else if (type === "image" || type === "video") {
+    props.w = round2(Number(p.w));
+    props.h = round2(Number(p.h));
+    const assetId = p.assetId as TLAssetId | null | undefined;
+    if (editor && assetId) {
+      const asset = editor.getAsset(assetId);
+      const assetSrc = asset?.props && "src" in asset.props ? String((asset.props as { src?: string }).src ?? "") : "";
+      if (assetSrc) props.src = assetSrc;
+    }
+    if (!props.src && typeof p.url === "string" && p.url) props.src = p.url;
+    if (type === "video") {
+      props.playing = Boolean(p.playing);
+      props.autoplay = Boolean(p.autoplay);
+    }
+    if (typeof p.altText === "string" && p.altText) props.altText = p.altText;
+  } else if (type === "bookmark" || type === "embed") {
+    props.w = round2(Number(p.w));
+    props.h = round2(Number(p.h));
+    if (typeof p.url === "string") props.url = p.url;
+  }
+  return props;
+}
+
+function terminalDraggedOffTarget(
+  editor: Editor,
+  arrow: TLShape,
+  term: "start" | "end",
+  local: { x: number; y: number },
+  binding: TLArrowBinding,
+): boolean {
+  const target = editor.getShape(binding.toId);
+  if (!target) return true;
+  const pagePt = editor.getShapePageTransform(arrow.id).applyToPoint(local);
+  const bounds = editor.getShapePageBounds(target.id);
+  if (!bounds) return true;
+  const pad = Math.max(bounds.w, bounds.h) * 0.55 + 8;
+  return (
+    pagePt.x < bounds.x - pad ||
+    pagePt.x > bounds.x + bounds.w + pad ||
+    pagePt.y < bounds.y - pad ||
+    pagePt.y > bounds.y + bounds.h + pad
+  );
+}
+
+function patchArrowTerminals(shape: TLShape, editor: Editor, props: PatchProps) {
+  const bindings = editor.getBindingsFromShape(shape.id, "arrow") as TLArrowBinding[];
+  const byTerm = new Map(bindings.map((b) => [b.props.terminal, b]));
+  for (const term of ["start", "end"] as const) {
+    const pt = (shape.props as Record<string, unknown>)[term] as { x: number; y: number };
+    const b = byTerm.get(term);
+    if (b && !terminalDraggedOffTarget(editor, shape, term, pt, b)) {
+      const target = editor.getShape(b.toId);
+      const ref = target?.meta?.solidrawRef;
+      if (typeof ref === "string" && ref) {
+        props[term] = `@ref:${ref}`;
+        continue;
+      }
+      if (target?.meta?.solidrawKey) {
+        props[term] = `@needref:${target.meta.solidrawKey}`;
+        continue;
+      }
+    }
+    props[term] = JSON.stringify({ x: round2(pt.x), y: round2(pt.y) });
+  }
+}
+
+export function tagForNewShape(shape: TLShape): string | null {
+  if (shape.type === "solidraw-rect") return "rect";
+  const tag = tagFromTldrawShape(shape.type, shape.props as Record<string, unknown>);
+  if (tag) return tag;
+  if (shape.type === "geo") {
+    const geo = String((shape.props as Record<string, unknown>).geo ?? "rectangle");
+    if ((GEO_KINDS as readonly string[]).includes(geo)) return tagFromTldrawShape("geo", { geo }) ?? "geo";
+  }
+  return null;
+}

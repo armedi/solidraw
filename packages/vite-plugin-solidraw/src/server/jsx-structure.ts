@@ -27,7 +27,7 @@ function jsxElementChildren(path) {
   return path.node.children ?? [];
 }
 
-const LAYOUT_TAGS = new Set(["frame", "rect", "text"]);
+import { LAYOUT_TAGS } from "../shared/shapes.ts";
 
 function isLockedChildrenList(children) {
   for (const child of children ?? []) {
@@ -143,16 +143,18 @@ export function insertJsxChild(
     return { ok: false, error: "Parent children are computed — insert locked", locked: true };
   }
 
-  const attrs = Object.entries(props)
-    .filter(([, v]) => v !== undefined)
-    .map(([name, v]) => `${name}=${literalText(name, v, true)}`);
-  const el = `<${tag}${attrs.length ? " " + attrs.join(" ") : ""} />`;
-
   const node = parentPath.node;
   const opening = node.openingElement;
   const lineStart = source.lastIndexOf("\n", opening.start - 1) + 1;
   const parentIndent = source.slice(lineStart, opening.start).match(/^[ \t]*/)[0];
   const childIndent = parentIndent + "  ";
+  const attrs = Object.entries(props)
+    .filter(([, v]) => v !== undefined)
+    .map(([name, v]) => `${name}=${literalText(name, v, true)}`);
+  const el =
+    attrs.length > 4
+      ? `<${tag}\n${childIndent}  ${attrs.join("\n" + childIndent + "  ")}\n${childIndent}/>`
+      : `<${tag}${attrs.length ? " " + attrs.join(" ") : ""} />`;
   let content: string;
   if (opening.selfClosing) {
     // <frame ... />  →  <frame ...>\n  <rect />\n</frame>
@@ -246,6 +248,319 @@ export function moveJsxToParent(
   const printed = printAst(parsed.ast);
   if (printed.error) return { ok: false, error: printed.error };
   return { ok: true, content: printed.content, line, column, stableId };
+}
+
+function readNumericJsxAttr(opening, name: string): number {
+  for (const attr of opening.attributes ?? []) {
+    if (!t.isJSXAttribute(attr) || !t.isJSXIdentifier(attr.name) || attr.name.name !== name) continue;
+    if (!attr.value || !t.isJSXExpressionContainer(attr.value)) continue;
+    const e = attr.value.expression;
+    if (t.isNumericLiteral(e)) return e.value;
+  }
+  return 0;
+}
+
+/**
+ * Wrap direct layout siblings in a `<group>` (canvas Ctrl+G). Children keep their
+ * relative positions; `groupProps` supplies the group origin.
+ */
+export function wrapJsxChildrenInGroup(
+  source: string,
+  parentLine: number,
+  parentColumn: number,
+  orderedChildStableIds: string[],
+  groupProps: Record<string, string | number | boolean>,
+  parentStableId?: string,
+): StructureResult {
+  const parsed = parseAst(source);
+  if (parsed.error) return { ok: false, error: parsed.error };
+  if (orderedChildStableIds.length < 1) return { ok: false, error: "No children to wrap" };
+
+  const parentPath = findJsxByLocator(parsed.ast, parentLine, parentColumn, parentStableId);
+  if (!parentPath) return { ok: false, error: "Parent JSX not found" };
+
+  const children = jsxElementChildren(parentPath);
+  if (hasComputedChildren(children)) {
+    return { ok: false, error: "Parent children are computed — group wrap locked", locked: true };
+  }
+
+  const layoutKids = children.filter(
+    (c) =>
+      t.isJSXElement(c) &&
+      t.isJSXIdentifier(c.openingElement.name) &&
+      LAYOUT_TAGS.has(c.openingElement.name.name),
+  );
+  const byKey = new Map(layoutKids.map((c) => [elementStableKey(c.openingElement), c]));
+  const picked = orderedChildStableIds.map((k) => byKey.get(k)).filter(Boolean);
+  if (picked.length !== orderedChildStableIds.length) {
+    return { ok: false, error: "Group children not found under parent" };
+  }
+
+  picked.sort((a, b) => children.indexOf(a) - children.indexOf(b));
+  const toWrap = new Set(picked);
+  const firstIdx = children.indexOf(picked[0]!);
+  let insertAt = 0;
+  for (let i = 0; i < firstIdx; i++) if (!toWrap.has(children[i])) insertAt++;
+
+  const { attrs } = buildAttrs("group", groupProps);
+  const groupEl = t.jsxElement(
+    t.jsxOpeningElement(t.jsxIdentifier("group"), attrs, false),
+    t.jsxClosingElement(t.jsxIdentifier("group")),
+    [t.jsxText("\n      "), ...picked, t.jsxText("\n      ")],
+  );
+
+  const filtered = children.filter((c) => !toWrap.has(c));
+  filtered.splice(insertAt, 0, t.jsxText("\n      "), groupEl, t.jsxText("\n      "));
+  parentPath.node.children = filtered;
+
+  const printed = printAst(parsed.ast);
+  if (printed.error) return { ok: false, error: printed.error };
+
+  const reparsed = parseAst(printed.content);
+  if (reparsed.error) return { ok: false, error: reparsed.error };
+
+  let parentPath2 = findJsxByLocator(reparsed.ast, parentLine, parentColumn, parentStableId);
+  if (!parentPath2 && parentStableId) {
+    recast.types.visit(reparsed.ast, {
+      visitJSXElement(path) {
+        if (path.node.openingElement.__solidrawId === parentStableId) {
+          parentPath2 = path;
+          return false;
+        }
+        this.traverse(path);
+      },
+    });
+  }
+  if (!parentPath2) return { ok: false, error: "Parent JSX not found after wrap" };
+
+  const wantX = Number(groupProps.x ?? 0);
+  const wantY = Number(groupProps.y ?? 0);
+  const wantKids = orderedChildStableIds.length;
+  let line: number | undefined;
+  let column: number | undefined;
+  let stableId: string | undefined;
+  let bestLine = -1;
+
+  for (const child of jsxElementChildren(parentPath2)) {
+    if (!t.isJSXElement(child)) continue;
+    const name = child.openingElement.name;
+    if (!t.isJSXIdentifier(name) || name.name !== "group") continue;
+    const inner = (child.children ?? []).filter(
+      (c) =>
+        t.isJSXElement(c) &&
+        t.isJSXIdentifier(c.openingElement.name) &&
+        LAYOUT_TAGS.has(c.openingElement.name.name),
+    );
+    if (inner.length !== wantKids) continue;
+    const gx = readNumericJsxAttr(child.openingElement, "x");
+    const gy = readNumericJsxAttr(child.openingElement, "y");
+    if (Math.abs(gx - wantX) > 0.5 || Math.abs(gy - wantY) > 0.5) continue;
+    const gl = child.openingElement.loc?.start.line ?? 0;
+    if (gl < bestLine) continue;
+    bestLine = gl;
+    line = gl;
+    column = child.openingElement.loc?.start.column;
+    stableId = child.openingElement.__solidrawId;
+  }
+  if (line == null || column == null || !stableId) {
+    return { ok: false, error: "Wrapped group not found after print" };
+  }
+
+  return { ok: true, content: printed.content, line, column, stableId };
+}
+
+/** Stable id of the `<group>` at or below `minY` with the latest source line. */
+export function findWrappedGroupStableId(source: string, minY = 500): string | undefined {
+  const parsed = parseAst(source);
+  if (parsed.error) return undefined;
+  let found: string | undefined;
+  let bestLine = -1;
+  recast.types.visit(parsed.ast, {
+    visitJSXElement(path) {
+      const opening = path.node.openingElement;
+      if (!t.isJSXIdentifier(opening.name) || opening.name.name !== "group") {
+        this.traverse(path);
+        return;
+      }
+      const gy = readNumericJsxAttr(opening, "y");
+      if (gy < minY) {
+        this.traverse(path);
+        return;
+      }
+      const line = opening.loc?.start.line ?? 0;
+      if (line >= bestLine) {
+        bestLine = line;
+        found = opening.__solidrawId;
+      }
+      this.traverse(path);
+    },
+  });
+  return found;
+}
+
+/** Stable id of the `<group>` with the latest source line (newest wrap). */
+export function findNewestGroupStableId(source: string): string | undefined {
+  const parsed = parseAst(source);
+  if (parsed.error) return undefined;
+  let found: string | undefined;
+  let bestLine = -1;
+  recast.types.visit(parsed.ast, {
+    visitJSXElement(path) {
+      const opening = path.node.openingElement;
+      if (!t.isJSXIdentifier(opening.name) || opening.name.name !== "group") {
+        this.traverse(path);
+        return;
+      }
+      const line = opening.loc?.start.line ?? 0;
+      if (line >= bestLine) {
+        bestLine = line;
+        found = opening.__solidrawId;
+      }
+      this.traverse(path);
+    },
+  });
+  return found;
+}
+
+/** Closest `<group>` by origin (allows small canvas vs JSX rounding drift). */
+export function findGroupStableIdNear(source: string, x: number, y: number, ySlack = 120): string | undefined {
+  const parsed = parseAst(source);
+  if (parsed.error) return undefined;
+  let found: string | undefined;
+  let best = Infinity;
+  recast.types.visit(parsed.ast, {
+    visitJSXElement(path) {
+      const opening = path.node.openingElement;
+      if (!t.isJSXIdentifier(opening.name) || opening.name.name !== "group") {
+        this.traverse(path);
+        return;
+      }
+      const gy = readNumericJsxAttr(opening, "y");
+      const gx = readNumericJsxAttr(opening, "x");
+      if (Math.abs(gy - y) > ySlack) {
+        this.traverse(path);
+        return;
+      }
+      const d = Math.abs(gx - x) + Math.abs(gy - y);
+      if (d < best) {
+        best = d;
+        found = opening.__solidrawId;
+      }
+      this.traverse(path);
+    },
+  });
+  return found;
+}
+
+/** Locate a `<group>` stable id by origin (for tests / tooling after external edits). */
+export function findGroupStableIdByOrigin(source: string, y: number, x?: number): string | undefined {
+  const parsed = parseAst(source);
+  if (parsed.error) return undefined;
+  let found: string | undefined;
+  recast.types.visit(parsed.ast, {
+    visitJSXElement(path) {
+      const opening = path.node.openingElement;
+      if (!t.isJSXIdentifier(opening.name) || opening.name.name !== "group") {
+        this.traverse(path);
+        return;
+      }
+      const gy = readNumericJsxAttr(opening, "y");
+      const gx = readNumericJsxAttr(opening, "x");
+      if (Math.abs(gy - y) > 0.5 || (x != null && Math.abs(gx - x) > 0.5)) {
+        this.traverse(path);
+        return;
+      }
+      found = opening.__solidrawId;
+      return false;
+    },
+  });
+  return found;
+}
+
+/** Remove a `<group>` and hoist its layout children to the parent (canvas ungroup). */
+export function unwrapJsxGroup(
+  source: string,
+  line: number,
+  column: number,
+  stableId?: string,
+): StructureResult {
+  const parsed = parseAst(source);
+  if (parsed.error) return { ok: false, error: parsed.error };
+
+  let groupPath = stableId ? null : findJsxByLocator(parsed.ast, line, column, stableId);
+  if (stableId) {
+    recast.types.visit(parsed.ast, {
+      visitJSXElement(path) {
+        const opening = path.node.openingElement;
+        if (
+          opening.__solidrawId === stableId &&
+          t.isJSXIdentifier(opening.name) &&
+          opening.name.name === "group"
+        ) {
+          groupPath = path;
+          return false;
+        }
+        this.traverse(path);
+      },
+    });
+  }
+  if (!groupPath && !stableId) groupPath = findJsxByLocator(parsed.ast, line, column);
+  if (!groupPath) return { ok: false, error: "Group JSX not found" };
+  const opening = groupPath.node.openingElement;
+  if (!t.isJSXIdentifier(opening.name) || opening.name.name !== "group") {
+    return { ok: false, error: "Element is not a group" };
+  }
+
+  const parentPath = parentJsxElementPath(groupPath);
+  if (!parentPath) return { ok: false, error: "Group has no parent" };
+
+  const parentChildren = jsxElementChildren(parentPath);
+  if (isLockedChildrenList(parentChildren)) {
+    return { ok: false, error: "Dynamic children — unwrap locked", locked: true };
+  }
+
+  const gx = readNumericJsxAttr(opening, "x");
+  const gy = readNumericJsxAttr(opening, "y");
+
+  const hoisted: t.JSXElement[] = [];
+  for (const child of groupPath.node.children ?? []) {
+    if (!t.isJSXElement(child)) continue;
+    const n = child.openingElement.name;
+    if (!t.isJSXIdentifier(n) || !LAYOUT_TAGS.has(n.name)) continue;
+    const cx = readNumericJsxAttr(child.openingElement, "x");
+    const cy = readNumericJsxAttr(child.openingElement, "y");
+    const newX = Math.round((cx + gx) * 100) / 100;
+    const newY = Math.round((cy + gy) * 100) / 100;
+    let hasX = false;
+    let hasY = false;
+    for (const attr of child.openingElement.attributes ?? []) {
+      if (!t.isJSXAttribute(attr) || !t.isJSXIdentifier(attr.name)) continue;
+      if (attr.name.name === "x" && attr.value && t.isJSXExpressionContainer(attr.value) && t.isNumericLiteral(attr.value.expression)) {
+        attr.value.expression.value = newX;
+        hasX = true;
+      }
+      if (attr.name.name === "y" && attr.value && t.isJSXExpressionContainer(attr.value) && t.isNumericLiteral(attr.value.expression)) {
+        attr.value.expression.value = newY;
+        hasY = true;
+      }
+    }
+    if (!hasX) child.openingElement.attributes.push(t.jsxAttribute(t.jsxIdentifier("x"), t.jsxExpressionContainer(t.numericLiteral(newX))));
+    if (!hasY) child.openingElement.attributes.push(t.jsxAttribute(t.jsxIdentifier("y"), t.jsxExpressionContainer(t.numericLiteral(newY))));
+    hoisted.push(child);
+  }
+  if (!hoisted.length) return { ok: false, error: "Group has no layout children" };
+
+  const idx = parentChildren.indexOf(groupPath.node);
+  if (idx < 0) return { ok: false, error: "Group not in parent children" };
+
+  const nextChildren = parentChildren.filter((c) => c !== groupPath.node);
+  const insertAt = parentChildren.slice(0, idx).filter((c) => c !== groupPath.node).length;
+  nextChildren.splice(insertAt, 0, ...hoisted.flatMap((n, i) => (i ? [t.jsxText("\n      "), n] : [n])));
+  parentPath.node.children = nextChildren;
+
+  const printed = printAst(parsed.ast);
+  if (printed.error) return { ok: false, error: printed.error };
+  return { ok: true, content: printed.content };
 }
 
 export function deleteJsxElement(

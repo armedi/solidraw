@@ -1,5 +1,7 @@
 /** Pure helpers for mapping the rendered Solid tree onto tldraw shapes. */
 import type { TLShapeId } from "tldraw";
+import { tagToTldrawType } from "../shared/shapes.ts";
+import { signature } from "./shape-props.ts";
 
 export type SolidrawNode = {
   type: string;
@@ -21,17 +23,12 @@ export type PlanEntry = {
   siblingIndex: number;
 };
 
+/** @deprecated use tagToTldrawType from shared/shapes */
 export function shapeTypeForElement(type: string): string | null {
-  switch (type.toLowerCase()) {
-    case "rect":
-      return "solidraw-rect";
-    case "text":
-      return "text";
-    case "frame":
-      return "frame";
-    default:
-      return null;
-  }
+  const t = tagToTldrawType(type);
+  if (t) return t;
+  if (type.toLowerCase() === "rect") return "geo";
+  return null;
 }
 
 export function nodeSourceId(node: SolidrawNode): string {
@@ -82,12 +79,7 @@ export function textOf(node: SolidrawNode): string {
 
 /** Content signature: tag + file + literal props (excluding ids/locations). */
 export function contentSignature(entry: Pick<PlanEntry, "node" | "file">): string {
-  const props: Record<string, unknown> = {};
-  for (const [k, v] of Object.entries(entry.node.props)) {
-    if (k === "data-solidraw-id" || k === "data-solidraw-loc" || k === "data-solidraw-file") continue;
-    props[k] = v;
-  }
-  return JSON.stringify([entry.node.type, entry.file, props, textOf(entry.node)]);
+  return signature(entry as PlanEntry);
 }
 
 export function layoutParentKey(node: SolidrawNode, root: SolidrawNode | null): string | null {
@@ -191,7 +183,10 @@ export function matchBatchEntries(
 
   const typeOk = (entry: PlanEntry, key: string) => {
     const s = pool.get(key);
-    return !!s && s.type === shapeTypeForElement(entry.node.type);
+    if (!s) return false;
+    const want = tagToTldrawType(entry.node.type) ?? shapeTypeForElement(entry.node.type);
+    if (s.type === want) return true;
+    return want === "geo" && s.type === "solidraw-rect";
   };
 
   for (const entry of entries) {

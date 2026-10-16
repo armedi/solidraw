@@ -1,34 +1,21 @@
 import { expect, test } from "@playwright/test";
 import path from "node:path";
+import { pristineApp, pristineBadge, pristineShowcase, registerExampleIsolation, SHOWCASE } from "./example-isolation.ts";
 import {
   APP, ARTIFACTS, BADGE, COUNTER, expectNoReload, expectParses, expectSettled, ids, metrics, openEditor, read, save, shapes,
 } from "./helpers.ts";
 
+registerExampleIsolation();
+
 const RECT_A = "src/App.tsx#0.0";
 const TEXT = "src/App.tsx#0.2";
 const BADGE_KEY = "src/Badge.tsx#0";
-
-let appOriginal = "";
-let badgeOriginal = "";
-let counterOriginal = "";
-
-test.beforeAll(() => {
-  appOriginal = read(APP);
-  badgeOriginal = read(BADGE);
-  counterOriginal = read(COUNTER);
-});
-
-test.afterEach(async ({ page }) => {
-  save(APP, appOriginal);
-  save(BADGE, badgeOriginal);
-  save(COUNTER, counterOriginal);
-  await page.waitForTimeout(600);
-});
+const SHOWCASE_RECT = "src/Showcase.tsx#0.0";
 
 test("Badge.tsx prop edit: incremental HMR, no create/delete, same shape ids, no fallback", async ({ page }) => {
   const loads = await openEditor(page);
   const initialIds = ids(await shapes(page));
-  const next = badgeOriginal.replace("x={420}", "x={470}").replace('color="green"', 'color="orange"');
+  const next = pristineBadge().replace("x={420}", "x={470}").replace('color="green"', 'color="orange"');
   save(BADGE, next);
   await expect.poll(async () => (await shapes(page))[BADGE_KEY].x).toBe(470);
   const m = await expectSettled(page);
@@ -37,15 +24,33 @@ test("Badge.tsx prop edit: incremental HMR, no create/delete, same shape ids, no
   expect(m.shapesCreated).toBe(0);
   expect(m.shapesDeleted).toBe(0);
   expect(m.hmrBatchCount).toBeGreaterThanOrEqual(1);
+  expect(m.sceneStructuralRefresh).toBe(false);
   expect(ids(await shapes(page))).toEqual(initialIds);
   await page.screenshot({ path: path.join(ARTIFACTS, "hmr-01-badge-prop-edit.png") });
+  await expectNoReload(page, loads);
+});
+
+test("Showcase.tsx prop edit: incremental HMR, no full reconcile, same shape ids", async ({ page }) => {
+  const loads = await openEditor(page);
+  const initialIds = ids(await shapes(page));
+  const next = pristineShowcase().replace("x={40} y={40}", "x={55} y={40}").replace('color="blue"', 'color="red"');
+  save(SHOWCASE, next);
+  await expect.poll(async () => (await shapes(page))[SHOWCASE_RECT]?.x).toBe(55);
+  const m = await expectSettled(page);
+  expect(m.fallbackRemountCount).toBe(0);
+  expect(m.reconcileCount).toBe(0);
+  expect(m.shapesCreated).toBe(0);
+  expect(m.shapesDeleted).toBe(0);
+  expect(m.hmrBatchCount).toBeGreaterThanOrEqual(1);
+  expect(m.sceneStructuralRefresh).toBe(false);
+  expect(ids(await shapes(page))).toEqual(initialIds);
   await expectNoReload(page, loads);
 });
 
 test("App.tsx prop edit: solid-refresh remounts module components; shapes kept in place", async ({ page }) => {
   const loads = await openEditor(page);
   const initialIds = ids(await shapes(page));
-  const next = appOriginal.replace("x={80} y={100}", "x={120} y={100}");
+  const next = pristineApp().replace("x={80} y={100}", "x={120} y={100}");
   save(APP, next);
   await expect.poll(async () => (await shapes(page))[RECT_A].x).toBe(120);
   const m = await expectSettled(page);
@@ -60,7 +65,7 @@ test("App.tsx prop edit: solid-refresh remounts module components; shapes kept i
 });
 
 test("signal state in Counter.tsx survives an edit to Badge.tsx", async ({ page }) => {
-  const withCounter = appOriginal
+  const withCounter = pristineApp()
     .replace('import Badge from "./Badge";', 'import Badge from "./Badge";\nimport Counter from "./Counter";')
     .replace("<Badge />", "<Badge />\n      <Counter />");
   save(APP, withCounter);
@@ -72,7 +77,7 @@ test("signal state in Counter.tsx survives an edit to Badge.tsx", async ({ page 
   }, { timeout: 15_000 }).toBe(true);
   const tickBefore = (await shapes(page))[counterKey].text!;
   await page.waitForTimeout(800);
-  save(BADGE, badgeOriginal.replace('color="green"', 'color="blue"'));
+  save(BADGE, pristineBadge().replace('color="green"', 'color="blue"'));
   await expect.poll(async () => (await shapes(page))[BADGE_KEY].color).toBe("blue");
   await page.waitForTimeout(800);
   const tickAfter = (await shapes(page))[counterKey].text!;
@@ -85,7 +90,7 @@ test("signal state in Counter.tsx survives an edit to Badge.tsx", async ({ page 
 test("insert/delete one element: exactly one create and one delete", async ({ page }) => {
   const loads = await openEditor(page);
   const before = ids(await shapes(page));
-  let src = appOriginal.replace('<text x={100}', '<rect x={40} y={380} w={80} h={40} color="red" />\n      <text x={100}');
+  let src = pristineApp().replace('<text x={100}', '<rect x={40} y={380} w={80} h={40} color="red" />\n      <text x={100}');
   save(APP, src);
   await expect.poll(async () => Object.keys(await shapes(page)).length).toBe(Object.keys(before).length + 1);
   let m = await expectSettled(page);
@@ -108,14 +113,14 @@ test("insert/delete one element: exactly one create and one delete", async ({ pa
 test("invalid save then valid saves: no loops, no reloads, no fallback", async ({ page }) => {
   const loads = await openEditor(page);
   const initialIds = ids(await shapes(page));
-  const broken = appOriginal.replace("</frame>", "</fram");
+  const broken = pristineApp().replace("</frame>", "</fram");
   save(APP, broken);
   await expect(page.getByTestId("scene-error")).toBeVisible();
   let m = await expectSettled(page);
   expect(m.fallbackRemountCount).toBe(0);
   expect(m.hmrBatchCount).toBe(0);
 
-  save(APP, appOriginal.replace('text="Hello SoliDraw"', 'text="Recovered"'));
+  save(APP, pristineApp().replace('text="Hello SoliDraw"', 'text="Recovered"'));
   await expect.poll(async () => (await shapes(page))[TEXT].text).toBe("Recovered");
   await expect(page.getByTestId("scene-error")).toHaveCount(0);
   m = await expectSettled(page);
