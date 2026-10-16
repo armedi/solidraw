@@ -1,6 +1,7 @@
 /** Pure helpers for mapping the rendered Solid tree onto tldraw shapes. */
 import type { TLShapeId } from "tldraw";
 import { tagToTldrawType } from "../shared/shapes.ts";
+import { signature } from "./shape-props.ts";
 
 export type SolidrawNode = {
   type: string;
@@ -74,4 +75,148 @@ export function buildPlan(container: SolidrawNode): PlanEntry[] {
 export function textOf(node: SolidrawNode): string {
   if (node.props.text != null) return String(node.props.text);
   return node.children.filter((c) => c.type === "#text").map((c) => String(c.props.text ?? "")).join("");
+}
+
+/** Content signature: tag + file + literal props (excluding ids/locations). */
+export function contentSignature(entry: Pick<PlanEntry, "node" | "file">): string {
+  return signature(entry as PlanEntry);
+}
+
+export function layoutParentKey(node: SolidrawNode, root: SolidrawNode | null): string | null {
+  let p = node.parent;
+  while (p && p !== root) {
+    if (shapeTypeForElement(p.type)) return instanceKeyForNode(p, root);
+    p = p.parent;
+  }
+  return null;
+}
+
+/** Instance key for one layout node (no `~n`; caller handles duplicate instances). */
+export function instanceKeyForNode(node: SolidrawNode, root: SolidrawNode | null): string {
+  const sourceId = nodeSourceId(node);
+  const file = nodeFile(node);
+  if (sourceId) return `${file}#${sourceId}`;
+  return `anon:${node.type}:${layoutParentKey(node, root) ?? "root"}`;
+}
+
+export function siblingIndexAmongLayout(node: SolidrawNode): number {
+  const parent = node.parent;
+  if (!parent) return 0;
+  let siblingIndex = 0;
+  const walk = (nodes: SolidrawNode[]): boolean => {
+    for (const n of nodes) {
+      if (n === node) return true;
+      if (n.type === "#text") continue;
+      if (!shapeTypeForElement(n.type)) {
+        if (walk(n.children)) return true;
+        continue;
+      }
+      siblingIndex++;
+    }
+    return false;
+  };
+  walk(parent.children);
+  return siblingIndex;
+}
+
+export function instanceSuffixForNode(node: SolidrawNode, root: SolidrawNode): number {
+  const sourceId = nodeSourceId(node);
+  const file = nodeFile(node);
+  if (!sourceId) return 0;
+  const base = `${file}#${sourceId}`;
+  let n = 0;
+  let suffix = 0;
+  const walk = (nodes: SolidrawNode[]) => {
+    for (const ch of nodes) {
+      if (ch.type === "#text") continue;
+      if (!shapeTypeForElement(ch.type)) {
+        walk(ch.children);
+        continue;
+      }
+      const key = `${nodeFile(ch)}#${nodeSourceId(ch)}`;
+      if (key === base) {
+        if (ch === node) {
+          suffix = n;
+          return;
+        }
+        n++;
+      }
+      walk(ch.children);
+    }
+  };
+  walk(root.children);
+  return suffix;
+}
+
+export function planEntryForNode(node: SolidrawNode, root: SolidrawNode): PlanEntry | null {
+  if (!shapeTypeForElement(node.type)) return null;
+  const sourceId = nodeSourceId(node);
+  const file = nodeFile(node);
+  const suffix = instanceSuffixForNode(node, root);
+  const base = sourceId ? `${file}#${sourceId}` : instanceKeyForNode(node, root);
+  const key = suffix === 0 ? base : `${base}~${suffix}`;
+  return {
+    key,
+    sourceId,
+    file,
+    node,
+    parentKey: layoutParentKey(node, root),
+    siblingIndex: siblingIndexAmongLayout(node),
+  };
+}
+
+/** Match plan entries to shapes removed in the same batch (reuse shape ids). */
+export function matchBatchEntries(
+  entries: PlanEntry[],
+  removedShapes: Map<string, { shapeId: TLShapeId; meta: Record<string, unknown>; type: string }>,
+): Map<PlanEntry, TLShapeId> {
+  const matched = new Map<PlanEntry, TLShapeId>();
+  const pool = new Map(removedShapes);
+
+  const take = (entry: PlanEntry, key: string) => {
+    const s = pool.get(key);
+    if (!s) return false;
+    matched.set(entry, s.shapeId);
+    pool.delete(key);
+    return true;
+  };
+
+  const typeOk = (entry: PlanEntry, key: string) => {
+    const s = pool.get(key);
+    if (!s) return false;
+    const want = tagToTldrawType(entry.node.type) ?? shapeTypeForElement(entry.node.type);
+    if (s.type === want) return true;
+    return want === "geo" && s.type === "solidraw-rect";
+  };
+
+  for (const entry of entries) {
+    if (typeOk(entry, entry.key) && pool.get(entry.key)!.meta?.solidrawSig === contentSignature(entry)) {
+      take(entry, entry.key);
+    }
+  }
+
+  const bySig = new Map<string, string[]>();
+  for (const [key, s] of pool) {
+    const sig = String(s.meta?.solidrawSig ?? "");
+    if (sig) bySig.set(sig, [...(bySig.get(sig) ?? []), key]);
+  }
+  for (const entry of entries) {
+    if (matched.has(entry)) continue;
+    const sig = contentSignature(entry);
+    const list = bySig.get(sig);
+    while (list?.length) {
+      const k = list.shift()!;
+      if (pool.has(k) && typeOk(entry, k)) {
+        take(entry, k);
+        break;
+      }
+    }
+  }
+
+  for (const entry of entries) {
+    if (matched.has(entry)) continue;
+    if (typeOk(entry, entry.key)) take(entry, entry.key);
+  }
+
+  return matched;
 }

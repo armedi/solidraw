@@ -77,8 +77,10 @@ export function literalText(prop: string, value: string | number | boolean, pref
       return `{${Math.round(n * 100) / 100}}`;
     }
   }
-  if ((prop === "start" || prop === "end" || prop === "points" || prop === "segments") && typeof value === "string" && value.startsWith("{")) {
-    return value.startsWith("{") ? value : `{${value}}`;
+  if ((prop === "start" || prop === "end" || prop === "points" || prop === "segments" || prop === "richText") && typeof value === "string") {
+    if (value.startsWith("{")) return value;
+    if (prop === "richText") return `{${value}}`;
+    if (value.startsWith("[")) return `{${value}}`;
   }
   if ((prop === "start" || prop === "end") && typeof value === "string" && value.startsWith("@ref:")) {
     return `{${value.slice(5)}}`;

@@ -1,4 +1,5 @@
 // @ts-nocheck — AST structure edits (reorder / insert / delete).
+import { createHash } from "node:crypto";
 import recast from "recast";
 import * as t from "@babel/types";
 import {
@@ -280,4 +281,30 @@ export function deleteJsxElement(
   }
   const content = source.slice(0, start) + source.slice(end);
   return { ok: true, content };
+}
+
+const slotHash = (s: string) => createHash("sha1").update(s).digest("hex");
+
+/**
+ * Ordered hashes of every direct layout child (`frame`/`rect`/`text`) under each JSX
+ * parent, in source order. Reorders permute `slots` but keep `slotSet` stable; prop
+ * edits change both.
+ */
+export function layoutSlotFingerprint(source: string): { slots: string; slotSet: string } {
+  const parsed = parseAst(source);
+  if (parsed.error) return { slots: "", slotSet: "" };
+  const slots: string[] = [];
+  recast.types.visit(parsed.ast, {
+    visitJSXElement(path) {
+      for (const c of path.node.children ?? []) {
+        if (!t.isJSXElement(c)) continue;
+        const n = c.openingElement.name;
+        if (!t.isJSXIdentifier(n) || !LAYOUT_TAGS.has(n.name)) continue;
+        const slice = source.slice(c.start, c.end).replace(/\s+/g, " ").trim();
+        slots.push(slotHash(slice));
+      }
+      this.traverse(path);
+    },
+  });
+  return { slots: slots.join("|"), slotSet: [...slots].sort().join("|") };
 }

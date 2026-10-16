@@ -1,5 +1,6 @@
 /** Map Solid layout nodes ↔ tldraw shape records (props + meta). */
-import { toRichText, type TLShape } from "tldraw";
+import type { TLShape } from "tldraw";
+import { plainTextFromRichText, richTextFromProp } from "../shared/rich-text.ts";
 import type { PlanEntry, SolidrawNode } from "./reconcile.ts";
 import { textOf } from "./reconcile.ts";
 import {
@@ -100,12 +101,7 @@ function geoProps(n: SolidrawNode, prev: Record<string, unknown>) {
   const geo =
     geoKindForTag(tag) ??
     pickStyle(p.geo, GEO_KINDS as unknown as string[], String(prev.geo ?? "rectangle"));
-  const rich =
-    p.richText != null
-      ? (typeof p.richText === "object" ? p.richText : toRichText(String(p.richText)))
-      : textOf(n)
-        ? toRichText(textOf(n))
-        : prev.richText ?? toRichText("");
+  const rich = richTextFromProp(p.richText, n.children as never, textOf(n) || plainTextFromRichText(prev.richText));
   return {
     geo,
     w: num(p.w ?? p.width, Number(prev.w ?? 120)),
@@ -167,7 +163,7 @@ export function shapeRecord(entry: PlanEntry, parentId: string, existing?: TLSha
     case "text":
       props = {
         ...(existing ? prev : { w: 200, autoSize: true, scale: 1 }),
-        richText: toRichText(textOf(n) || (existing ? "" : "Text")),
+        richText: richTextFromProp(p.richText, n.children as never, textOf(n) || (existing ? "" : "Text")),
         color: pickStyle(p.color, STYLE_COLORS, String(prev.color ?? "blue")),
         size: pickStyle(p.fontSize ?? p.size, STYLE_SIZES, String(prev.size ?? "m")),
         font: pickStyle(p.font, STYLE_FONTS, String(prev.font ?? "draw")),
@@ -180,7 +176,7 @@ export function shapeRecord(entry: PlanEntry, parentId: string, existing?: TLSha
     case "note":
       props = {
         ...(existing ? prev : { scale: 1, growY: 0 }),
-        richText: toRichText(textOf(n) || String(p.text ?? "")),
+        richText: richTextFromProp(p.richText, n.children as never, textOf(n) || String(p.text ?? "")),
         color: pickStyle(p.color, STYLE_COLORS, String(prev.color ?? "yellow")),
         labelColor: pickStyle(p.labelColor, STYLE_COLORS, String(prev.labelColor ?? "black")),
         size: pickStyle(p.size, STYLE_SIZES, String(prev.size ?? "m")),

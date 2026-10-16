@@ -1,16 +1,31 @@
 import { useEffect, useState } from "react";
 import { Tldraw, type Editor } from "tldraw";
-import { getLastReconcileStats, mountScene, onReconcile, setEditor } from "vite-plugin-solidraw/renderer";
-import { wireCanvasToCode } from "./canvas-sync.ts";
-import { exposeSolidrawSyncMetricsOnWindow, metrics } from "./solidraw-sync-metrics.ts";
+import {
+  beginSuppressIncrementalSync,
+  commitStructuralRemovals,
+  endSuppressIncrementalSync,
+  fallbackRemount,
+  getLastReconcileStats,
+  mountScene,
+  onReconcile,
+  hotRefreshEntryScene,
+  setEditor,
+} from "vite-plugin-solidraw/renderer";
+import { clearCanvasOrderSnapshot, wireCanvasToCode } from "./canvas-sync.ts";
+import {
+  exposeSolidrawSyncMetricsOnWindow,
+  metrics,
+  recordBatchStats,
+} from "./solidraw-sync-metrics.ts";
 
 export type HotContext = {
-  on: (event: string, cb: (data: any) => void) => void;
+  on: (event: string, cb: (data: unknown) => void) => void;
 };
 
 export type SolidrawClientOptions = {
-  /** Import the scene entry; `t` busts the module cache after an edit. */
-  loadScene: (t?: number) => Promise<{ default?: () => unknown }>;
+  getScene?: () => (() => unknown) | undefined;
+  loadScene?: (t?: number) => Promise<{ default?: () => unknown }>;
+  sceneModuleUrl?: string;
   hot?: HotContext;
 };
 
@@ -38,67 +53,177 @@ export function DesignSurface({ options }: { options: SolidrawClientOptions }) {
   useEffect(() => {
     if (!editor) return;
     let cancelled = false;
-    let latestTs: number | undefined;
-    let running: Promise<void> | null = null;
-    let dirty = false;
 
-    const load = async (first: boolean) => {
-      try {
-        const mod = await options.loadScene(latestTs);
-        if (cancelled) return;
-        const App = mod.default;
-        if (typeof App !== "function") throw new Error("Scene entry has no default export component");
-        const stats = mountScene(() => App(), first ? "mount" : "hmr");
-        metrics.reconcileCount++;
-        if (stats) {
-          metrics.shapesCreated += stats.created;
-          metrics.shapesDeleted += stats.deleted;
-        }
-        setSceneError(null);
-        if (first) requestAnimationFrame(() => editor.zoomToFit({ animation: { duration: 0 } }));
-      } catch (e) {
-        // Keep the last good canvas; surface the error.
+    const resolveScene = async () => {
+      if (options.getScene) {
+        const Scene = options.getScene();
+        if (typeof Scene !== "function") throw new Error("Scene entry has no default export component");
+        return Scene;
+      }
+      const mod = await options.loadScene!();
+      const Scene = mod.default;
+      if (typeof Scene !== "function") throw new Error("Scene entry has no default export component");
+      return Scene;
+    };
+
+    const mount = () => {
+      if (options.getScene) {
+        mountScene(() => options.getScene!() as () => unknown, "mount");
+      } else {
+        void resolveScene().then((Scene) => mountScene(() => Scene, "mount"));
+      }
+      setSceneError(null);
+      requestAnimationFrame(() => editor.zoomToFit({ animation: { duration: 0 } }));
+    };
+
+    void (options.getScene ? Promise.resolve(mount()) : resolveScene().then(() => mount()))
+      .catch((e) => {
         console.error("[solidraw] scene load failed", e);
         setSceneError(e instanceof Error ? e.message : String(e));
-      }
-    };
+      });
 
-    // Coalesce bursts: at most one load in flight, one queued.
-    const request = () => {
-      if (running) {
-        dirty = true;
+    const offReconcile = onReconcile((stats, reason) => {
+      if (reason === "mount") {
+        metrics.reconcileCount++;
+        metrics.shapesCreated += stats.created;
+        metrics.shapesUpdated += stats.updated;
+        metrics.shapesDeleted += stats.deleted;
         return;
       }
-      running = (async () => {
-        do {
-          dirty = false;
-          await load(false);
-        } while (dirty && !cancelled);
-        running = null;
-      })();
+      if (reason === "fallback") {
+        metrics.fallbackRemountCount++;
+        metrics.reconcileCount++;
+        metrics.shapesCreated += stats.created;
+        metrics.shapesUpdated += stats.updated;
+        metrics.shapesDeleted += stats.deleted;
+        return;
+      }
+      if (reason === "hmr") {
+        metrics.hmrBatchCount++;
+        metrics.shapesCreated += stats.created;
+        metrics.shapesUpdated += stats.updated;
+        metrics.shapesDeleted += stats.deleted;
+        metrics.lastBatchReasons.push(reason);
+        return;
+      }
+      recordBatchStats(stats, reason);
+    });
+
+    const win = window as unknown as Record<string, unknown>;
+    win.__solidrawRefreshScene = () => {
+      if (cancelled || !options.getScene) return;
+      hotRefreshEntryScene(() => options.getScene!() as () => unknown);
+    };
+    win.__solidrawHmrInvalidate = () => {
+      if (cancelled) return;
+      if (options.getScene) {
+        fallbackRemount(() => options.getScene!() as () => unknown);
+        return;
+      }
+      void (options.loadScene ? options.loadScene(Date.now()) : resolveScene())
+        .then((res) => {
+          const Scene = typeof res === "function" ? res : (res as { default?: () => unknown }).default!;
+          fallbackRemount(() => Scene);
+        })
+        .catch((e) => {
+          console.error("[solidraw] fallback remount failed", e);
+          setSceneError(e instanceof Error ? e.message : String(e));
+        });
     };
 
-    void load(true);
-    const offSignal = onReconcile((_s, reason) => {
-      if (reason === "signal") metrics.signalReconcileCount++;
-    });
-    options.hot?.on("solidraw:scene-changed", (data: { ts: number; revision: number }) => {
+    const sceneEntryRel = options.sceneModuleUrl?.replace(/^\//, "") ?? null;
+    let lastEntryRefreshTs = -1;
+    let entryIncrementalSuppressed = false;
+    const applyEntrySceneRefresh = (ts: number, preserveInstanceKeys: boolean) => {
+      if (ts === lastEntryRefreshTs) return;
+      lastEntryRefreshTs = ts;
+      metrics.pendingEntryLoadTs = null;
+      const run = (Scene: () => unknown) => {
+        if (typeof Scene !== "function") return;
+        hotRefreshEntryScene(() => Scene, preserveInstanceKeys ? { preserveInstanceKeys: true } : undefined);
+        commitStructuralRemovals();
+        clearCanvasOrderSnapshot();
+      };
+      if (options.getScene) {
+        run(options.getScene() as () => unknown);
+        return;
+      }
+      if (!options.loadScene) return;
+      void options.loadScene(Date.now()).then((mod) => run(mod.default as () => unknown));
+    };
+    options.hot?.on("solidraw:scene-changed", (raw) => {
+      const data = raw as {
+        revision: number;
+        file: string;
+        ts: number;
+        entryHotRefresh?: boolean;
+        entryOrderRefresh?: boolean;
+      };
       metrics.sceneChangeEvents++;
       metrics.lastRevision = data.revision;
-      latestTs = data.ts;
-      request();
+      metrics.pendingSaveFile = data.file;
+      metrics.lastBatchReasons = [];
+      metrics.entryHotRefresh = !!data.entryHotRefresh;
+      metrics.entryOrderRefresh = !!data.entryOrderRefresh;
+      if (sceneEntryRel && data.file === sceneEntryRel) {
+        metrics.pendingEntryLoadTs = data.ts;
+        if (data.entryHotRefresh || data.entryOrderRefresh) {
+          beginSuppressIncrementalSync();
+          entryIncrementalSuppressed = true;
+        }
+      }
     });
-    options.hot?.on("solidraw:scene-error", (data: { file: string; message: string }) => {
+    options.hot?.on("solidraw:scene-error", (raw) => {
+      const data = raw as { file: string; message: string };
       metrics.sceneErrors++;
       setSceneError(`${data.file}: ${data.message}`);
     });
     options.hot?.on("solidraw:scene-error-cleared", () => setSceneError(null));
 
+    const hot = options.hot as (HotContext & { on?: (event: string, cb: (payload: unknown) => void) => void }) | undefined;
+    hot?.on?.("vite:beforeUpdate", (raw) => {
+      const payload = raw as { updates?: Array<{ path?: string }> };
+      metrics.lastHotUpdateFiles = (payload.updates ?? []).map((u) => u.path ?? "").filter(Boolean);
+      const matchesEntry = (p: string) => {
+        if (!sceneEntryRel) return false;
+        const s = p.replace(/^\//, "");
+        if (s === sceneEntryRel) return true;
+        return s.endsWith(`/${sceneEntryRel}`) || s.endsWith(`\\${sceneEntryRel}`);
+      };
+      metrics.pendingEntryHmr =
+        !!sceneEntryRel && metrics.lastHotUpdateFiles.some(matchesEntry);
+    });
+    hot?.on?.("vite:afterUpdate", () => {
+      queueMicrotask(() => {
+        queueMicrotask(() => {
+          try {
+            const ts = metrics.pendingEntryLoadTs;
+            if (ts != null && metrics.pendingEntryHmr && metrics.entryHotRefresh) {
+              applyEntrySceneRefresh(ts, false);
+              return;
+            }
+            if (ts != null && metrics.pendingEntryHmr && metrics.entryOrderRefresh) {
+              applyEntrySceneRefresh(ts, true);
+              return;
+            }
+            commitStructuralRemovals();
+          } finally {
+            if (entryIncrementalSuppressed) {
+              endSuppressIncrementalSync();
+              entryIncrementalSuppressed = false;
+            }
+          }
+        });
+      });
+    });
+
     return () => {
       cancelled = true;
-      offSignal();
+      offReconcile();
+      delete win.__solidrawHmrInvalidate;
+      delete win.__solidrawRefreshScene;
     };
-  }, [editor]);
+  }, [editor, options]);
 
   return (
     <div style={{ position: "fixed", inset: 0 }}>
@@ -110,13 +235,28 @@ export function DesignSurface({ options }: { options: SolidrawClientOptions }) {
           win.__solidrawLastReconcile = getLastReconcileStats;
           exposeSolidrawSyncMetricsOnWindow();
           wireCanvasToCode(ed);
+          ed.registerExternalAssetHandler("file", async ({ file }) => {
+            const buf = await file.arrayBuffer();
+            const bytes = new Uint8Array(buf);
+            let bin = "";
+            for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]!);
+            const res = await fetch("/__solidraw/api/saveAsset", {
+              method: "POST",
+              headers: { "content-type": "application/json" },
+              body: JSON.stringify({ fileName: file.name, data: btoa(bin) }),
+            });
+            const json = (await res.json()) as { ok?: boolean; src?: string };
+            if (!json.ok || !json.src) throw new Error("saveAsset failed");
+            return { src: json.src };
+          });
+          ed.focus();
           setEd(ed);
         }}
       />
       {sceneError
         ? (
           <div role="alert" data-testid="scene-error" style={errorStyle}>
-            Source has an error — showing the last good canvas.{"\n"}{sceneError}
+            Source has error — showing the last good canvas.{"\n"}{sceneError}
           </div>
         )
         : null}

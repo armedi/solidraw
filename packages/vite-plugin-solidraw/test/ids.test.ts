@@ -32,7 +32,7 @@ const recastIds = (code: string) => {
 
 describe("structural ids", () => {
   test("are hierarchical, in source order, including nested expressions", () => {
-    expect(babelIds(src)).toEqual(["0", "0.0", "0.1", "0.2", "0.3", "1"]);
+    expect(babelIds(src)).toEqual(["0", "0.0", "0.1", "0.2", "0.3", "Other.0"]);
   });
 
   test("Babel (Vite transform) and recast (server patcher) agree", () => {

@@ -1,5 +1,10 @@
 import type { Editor, TLArrowBinding, TLShape } from "tldraw";
-import { richTextToPlain, type PatchProps } from "./design-bridge.ts";
+import { plainTextFromRichText, richTextToSourceLiteral } from "../shared/rich-text.ts";
+import { type PatchProps } from "./design-bridge.ts";
+
+function richTextToPlain(richText: unknown): string {
+  return plainTextFromRichText(richText);
+}
 import { GEO_KINDS, tagFromTldrawShape } from "../shared/shapes.ts";
 
 const round2 = (n: number) => Math.round(n * 100) / 100;
@@ -32,8 +37,11 @@ export function shapeToPatchProps(shape: TLShape, editor?: Editor): PatchProps {
     }
     props.growY = Number(p.growY ?? 0);
     props.scale = Number(p.scale ?? 1);
-    const label = richTextToPlain(p.richText);
-    if (label) props.text = label;
+    if (p.richText) {
+      const serialized = JSON.stringify(p.richText);
+      if (serialized.includes('"marks"')) props.richText = richTextToSourceLiteral(p.richText);
+      else props.text = richTextToPlain(p.richText);
+    }
   } else if (type === "frame") {
     props.w = round2(Number(p.w));
     props.h = round2(Number(p.h));
@@ -42,7 +50,11 @@ export function shapeToPatchProps(shape: TLShape, editor?: Editor): PatchProps {
   } else if (type === "group") {
     // position only
   } else if (type === "text") {
-    props.text = richTextToPlain(p.richText);
+    if (p.richText) {
+      const serialized = JSON.stringify(p.richText);
+      if (serialized.includes('"marks"')) props.richText = richTextToSourceLiteral(p.richText);
+      else props.text = richTextToPlain(p.richText);
+    } else props.text = richTextToPlain(p.richText);
     if (typeof p.color === "string") props.color = p.color;
     if (typeof p.size === "string") props.fontSize = p.size;
     if (typeof p.font === "string") props.font = p.font;
@@ -51,7 +63,11 @@ export function shapeToPatchProps(shape: TLShape, editor?: Editor): PatchProps {
     props.w = round2(Number(p.w));
     if (p.autoSize === false) props.autoSize = false;
   } else if (type === "note") {
-    props.text = richTextToPlain(p.richText);
+    if (p.richText) {
+      const serialized = JSON.stringify(p.richText);
+      if (serialized.includes('"marks"')) props.richText = richTextToSourceLiteral(p.richText);
+      else props.text = richTextToPlain(p.richText);
+    } else props.text = richTextToPlain(p.richText);
     for (const k of ["color", "labelColor", "size", "font", "align", "verticalAlign", "url"]) {
       if (typeof p[k] === "string") props[k] = p[k] as string;
     }

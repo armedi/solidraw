@@ -65,6 +65,13 @@ function stripDuplicateMeta(editor: Editor, shape: TLShape) {
   return true;
 }
 
+let clearOrderSnapshotHook: (() => void) | null = null;
+
+/** Drop stale z-order snapshots when the scene source file changes (HMR). */
+export function clearCanvasOrderSnapshot() {
+  clearOrderSnapshotHook?.();
+}
+
 export function wireCanvasToCode(editor: Editor) {
   const patches = new Map<TLShapeId, { source: SolidrawSource; original: PatchProps }>();
   const creates = new Set<TLShapeId>();
@@ -90,13 +97,14 @@ export function wireCanvasToCode(editor: Editor) {
   };
 
   const orderSnapshot = new Map<string, string>();
+  clearOrderSnapshotHook = () => orderSnapshot.clear();
   const snapshotOrder = (parentId: string) => {
     const parent = editor.getShape(parentId as TLShapeId);
     const file = String(parent?.meta?.solidrawFile ?? "");
     orderSnapshot.set(parentId, siblingKeys(editor, parentId, file).join("|"));
   };
-  onReconcile(() => {
-    orderSnapshot.clear();
+  onReconcile((_stats, reason) => {
+    if (reason === "mount" || reason === "fallback") orderSnapshot.clear();
     if (selectAfterReconcile) {
       const target = editor.getCurrentPageShapes().find((s) => s.meta?.solidrawKey === selectAfterReconcile);
       if (target) {
@@ -117,8 +125,18 @@ export function wireCanvasToCode(editor: Editor) {
       if (!orderSnapshot.has(String(prev.parentId))) snapshotOrder(String(prev.parentId));
       reorderParents.add(String(next.parentId));
     }
-    schedule();
+    if (source === "user") schedule();
     return next;
+  });
+
+  editor.sideEffects.registerAfterChangeHandler("shape", (prev, next, source) => {
+    if (source === "remote") return;
+    const src = metaFromShape(next.meta);
+    if (src && prev.index !== next.index) {
+      if (!orderSnapshot.has(String(prev.parentId))) snapshotOrder(String(prev.parentId));
+      reorderParents.add(String(next.parentId));
+      schedule(0);
+    }
   });
 
   editor.sideEffects.registerAfterCreateHandler("shape", (shape, source) => {
@@ -162,7 +180,7 @@ export function wireCanvasToCode(editor: Editor) {
   });
 
   editor.on("event", (info) => {
-    if (info.name === "pointer_up") schedule(0);
+    if (info.name === "pointer_up" || info.name === "key_up") schedule(0);
   });
 
   async function flush() {

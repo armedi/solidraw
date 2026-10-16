@@ -7,7 +7,8 @@ import { fileURLToPath } from "node:url";
 export const EXAMPLE = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../examples/basic");
 export const APP = path.join(EXAMPLE, "src/App.tsx");
 export const BADGE = path.join(EXAMPLE, "src/Badge.tsx");
-export const ARTIFACTS = process.env.SOLIDRAW_ARTIFACTS ?? "/workspace/solidraw-artifacts";
+export const COUNTER = path.join(EXAMPLE, "src/Counter.tsx");
+export const ARTIFACTS = process.env.SOLIDRAW_ARTIFACTS ?? "/opt/cursor/artifacts";
 
 export type ShapeInfo = { id: string; type: string; x: number; y: number; w?: number; h?: number; text?: string; color?: string };
 
@@ -34,7 +35,7 @@ export async function shapes(page: Page): Promise<Record<string, ShapeInfo>> {
       const key = s.meta?.solidrawKey;
       if (!key) continue;
       const text = s.props.richText
-        ? (s.props.richText.content ?? []).flatMap((b: any) => (b.content ?? []).map((c: any) => c.text)).join("\n")
+        ? (s.props.richText.content ?? []).flatMap((b: any) => (b.content ?? []).map((c: any) => c.text)).join("")
         : undefined;
       out[key] = { id: s.id, type: s.type, x: s.x, y: s.y, w: s.props.w, h: s.props.h, text, color: s.props.color };
     }
@@ -45,11 +46,17 @@ export async function shapes(page: Page): Promise<Record<string, ShapeInfo>> {
 export type Metrics = {
   sceneChangeEvents: number;
   reconcileCount: number;
+  hmrBatchCount: number;
+  fallbackRemountCount: number;
   signalReconcileCount: number;
   shapesCreated: number;
+  shapesUpdated: number;
   shapesDeleted: number;
   sceneErrors: number;
   lastRevision: number;
+  pendingSaveFile: string | null;
+  lastHotUpdateFiles: string[];
+  lastBatchReasons: string[];
 };
 
 export function metrics(page: Page): Promise<Metrics> {

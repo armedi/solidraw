@@ -5,9 +5,10 @@
  * transform (to tag rendered nodes) and by the server-side AST patchers (to
  * find the node to edit), so nothing has to be written into user source.
  *
- * Ids survive every prop edit, formatting change, comment, or edit elsewhere
- * in the file. Only structural edits (insert / delete / reorder of layout
- * siblings) renumber the affected siblings, and the canvas reconciles those.
+ * Ids are scoped per component function: the default-export component keeps
+ * unprefixed ids (`0`, `0.2`, …). Other components in the same file use
+ * `{Name}.0`, `{Name}.0.1`, … so their ids stay stable when unrelated
+ * components change.
  */
 import { LAYOUT_TAGS as ALL_LAYOUT_TAGS } from "../shared/shapes.ts";
 
@@ -64,8 +65,102 @@ function childNodes(node: AnyNode): AnyNode[] {
       out.push(v as AnyNode);
     }
   }
-  // Source order regardless of AST key order (Babel and recast agree on positions).
   return out.sort((a, b) => startOf(a) - startOf(b));
+}
+
+function functionScopeName(node: AnyNode): string | null {
+  if (node.type === "FunctionDeclaration") {
+    return node.id ? String((node.id as AnyNode).name) : "default";
+  }
+  if (node.type === "FunctionExpression" || node.type === "ArrowFunctionExpression") {
+    return "default";
+  }
+  return null;
+}
+
+/** Name of the default-export component function, if any. */
+export function defaultExportScopeName(ast: AnyNode): string | null {
+  const body = (ast as { program?: { body?: AnyNode[] } }).program?.body ?? [];
+  for (const stmt of body) {
+    if (stmt.type !== "ExportDefaultDeclaration") continue;
+    const d = stmt.declaration as AnyNode;
+    if (d.type === "FunctionDeclaration" && d.id) return String((d.id as AnyNode).name);
+    if (d.type === "FunctionDeclaration" || d.type === "FunctionExpression" || d.type === "ArrowFunctionExpression") {
+      return "default";
+    }
+  }
+  return null;
+}
+
+function formatScopedId(
+  localId: string,
+  scopeName: string,
+  defaultScope: string | null,
+  multiComponentFile: boolean,
+): string {
+  if (!multiComponentFile) return localId;
+  if (defaultScope != null && scopeName === defaultScope) return localId;
+  return `${scopeName}.${localId}`;
+}
+
+function collectComponentScopes(ast: AnyNode): Set<string> {
+  const scopes = new Set<string>();
+  const defaultScope = defaultExportScopeName(ast);
+  const mark = (scopeName: string) => scopes.add(scopeName);
+
+  const visitInScope = (node: AnyNode, scopeName: string) => {
+    if (isLayoutElement(node)) {
+      mark(scopeName);
+      for (const c of childNodes(node)) visitInScope(c, scopeName);
+      return;
+    }
+    for (const c of childNodes(node)) visitInScope(c, scopeName);
+  };
+
+  const enterScope = (fn: AnyNode, scope: string) => {
+    if ((fn as { body?: AnyNode }).body) visitInScope((fn as { body: AnyNode }).body, scope);
+  };
+
+  const visit = (node: AnyNode) => {
+    if (node.type === "ExportDefaultDeclaration") {
+      const d = node.declaration as AnyNode;
+      enterScope(d, functionScopeName(d) ?? defaultScope ?? "default");
+      return;
+    }
+    if (node.type === "ExportNamedDeclaration") {
+      const d = node.declaration as AnyNode | null | undefined;
+      if (d?.type === "FunctionDeclaration") {
+        enterScope(d, functionScopeName(d)!);
+        return;
+      }
+    }
+    if (node.type === "VariableDeclarator") {
+      const id = node.id as AnyNode;
+      const scopeName = id?.type === "Identifier" ? String(id.name) : (defaultScope ?? "default");
+      const init = node.init as AnyNode | null;
+      if (init?.type === "ArrowFunctionExpression") {
+        const body = init.body as AnyNode;
+        if (isLayoutElement(body) || body.type === "JSXFragment" || body.type === "BlockStatement") {
+          visitInScope(body, scopeName);
+        }
+        return;
+      }
+      if (init && (isLayoutElement(init) || init.type === "JSXFragment")) {
+        visitInScope(init, defaultScope ?? "default");
+        return;
+      }
+    }
+    const scope = functionScopeName(node);
+    if (scope != null && (node as { body?: AnyNode }).body) {
+      enterScope(node, scope);
+      return;
+    }
+    for (const c of childNodes(node)) visit(c);
+  };
+
+  const program = (ast as { program?: AnyNode }).program ?? ast;
+  for (const c of childNodes(program)) visit(c);
+  return scopes;
 }
 
 /**
@@ -74,19 +169,66 @@ function childNodes(node: AnyNode): AnyNode[] {
  */
 export function computeStructuralIds(ast: AnyNode): Array<{ node: AnyNode; id: string }> {
   const out: Array<{ node: AnyNode; id: string }> = [];
-  const visit = (node: AnyNode, parentId: string | null, counter: { n: number }) => {
+  const defaultScope = defaultExportScopeName(ast);
+  const multiComponentFile = collectComponentScopes(ast).size > 1;
+
+  const visitInScope = (node: AnyNode, scopeName: string, parentId: string | null, counter: { n: number }) => {
     if (isLayoutElement(node)) {
       const own = explicitId(node);
-      const id = own ?? (parentId == null ? String(counter.n) : `${parentId}.${counter.n}`);
-      counter.n++;
+      const local = own ?? (parentId == null ? String(counter.n) : `${parentId}.${counter.n}`);
+      const id = own ?? formatScopedId(local, scopeName, defaultScope, multiComponentFile);
+      if (!own) counter.n++;
       out.push({ node, id });
       const inner = { n: 0 };
-      for (const c of childNodes(node)) visit(c, id, inner);
+      for (const c of childNodes(node)) visitInScope(c, scopeName, id, inner);
       return;
     }
-    for (const c of childNodes(node)) visit(c, parentId, counter);
+    for (const c of childNodes(node)) visitInScope(c, scopeName, parentId, counter);
   };
-  visit(ast, null, { n: 0 });
+
+  const enterScope = (fn: AnyNode, scope: string) => {
+    if ((fn as { body?: AnyNode }).body) visitInScope((fn as { body: AnyNode }).body, scope, null, { n: 0 });
+  };
+
+  const visit = (node: AnyNode) => {
+    if (node.type === "ExportDefaultDeclaration") {
+      const d = node.declaration as AnyNode;
+      enterScope(d, functionScopeName(d) ?? defaultScope ?? "default");
+      return;
+    }
+    if (node.type === "ExportNamedDeclaration") {
+      const d = node.declaration as AnyNode | null | undefined;
+      if (d?.type === "FunctionDeclaration") {
+        enterScope(d, functionScopeName(d)!);
+        return;
+      }
+    }
+    if (node.type === "VariableDeclarator") {
+      const id = node.id as AnyNode;
+      const scopeName = id?.type === "Identifier" ? String(id.name) : (defaultScope ?? "default");
+      const init = node.init as AnyNode | null | undefined;
+      if (init?.type === "ArrowFunctionExpression") {
+        const body = init.body as AnyNode;
+        if (isLayoutElement(body) || body.type === "JSXFragment" || body.type === "BlockStatement") {
+          visitInScope(body, scopeName, null, { n: 0 });
+        }
+        return;
+      }
+      if (init && (isLayoutElement(init) || init.type === "JSXFragment")) {
+        visitInScope(init, defaultScope ?? "default", null, { n: 0 });
+        return;
+      }
+    }
+    const scope = functionScopeName(node);
+    if (scope != null && (node as { body?: AnyNode }).body) {
+      enterScope(node, scope);
+      return;
+    }
+    for (const c of childNodes(node)) visit(c);
+  };
+
+  const program = (ast as { program?: AnyNode }).program ?? ast;
+  for (const c of childNodes(program)) visit(c);
   return out;
 }
 
