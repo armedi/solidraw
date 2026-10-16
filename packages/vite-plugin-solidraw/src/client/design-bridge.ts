@@ -86,6 +86,25 @@ export function patchArrowTerminal(source: SolidrawSource, prop: "start" | "end"
   return callApi<StructureEditResult>("patchArrowTerminal", { ...sourceArgs(source), prop, value });
 }
 
+export function wrapJsxChildrenInGroup(
+  parent: SolidrawSource,
+  orderedChildStableIds: string[],
+  groupProps: PatchProps,
+) {
+  return callApi<StructureEditResult & { stableId?: string }>("wrapJsxChildrenInGroup", {
+    file: parent.file,
+    parentLine: parent.line,
+    parentColumn: parent.column,
+    parentStableId: parent.stableId,
+    orderedChildStableIds,
+    groupProps,
+  });
+}
+
+export function unwrapJsxGroup(source: SolidrawSource) {
+  return callApi<StructureEditResult>("unwrapJsxGroup", sourceArgs(source));
+}
+
 export function richTextToPlain(richText: unknown): string {
   if (!richText || typeof richText !== "object") return "";
   const doc = richText as { content?: Array<{ content?: Array<{ text?: string }> }> };

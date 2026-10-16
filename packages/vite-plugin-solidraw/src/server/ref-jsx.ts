@@ -29,7 +29,7 @@ export function ensureRefOnElement(
     }
   }
 
-  const refName = preferredName ?? suggestRefName(opening);
+  const refName = preferredName ?? suggestRefName(opening, elPath);
   let content = source;
   const anchor = opening.attributes?.length ? opening.attributes[opening.attributes.length - 1].end : opening.name.end;
   content = content.slice(0, anchor) + ` ref={${refName}}` + content.slice(anchor);
@@ -45,8 +45,10 @@ function refIdentifierName(attr) {
   return null;
 }
 
-function suggestRefName(opening) {
+function suggestRefName(opening, elPath) {
   const tag = t.isJSXIdentifier(opening.name) ? opening.name.name : "shape";
+  const sid = elPath?.node?.__solidrawId;
+  if (typeof sid === "string" && sid) return `${tag}${sid.replace(/\./g, "_")}`;
   return `${tag}Ref`;
 }
 
@@ -62,6 +64,23 @@ function insertLetDeclaration(source: string, elPath, name: string) {
     return source.slice(0, insertAt) + `let ${name};\n  ` + source.slice(insertAt);
   }
   return source;
+}
+
+function arrowTerminalInner(value: string): string {
+  if (value.startsWith("@ref:")) return value.slice(5);
+  if (value.startsWith("{")) {
+    try {
+      const o = JSON.parse(value) as { x?: number; y?: number };
+      if (typeof o.x === "number" && typeof o.y === "number") {
+        const rx = Math.round(o.x * 100) / 100;
+        const ry = Math.round(o.y * 100) / 100;
+        return ` x: ${rx}, y: ${ry} `;
+      }
+    } catch {
+      /* fall through */
+    }
+  }
+  return value;
 }
 
 /** Patch arrow `start`/`end` to a ref identifier or point object literal. */
@@ -80,18 +99,13 @@ export function patchArrowTerminal(
   const opening = elPath.node.openingElement;
   const attrs = opening.attributes ?? [];
   const attr = attrs.find((a) => t.isJSXAttribute(a) && t.isJSXIdentifier(a.name) && a.name.name === prop);
-  let expr: string;
-  if (value.startsWith("@ref:")) {
-    expr = value.slice(5);
-  } else {
-    expr = value.startsWith("{") ? value : `{${value}}`;
-  }
+  const inner = arrowTerminalInner(value);
   let next: string;
   if (attr?.value) {
-    next = source.slice(0, attr.value.start) + (expr.startsWith("{") ? expr : `{${expr}}`) + source.slice(attr.value.end);
+    next = source.slice(0, attr.value.start) + `{${inner}}` + source.slice(attr.value.end);
   } else {
     const anchor = attrs.length ? attrs[attrs.length - 1].end : opening.name.end;
-    next = source.slice(0, anchor) + ` ${prop}={${expr.startsWith("{") ? expr.slice(1, -1) : expr}}` + source.slice(anchor);
+    next = source.slice(0, anchor) + ` ${prop}={${inner}}` + source.slice(anchor);
   }
   return { ok: true, content: next, refName: value.startsWith("@ref:") ? value.slice(5) : "" };
 }

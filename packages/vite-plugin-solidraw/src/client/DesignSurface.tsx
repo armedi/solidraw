@@ -247,7 +247,7 @@ export function DesignSurface({ options }: { options: SolidrawClientOptions }) {
             });
             const json = (await res.json()) as { ok?: boolean; src?: string };
             if (!json.ok || !json.src) throw new Error("saveAsset failed");
-            return { src: json.src };
+            return { src: json.src } as unknown as import("tldraw").TLAsset;
           });
           ed.focus();
           setEd(ed);

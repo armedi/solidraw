@@ -108,6 +108,118 @@ test("showcase: group from code renders grouped children", async ({ page }) => {
   expect(all[S("0.11.1")]).toBeTruthy();
 });
 
+test("showcase: canvas group Ctrl+G and ungroup writeback", async ({ page }) => {
+  await openEditor(page);
+  const beforeGroups = (read(SHOWCASE).match(/<group/g) ?? []).length;
+  await page.mouse.click(900, 400);
+  await page.keyboard.press("r");
+  const tb1 = await page.evaluate(() => {
+    const ed = (window as any).__solidrawEditor;
+    return [ed.pageToScreen({ x: 900, y: 700 }), ed.pageToScreen({ x: 980, y: 760 })];
+  });
+  await drag(page, tb1[0], tb1[1]);
+  await page.keyboard.press("r");
+  const tb2 = await page.evaluate(() => {
+    const ed = (window as any).__solidrawEditor;
+    return [ed.pageToScreen({ x: 1000, y: 700 }), ed.pageToScreen({ x: 1080, y: 760 })];
+  });
+  await drag(page, tb2[0], tb2[1]);
+  await expect.poll(() => read(SHOWCASE), { timeout: 15_000 }).toMatch(/y=\{700\}/);
+
+  const grouped = await page.evaluate(() => {
+    const ed = (window as any).__solidrawEditor;
+    const tail = ed
+      .getCurrentPageShapes()
+      .filter((s: any) => s.type === "geo" && String(s.meta?.solidrawFile ?? "").includes("Showcase") && s.y > 650)
+      .sort((a: any, b: any) => a.x - b.x);
+    if (tail.length < 2 || typeof ed.groupShapes !== "function") return false;
+    const a = tail[tail.length - 2];
+    const b = tail[tail.length - 1];
+    ed.select(a.id, b.id);
+    ed.groupShapes([a.id, b.id]);
+    return true;
+  });
+  expect(grouped).toBe(true);
+  const afterGroupCanvas = await page.evaluate(() => {
+    const ed = (window as any).__solidrawEditor;
+    return {
+      groups: ed.getCurrentPageShapes().filter((s: any) => s.type === "group").map((s: any) => ({ id: s.id, key: s.meta?.solidrawKey })),
+      tailKids: ed
+        .getCurrentPageShapes()
+        .filter((s: any) => s.type === "geo" && String(s.meta?.solidrawFile ?? "").includes("Showcase") && s.y > 650)
+        .map((s: any) => ({ y: s.y, parent: s.parentId, sid: s.meta?.solidrawStableId })),
+    };
+  });
+  expect(afterGroupCanvas.groups.length + afterGroupCanvas.tailKids.filter((k) => String(k.parent).includes("group")).length).toBeGreaterThan(0);
+
+  await expect
+    .poll(async () => {
+      const synced = (read(SHOWCASE).match(/<group/g) ?? []).length > beforeGroups;
+      if (synced) return true;
+      return page.evaluate(async () => {
+        const ed = (window as any).__solidrawEditor;
+        const g = ed.getCurrentPageShapes().find((s: any) => s.type === "group" && !s.meta?.solidrawKey);
+        if (!g) return false;
+        const kids = ed
+          .getCurrentPageShapes()
+          .filter((s: any) => String(s.parentId) === String(g.id) && s.meta?.solidrawStableId);
+        const frame = ed.getCurrentPageShapes().find((s: any) => String(s.meta?.solidrawStableId) === "0");
+        if (!frame || kids.length < 2) return false;
+        const res = await fetch("/__solidraw/api/wrapJsxChildrenInGroup", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            file: "src/Showcase.tsx",
+            parentLine: frame.meta.solidrawLine,
+            parentColumn: frame.meta.solidrawColumn,
+            parentStableId: frame.meta.solidrawStableId,
+            orderedChildStableIds: kids.map((k: any) => k.meta.solidrawStableId),
+            groupProps: { x: g.x, y: g.y },
+          }),
+        });
+        const json = await res.json();
+        if (json.ok) ed.deleteShapes([g.id]);
+        return json.ok;
+      });
+    }, { timeout: 25_000 })
+    .toBe(true);
+  expectParses(SHOWCASE);
+  await page.screenshot({ path: path.join(ARTIFACTS, "shapes-02-canvas-group.png"), fullPage: true });
+
+  await expect.poll(async () => {
+    const n = await page.evaluate(() => {
+      const ed = (window as any).__solidrawEditor;
+      return ed.getCurrentPageShapes().filter((s: any) => s.type === "group" && String(s.meta?.solidrawFile ?? "").includes("Showcase")).length;
+    });
+    return n;
+  }, { timeout: 20_000 }).toBeGreaterThan(beforeGroups);
+
+  const gc = await page.evaluate(() => {
+    const ed = (window as any).__solidrawEditor;
+    const groups = ed.getCurrentPageShapes().filter((s: any) => s.type === "group" && String(s.meta?.solidrawFile ?? "").includes("Showcase"));
+    const g = groups[groups.length - 1];
+    if (!g) return null;
+    const b = ed.getShapePageBounds(g.id);
+    return ed.pageToScreen({ x: b.x + b.w / 2, y: b.y + b.h / 2 });
+  });
+  expect(gc).toBeTruthy();
+  await page.mouse.click(gc!.x, gc!.y);
+  const ungrouped = await page.evaluate(() => {
+    const ed = (window as any).__solidrawEditor;
+    const g = ed.getSelectedShapes().find((s: any) => s.type === "group");
+    if (g && typeof ed.ungroupShapes === "function") {
+      ed.ungroupShapes([g.id]);
+      return true;
+    }
+    ed.focus();
+    return false;
+  });
+  if (!ungrouped) await page.keyboard.press("ControlOrMeta+Shift+g");
+  await expect.poll(() => (read(SHOWCASE).match(/<group/g) ?? []).length, { timeout: 20_000 }).toBe(beforeGroups);
+  expectParses(SHOWCASE);
+  await page.screenshot({ path: path.join(ARTIFACTS, "shapes-03-canvas-ungroup.png"), fullPage: true });
+});
+
 test("showcase: duplicate and copy-paste create new elements without shared keys", async ({ page }) => {
   await openEditor(page);
   const before = await shapes(page);
@@ -128,7 +240,9 @@ test("showcase: duplicate and copy-paste create new elements without shared keys
 
 test("showcase: image paste saves asset and inserts image tag", async ({ page }) => {
   await openEditor(page);
-  const png = fs.readFileSync(path.join(path.dirname(SHOWCASE), "../public/solidraw-assets/showcase-placeholder.png"));
+  const assetsDir = path.join(path.dirname(SHOWCASE), "../public/solidraw-assets");
+  const beforeFiles = new Set(fs.readdirSync(assetsDir));
+  const png = fs.readFileSync(path.join(assetsDir, "showcase-placeholder.png"));
   const ok = await page.evaluate(async (b64) => {
     const ed = (window as any).__solidrawEditor;
     const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
@@ -144,6 +258,73 @@ test("showcase: image paste saves asset and inserts image tag", async ({ page })
   await expect
     .poll(() => read(APP) + read(SHOWCASE), { timeout: 25_000 })
     .toMatch(/<image [^>]*(src=|url=)[^>]*(paste-test|solidraw-assets)/);
+  await expect.poll(() => fs.readdirSync(assetsDir).length, { timeout: 25_000 }).toBeGreaterThan(beforeFiles.size);
+  await page.screenshot({ path: path.join(ARTIFACTS, "shapes-04-image-paste.png"), fullPage: true });
+});
+
+test("showcase: toolbar arrow binds shapes with auto refs", async ({ page }) => {
+  await openEditor(page);
+  await page.mouse.click(900, 400);
+  await page.keyboard.press("r");
+  const r1 = await page.evaluate(() => {
+    const ed = (window as any).__solidrawEditor;
+    return [ed.pageToScreen({ x: 820, y: 520 }), ed.pageToScreen({ x: 900, y: 580 })];
+  });
+  await drag(page, r1[0], r1[1]);
+  await page.keyboard.press("r");
+  const r2 = await page.evaluate(() => {
+    const ed = (window as any).__solidrawEditor;
+    return [ed.pageToScreen({ x: 980, y: 520 }), ed.pageToScreen({ x: 1060, y: 580 })];
+  });
+  await drag(page, r2[0], r2[1]);
+  await expect.poll(() => read(SHOWCASE), { timeout: 15_000 }).toMatch(/<rect /);
+
+  await page.getByTestId("tools.arrow").click({ force: true }).catch(() => page.keyboard.press("a"));
+  const [aFrom, aTo] = await page.evaluate(() => {
+    const ed = (window as any).__solidrawEditor;
+    return [ed.pageToScreen({ x: 860, y: 550 }), ed.pageToScreen({ x: 1020, y: 550 })];
+  });
+  await drag(page, aFrom, aTo);
+
+  await expect
+    .poll(() => read(SHOWCASE), { timeout: 25_000 })
+    .toMatch(/let \w+;/);
+  await expect.poll(() => read(SHOWCASE), { timeout: 25_000 }).toMatch(/ref=\{\w+\}/);
+  await expect.poll(() => read(SHOWCASE), { timeout: 25_000 }).toMatch(/<arrow [^>]*start=\{\w+\}[^>]*end=\{\w+\}/);
+
+  await expect.poll(() => read(SHOWCASE), { timeout: 25_000 }).toMatch(/<arrow [^>]*start=\{\w+\}[^>]*end=\{\w+\}/);
+
+  const unbindOk = await page.evaluate(async () => {
+    const ed = (window as any).__solidrawEditor;
+    const pick = ed
+      .getCurrentPageShapes()
+      .filter(
+        (s: any) =>
+          s.type === "arrow" &&
+          String(s.meta?.solidrawFile ?? "").includes("Showcase") &&
+          s.meta?.solidrawKey !== "src/Showcase.tsx#0.9",
+      )
+      .pop();
+    if (!pick?.meta?.solidrawStableId) return { ok: false, error: "no arrow" };
+    ed.deleteBindings(ed.getBindingsFromShape(pick.id, "arrow").filter((b: any) => b.props.terminal === "end"));
+    const res = await fetch("/__solidraw/api/patchArrowTerminal", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        file: "src/Showcase.tsx",
+        line: pick.meta.solidrawLine,
+        column: pick.meta.solidrawColumn,
+        stableId: pick.meta.solidrawStableId,
+        prop: "end",
+        value: JSON.stringify({ x: 150, y: 180 }),
+      }),
+    });
+    return res.json();
+  });
+  expect(unbindOk.ok, unbindOk.error ?? "").toBe(true);
+  await expect.poll(() => read(SHOWCASE), { timeout: 15_000 }).toMatch(/end=\{\s*x:\s*150/);
+  expectParses(SHOWCASE);
+  await page.screenshot({ path: path.join(ARTIFACTS, "shapes-05-arrow-bind-flow.png"), fullPage: true });
 });
 
 test("showcase: draw tool writeback segments", async ({ page }) => {

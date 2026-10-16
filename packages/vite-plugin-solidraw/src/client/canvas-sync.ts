@@ -14,6 +14,8 @@ import {
   patchArrowTerminal,
   patchJsx,
   reorderJsxChildren,
+  unwrapJsxGroup,
+  wrapJsxChildrenInGroup,
   type PatchProps,
   type SolidrawSource,
 } from "./design-bridge.ts";
@@ -79,6 +81,9 @@ export function wireCanvasToCode(editor: Editor) {
   const reparents = new Map<TLShapeId, { source: SolidrawSource; originalParent: string }>();
   const reorderParents = new Set<string>();
   const bindingDirty = new Set<TLShapeId>();
+  const groupWraps = new Set<TLShapeId>();
+  const skipReparent = new Set<TLShapeId>();
+  const pendingUnwrap = new Map<TLShapeId, SolidrawSource>();
   let selectAfterReconcile: string | null = null;
   let timer: ReturnType<typeof setTimeout> | null = null;
   let flushing = false;
@@ -103,6 +108,8 @@ export function wireCanvasToCode(editor: Editor) {
     const file = String(parent?.meta?.solidrawFile ?? "");
     orderSnapshot.set(parentId, siblingKeys(editor, parentId, file).join("|"));
   };
+  const isUserEdit = (source: string) => source !== "remote";
+
   onReconcile((_stats, reason) => {
     if (reason === "mount" || reason === "fallback") orderSnapshot.clear();
     if (selectAfterReconcile) {
@@ -115,22 +122,26 @@ export function wireCanvasToCode(editor: Editor) {
   });
 
   editor.sideEffects.registerBeforeChangeHandler("shape", (prev, next, source) => {
-    if (source !== "user") return next;
+    if (!isUserEdit(source)) return next;
     const src = metaFromShape(next.meta);
     if (src && !patches.has(next.id)) patches.set(next.id, { source: src, original: shapeToPatchProps(prev, editor) });
     if (src && prev.parentId !== next.parentId && !reparents.has(next.id)) {
       reparents.set(next.id, { source: src, originalParent: String(prev.parentId) });
+      const newParent = editor.getShape(next.parentId);
+      if (newParent?.type === "group" && !metaFromShape(newParent.meta)) {
+        groupWraps.add(newParent.id);
+      }
     }
     if (src && prev.index !== next.index) {
       if (!orderSnapshot.has(String(prev.parentId))) snapshotOrder(String(prev.parentId));
       reorderParents.add(String(next.parentId));
     }
-    if (source === "user") schedule();
+    schedule();
     return next;
   });
 
   editor.sideEffects.registerAfterChangeHandler("shape", (prev, next, source) => {
-    if (source === "remote") return;
+    if (!isUserEdit(source)) return;
     const src = metaFromShape(next.meta);
     if (src && prev.index !== next.index) {
       if (!orderSnapshot.has(String(prev.parentId))) snapshotOrder(String(prev.parentId));
@@ -140,9 +151,14 @@ export function wireCanvasToCode(editor: Editor) {
   });
 
   editor.sideEffects.registerAfterCreateHandler("shape", (shape, source) => {
-    if (source !== "user") return;
+    if (!isUserEdit(source)) return;
     if (stripDuplicateMeta(editor, shape)) {
       creates.add(shape.id);
+      schedule();
+      return;
+    }
+    if (shape.type === "group" && !metaFromShape(shape.meta)) {
+      groupWraps.add(shape.id);
       schedule();
       return;
     }
@@ -152,9 +168,15 @@ export function wireCanvasToCode(editor: Editor) {
   });
 
   editor.sideEffects.registerBeforeDeleteHandler("shape", (shape, source) => {
-    if (source !== "user") return;
+    if (!isUserEdit(source)) return;
     if (creates.delete(shape.id)) return;
     const src = metaFromShape(shape.meta);
+    if (shape.type === "group" && src) {
+      pendingUnwrap.set(shape.id, src);
+      patches.delete(shape.id);
+      schedule(0);
+      return;
+    }
     if (src) {
       deletes.set(shape.id, src);
       patches.delete(shape.id);
@@ -163,17 +185,17 @@ export function wireCanvasToCode(editor: Editor) {
   });
 
   editor.sideEffects.registerAfterCreateHandler("binding", (binding, source) => {
-    if (source !== "user" || binding.type !== "arrow") return;
+    if (!isUserEdit(source) || binding.type !== "arrow") return;
     bindingDirty.add(binding.fromId);
     schedule();
   });
   editor.sideEffects.registerBeforeDeleteHandler("binding", (binding, source) => {
-    if (source !== "user" || binding.type !== "arrow") return;
+    if (!isUserEdit(source) || binding.type !== "arrow") return;
     bindingDirty.add(binding.fromId);
     schedule();
   });
   editor.sideEffects.registerBeforeChangeHandler("binding", (_prev, next, source) => {
-    if (source !== "user" || next.type !== "arrow") return next;
+    if (!isUserEdit(source) || next.type !== "arrow") return next;
     bindingDirty.add(next.fromId);
     schedule();
     return next;
@@ -193,6 +215,73 @@ export function wireCanvasToCode(editor: Editor) {
       }
     };
     try {
+      const gw = [...groupWraps];
+      groupWraps.clear();
+      for (const gid of gw) {
+        const group = editor.getShape(gid);
+        if (!group || group.type !== "group") continue;
+        const childShapes = editor
+          .getCurrentPageShapes()
+          .filter((s) => String(s.parentId) === String(group.id))
+          .sort(byIndex);
+        const managed = childShapes.filter((s) => metaFromShape(s.meta));
+        if (managed.length < 1) {
+          groupWraps.add(gid);
+          schedule(120);
+          continue;
+        }
+        const parentSrc = nearestManagedParent(editor, managed[0]!);
+        if (!parentSrc) continue;
+        const orderedKeys = managed.map((s) => String(s.meta!.solidrawStableId));
+        const gp = shapeToPatchProps(group, editor);
+        const groupProps: PatchProps = { x: gp.x as number, y: gp.y as number };
+        if (gp.rotation) groupProps.rotation = gp.rotation as number;
+        if (gp.opacity != null && gp.opacity !== 1) groupProps.opacity = gp.opacity as number;
+        const wrapRes = await wrapJsxChildrenInGroup(parentSrc, orderedKeys, groupProps);
+        if (!wrapRes.ok) {
+          groupWraps.add(gid);
+          schedule(120);
+          check(wrapRes);
+          continue;
+        }
+        check(wrapRes);
+        for (const c of managed) skipReparent.add(c.id);
+        editor.run(() => editor.deleteShapes([gid]), { history: "ignore" });
+      }
+
+      const uw = [...pendingUnwrap.entries()];
+      pendingUnwrap.clear();
+      for (const [, src] of uw) check(await unwrapJsxGroup(src));
+
+      const flushArrowBindings = async (entries: Iterable<TLShapeId | { id: TLShapeId; source: SolidrawSource }>) => {
+        for (const entry of entries) {
+          const arrowId = typeof entry === "string" ? entry : entry.id;
+          const srcOverride = typeof entry === "string" ? undefined : entry.source;
+          const shape = editor.getShape(arrowId);
+          const src = srcOverride ?? metaFromShape(shape?.meta);
+          if (!shape || !src || shape.type !== "arrow") continue;
+          const now = shapeToPatchProps(shape, editor);
+          for (const term of ["start", "end"] as const) {
+            const v = now[term];
+            if (v == null) continue;
+            if (typeof v === "string" && v.startsWith("@needref:")) {
+              const targetKey = v.slice(9);
+              const target = editor.getCurrentPageShapes().find((s) => s.meta?.solidrawKey === targetKey);
+              const tsrc = metaFromShape(target?.meta);
+              if (tsrc) {
+                const refRes = await ensureRefOnShape(tsrc);
+                check(refRes);
+                if (refRes.ok && refRes.refName) {
+                  check(await patchArrowTerminal(src, term, `@ref:${refRes.refName}`));
+                }
+              }
+            } else {
+              check(await patchArrowTerminal(src, term, String(v)));
+            }
+          }
+        }
+      };
+
       const ps = [...patches.entries()];
       patches.clear();
       for (const [id, { source, original }] of ps) {
@@ -201,35 +290,16 @@ export function wireCanvasToCode(editor: Editor) {
         const now = shapeToPatchProps(shape, editor);
         const changed: PatchProps = {};
         for (const [k, v] of Object.entries(now)) if (original[k] !== v) changed[k] = v;
+        if (shape.type === "arrow") {
+          delete changed.start;
+          delete changed.end;
+        }
         if (Object.keys(changed).length) check(await patchJsx(source, changed));
       }
 
       const bd = [...bindingDirty];
       bindingDirty.clear();
-      for (const arrowId of bd) {
-        const shape = editor.getShape(arrowId);
-        const src = metaFromShape(shape?.meta);
-        if (!shape || !src || shape.type !== "arrow") continue;
-        const now = shapeToPatchProps(shape, editor);
-        for (const term of ["start", "end"] as const) {
-          const v = now[term];
-          if (v == null) continue;
-          if (typeof v === "string" && v.startsWith("@needref:")) {
-            const targetKey = v.slice(9);
-            const target = editor.getCurrentPageShapes().find((s) => s.meta?.solidrawKey === targetKey);
-            const tsrc = metaFromShape(target?.meta);
-            if (tsrc) {
-              const refRes = await ensureRefOnShape(tsrc);
-              check(refRes);
-              if (refRes.ok && refRes.refName) {
-                check(await patchArrowTerminal(src, term, `@ref:${refRes.refName}`));
-              }
-            }
-          } else {
-            check(await patchArrowTerminal(src, term, String(v)));
-          }
-        }
-      }
+      await flushArrowBindings(bd);
 
       const ds = [...deletes.values()];
       deletes.clear();
@@ -250,9 +320,12 @@ export function wireCanvasToCode(editor: Editor) {
       const ms = [...reparents.entries()];
       reparents.clear();
       for (const [id, { source, originalParent }] of ms) {
+        if (skipReparent.has(id)) continue;
         const shape = editor.getShape(id);
         if (!shape || String(shape.parentId) === originalParent) continue;
-        const parentSrc = metaFromShape(editor.getShape(shape.parentId)?.meta);
+        const parentShape = editor.getShape(shape.parentId);
+        if (parentShape?.type === "group" && !metaFromShape(parentShape.meta)) continue;
+        const parentSrc = metaFromShape(parentShape?.meta);
         if (parentSrc) check(await moveJsxToParent(source, parentSrc));
         else refused = true;
       }
@@ -267,15 +340,27 @@ export function wireCanvasToCode(editor: Editor) {
         if (!props.rotation) delete props.rotation;
         if (props.opacity === 1) delete props.opacity;
         if (tag === "text" && !String(props.text ?? "").trim()) continue;
+        if (tag === "arrow") {
+          delete props.start;
+          delete props.end;
+          for (const k of Object.keys(props)) {
+            if (["x", "y", "color", "kind", "arrowheadStart", "arrowheadEnd", "bend", "text", "scale"].includes(k)) continue;
+            delete props[k];
+          }
+        }
         const parent = nearestManagedParent(editor, shape);
         if (!parent) continue;
         const res = await insertJsxChild(parent, tag, props);
         check(res);
         if (res.ok) {
+          if (tag === "arrow" && res.line != null && res.column != null && res.stableId) {
+            await flushArrowBindings([{ id, source: { file: parent.file, line: res.line, column: res.column, stableId: res.stableId } }]);
+          }
           if (res.stableId) selectAfterReconcile = `${parent.file}#${res.stableId}`;
           editor.run(() => editor.deleteShapes([id]), { history: "ignore" });
         }
       }
+      skipReparent.clear();
     } finally {
       flushing = false;
     }

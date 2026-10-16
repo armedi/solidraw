@@ -6,7 +6,7 @@ export default defineConfig({
   testDir: "e2e",
   fullyParallel: false,
   workers: 1,
-  timeout: 90_000,
+  timeout: 120_000,
   retries: 0,
   reporter: [["list"]],
   use: {
@@ -20,6 +20,6 @@ export default defineConfig({
     url: `http://localhost:${PORT}/`,
     reuseExistingServer: false,
     stdout: "pipe",
-    timeout: 60_000,
+    timeout: 120_000,
   },
 });

@@ -248,6 +248,148 @@ export function moveJsxToParent(
   return { ok: true, content: printed.content, line, column, stableId };
 }
 
+function readNumericJsxAttr(opening, name: string): number {
+  for (const attr of opening.attributes ?? []) {
+    if (!t.isJSXAttribute(attr) || !t.isJSXIdentifier(attr.name) || attr.name.name !== name) continue;
+    if (!attr.value || !t.isJSXExpressionContainer(attr.value)) continue;
+    const e = attr.value.expression;
+    if (t.isNumericLiteral(e)) return e.value;
+  }
+  return 0;
+}
+
+/**
+ * Wrap direct layout siblings in a `<group>` (canvas Ctrl+G). Children keep their
+ * relative positions; `groupProps` supplies the group origin.
+ */
+export function wrapJsxChildrenInGroup(
+  source: string,
+  parentLine: number,
+  parentColumn: number,
+  orderedChildStableIds: string[],
+  groupProps: Record<string, string | number | boolean>,
+  parentStableId?: string,
+): StructureResult {
+  const parsed = parseAst(source);
+  if (parsed.error) return { ok: false, error: parsed.error };
+  if (orderedChildStableIds.length < 1) return { ok: false, error: "No children to wrap" };
+
+  const parentPath = findJsxByLocator(parsed.ast, parentLine, parentColumn, parentStableId);
+  if (!parentPath) return { ok: false, error: "Parent JSX not found" };
+
+  const children = jsxElementChildren(parentPath);
+  if (hasComputedChildren(children)) {
+    return { ok: false, error: "Parent children are computed — group wrap locked", locked: true };
+  }
+
+  const layoutKids = children.filter(
+    (c) =>
+      t.isJSXElement(c) &&
+      t.isJSXIdentifier(c.openingElement.name) &&
+      LAYOUT_TAGS.has(c.openingElement.name.name),
+  );
+  const byKey = new Map(layoutKids.map((c) => [elementStableKey(c.openingElement), c]));
+  const picked = orderedChildStableIds.map((k) => byKey.get(k)).filter(Boolean);
+  if (picked.length !== orderedChildStableIds.length) {
+    return { ok: false, error: "Group children not found under parent" };
+  }
+
+  picked.sort((a, b) => children.indexOf(a) - children.indexOf(b));
+  const toWrap = new Set(picked);
+  const firstIdx = children.indexOf(picked[0]!);
+  let insertAt = 0;
+  for (let i = 0; i < firstIdx; i++) if (!toWrap.has(children[i])) insertAt++;
+
+  const { attrs } = buildAttrs("group", groupProps);
+  const groupEl = t.jsxElement(
+    t.jsxOpeningElement(t.jsxIdentifier("group"), attrs, false),
+    t.jsxClosingElement(t.jsxIdentifier("group")),
+    [t.jsxText("\n      "), ...picked, t.jsxText("\n      ")],
+  );
+
+  const filtered = children.filter((c) => !toWrap.has(c));
+  filtered.splice(insertAt, 0, t.jsxText("\n      "), groupEl, t.jsxText("\n      "));
+  parentPath.node.children = filtered;
+
+  const line = groupEl.openingElement.loc?.start.line;
+  const column = groupEl.openingElement.loc?.start.column;
+  const stableId = groupEl.__solidrawId;
+
+  const printed = printAst(parsed.ast);
+  if (printed.error) return { ok: false, error: printed.error };
+
+  return { ok: true, content: printed.content, line, column, stableId };
+}
+
+/** Remove a `<group>` and hoist its layout children to the parent (canvas ungroup). */
+export function unwrapJsxGroup(
+  source: string,
+  line: number,
+  column: number,
+  stableId?: string,
+): StructureResult {
+  const parsed = parseAst(source);
+  if (parsed.error) return { ok: false, error: parsed.error };
+
+  const groupPath = findJsxByLocator(parsed.ast, line, column, stableId);
+  if (!groupPath) return { ok: false, error: "Group JSX not found" };
+  const opening = groupPath.node.openingElement;
+  if (!t.isJSXIdentifier(opening.name) || opening.name.name !== "group") {
+    return { ok: false, error: "Element is not a group" };
+  }
+
+  const parentPath = parentJsxElementPath(groupPath);
+  if (!parentPath) return { ok: false, error: "Group has no parent" };
+
+  const parentChildren = jsxElementChildren(parentPath);
+  if (isLockedChildrenList(parentChildren)) {
+    return { ok: false, error: "Dynamic children — unwrap locked", locked: true };
+  }
+
+  const gx = readNumericJsxAttr(opening, "x");
+  const gy = readNumericJsxAttr(opening, "y");
+
+  const hoisted: t.JSXElement[] = [];
+  for (const child of groupPath.node.children ?? []) {
+    if (!t.isJSXElement(child)) continue;
+    const n = child.openingElement.name;
+    if (!t.isJSXIdentifier(n) || !LAYOUT_TAGS.has(n.name)) continue;
+    const cx = readNumericJsxAttr(child.openingElement, "x");
+    const cy = readNumericJsxAttr(child.openingElement, "y");
+    const newX = Math.round((cx + gx) * 100) / 100;
+    const newY = Math.round((cy + gy) * 100) / 100;
+    let hasX = false;
+    let hasY = false;
+    for (const attr of child.openingElement.attributes ?? []) {
+      if (!t.isJSXAttribute(attr) || !t.isJSXIdentifier(attr.name)) continue;
+      if (attr.name.name === "x" && attr.value && t.isJSXExpressionContainer(attr.value) && t.isNumericLiteral(attr.value.expression)) {
+        attr.value.expression.value = newX;
+        hasX = true;
+      }
+      if (attr.name.name === "y" && attr.value && t.isJSXExpressionContainer(attr.value) && t.isNumericLiteral(attr.value.expression)) {
+        attr.value.expression.value = newY;
+        hasY = true;
+      }
+    }
+    if (!hasX) child.openingElement.attributes.push(t.jsxAttribute(t.jsxIdentifier("x"), t.jsxExpressionContainer(t.numericLiteral(newX))));
+    if (!hasY) child.openingElement.attributes.push(t.jsxAttribute(t.jsxIdentifier("y"), t.jsxExpressionContainer(t.numericLiteral(newY))));
+    hoisted.push(child);
+  }
+  if (!hoisted.length) return { ok: false, error: "Group has no layout children" };
+
+  const idx = parentChildren.indexOf(groupPath.node);
+  if (idx < 0) return { ok: false, error: "Group not in parent children" };
+
+  const nextChildren = parentChildren.filter((c) => c !== groupPath.node);
+  const insertAt = parentChildren.slice(0, idx).filter((c) => c !== groupPath.node).length;
+  nextChildren.splice(insertAt, 0, ...hoisted.flatMap((n, i) => (i ? [t.jsxText("\n      "), n] : [n])));
+  parentPath.node.children = nextChildren;
+
+  const printed = printAst(parsed.ast);
+  if (printed.error) return { ok: false, error: printed.error };
+  return { ok: true, content: printed.content };
+}
+
 export function deleteJsxElement(
   source: string,
   line: number,

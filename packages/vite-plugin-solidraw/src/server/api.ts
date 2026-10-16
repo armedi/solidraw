@@ -6,6 +6,8 @@ import {
   insertJsxChild,
   moveJsxToParent,
   reorderJsxChildrenByKeys,
+  unwrapJsxGroup,
+  wrapJsxChildrenInGroup,
 } from "./jsx-structure.ts";
 import { commitSource, type BuildResult } from "./file-store.ts";
 import { saveAssetFile } from "./save-asset.ts";
@@ -22,12 +24,17 @@ export function resolveInRoot(root: string, file: string): string {
   return full;
 }
 
-async function mutate(ctx: ApiContext, file: string, build: (current: string) => BuildResult & { line?: number; column?: number; stableId?: string }) {
+type MutateBuild = BuildResult & { line?: number; column?: number; stableId?: string; refName?: string };
+
+async function mutate(ctx: ApiContext, file: string, build: (current: string) => MutateBuild) {
   const full = resolveInRoot(ctx.root, file);
-  let meta: { line?: number; column?: number; stableId?: string } = {};
+  let meta: { line?: number; column?: number; stableId?: string; refName?: string } = {};
   const res = await commitSource(full, (cur) => {
     const r = build(cur);
-    if (r.ok) meta = { line: r.line, column: r.column, stableId: r.stableId };
+    if (r.ok) {
+      meta = { line: r.line, column: r.column, stableId: r.stableId };
+      if (r.refName) meta.refName = r.refName;
+    }
     return r;
   }, ctx.log);
   if (!res.ok) return { ok: false as const, error: res.error, locked: res.locked };
@@ -62,6 +69,20 @@ export const api = {
   moveJsxToParent(ctx: ApiContext, r: Req) {
     return mutate(ctx, r.file, (cur) =>
       moveJsxToParent(cur, r.line, r.column, r.parentLine, r.parentColumn, r.stableId, r.parentStableId) as never);
+  },
+  wrapJsxChildrenInGroup(ctx: ApiContext, r: Req) {
+    return mutate(ctx, r.file, (cur) =>
+      wrapJsxChildrenInGroup(
+        cur,
+        r.parentLine,
+        r.parentColumn,
+        r.orderedChildStableIds ?? [],
+        r.groupProps ?? {},
+        r.parentStableId,
+      ) as never);
+  },
+  unwrapJsxGroup(ctx: ApiContext, r: Req) {
+    return mutate(ctx, r.file, (cur) => unwrapJsxGroup(cur, r.line, r.column, r.stableId) as never);
   },
   ensureRefOnShape(ctx: ApiContext, r: Req) {
     return mutate(ctx, r.file, (cur) => ensureRefOnElement(cur, r.line, r.column, r.stableId) as never);
