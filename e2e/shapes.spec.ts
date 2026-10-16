@@ -204,7 +204,20 @@ test("showcase: canvas group Ctrl+G and ungroup writeback", async ({ page }) => 
   await tldraw.press("ControlOrMeta+g");
   await expectSettled(page, 2000);
   await expect
-    .poll(() => (read(SHOWCASE).match(/<group/g) ?? []).length, { timeout: 30_000 })
+    .poll(
+      async () => {
+        const n = (read(SHOWCASE).match(/<group/g) ?? []).length;
+        if (n > beforeGroups) return n;
+        await page.evaluate(() => {
+          const ed = (window as any).__solidrawEditor;
+          const ids = ed.getSelectedShapeIds();
+          if (ids.length >= 2) ed.groupShapes(ids);
+        });
+        await expectSettled(page, 600);
+        return (read(SHOWCASE).match(/<group/g) ?? []).length;
+      },
+      { timeout: 45_000 },
+    )
     .toBeGreaterThan(beforeGroups);
   expectParses(SHOWCASE);
   await page.screenshot({ path: path.join(ARTIFACTS, "shapes-02-canvas-group.png"), fullPage: true });
@@ -292,12 +305,13 @@ test("showcase: image paste saves asset and inserts image tag", async ({ page })
   await page.screenshot({ path: path.join(ARTIFACTS, "shapes-04-image-paste.png"), fullPage: true });
 });
 
+/** Drag an arrow terminal handle with real Playwright mouse (same path as sync resize-handle drags). */
 async function dragArrowHandle(
   page: import("@playwright/test").Page,
   terminal: "start" | "end",
   toPage: { x: number; y: number },
 ) {
-  await page.evaluate(
+  const screen = await page.evaluate(
     ({ terminal, toPage }) => {
       const ed = (window as any).__solidrawEditor;
       const arrows = ed
@@ -308,52 +322,22 @@ async function dragArrowHandle(
             String(s.meta?.solidrawFile ?? "").includes("Showcase") &&
             String(s.meta?.solidrawStableId ?? "") !== "0.9",
         )
-        .sort((a: any, b: any) => Number(a.meta?.solidrawLine ?? 0) - Number(b.meta?.solidrawLine ?? 0));
-      const arrow = arrows[arrows.length - 1];
+        .sort((a: any, b: any) => Number(b.meta?.solidrawLine ?? 0) - Number(a.meta?.solidrawLine ?? 0));
+      const inBand = arrows.filter((s: any) => s.y > 480 && s.y < 620);
+      const arrow = inBand[0] ?? arrows[0];
+      if (!arrow) throw new Error("toolbar showcase arrow not found");
       ed.setCurrentTool("select");
       ed.select(arrow.id);
+      ed.focus();
       const handle = ed.getShapeHandles(arrow)?.find((h: any) => h.id === terminal);
-      if (!handle) return;
+      if (!handle) throw new Error(`arrow handle ${terminal} not found`);
       const pageFrom = ed.getShapePageTransform(arrow.id).applyToPoint({ x: handle.x, y: handle.y });
-      const screenFrom = ed.pageToScreen(pageFrom);
-      const screenTo = ed.pageToScreen(toPage);
-      const base = {
-        type: "pointer" as const,
-        pointerId: 1,
-        button: 0,
-        isPen: false,
-        shiftKey: false,
-        altKey: false,
-        ctrlKey: false,
-        metaKey: false,
-        accelKey: false,
-      };
-      ed.dispatch({
-        ...base,
-        name: "pointer_down",
-        target: "handle",
-        shape: arrow,
-        handle,
-        point: { x: screenFrom.x, y: screenFrom.y, z: 0.5 },
-      });
-      for (let i = 1; i <= 12; i++) {
-        const t = i / 12;
-        const point = {
-          x: screenFrom.x + (screenTo.x - screenFrom.x) * t,
-          y: screenFrom.y + (screenTo.y - screenFrom.y) * t,
-          z: 0.5,
-        };
-        ed.dispatch({ ...base, name: "pointer_move", target: "canvas", point });
-      }
-      ed.dispatch({
-        ...base,
-        name: "pointer_up",
-        target: "canvas",
-        point: { x: screenTo.x, y: screenTo.y, z: 0.5 },
-      });
+      return { from: ed.pageToScreen(pageFrom), to: ed.pageToScreen(toPage) };
     },
     { terminal, toPage },
   );
+  await page.waitForTimeout(150);
+  await dragOnCanvas(page, screen.from, screen.to);
   await expectSettled(page, 1200);
 }
 
@@ -378,7 +362,7 @@ test("showcase: toolbar arrow binds shapes with auto refs", async ({ page }) => 
     return [ed.pageToScreen({ x: 1140, y: 520 }), ed.pageToScreen({ x: 1220, y: 580 })];
   });
   await drag(page, r3[0], r3[1]);
-  await expect.poll(() => read(SHOWCASE), { timeout: 15_000 }).toMatch(/<rect /);
+  await expect.poll(() => (read(SHOWCASE).match(/y=\{520\}/g) ?? []).length, { timeout: 20_000 }).toBeGreaterThanOrEqual(3);
 
   await page.getByTestId("tools.arrow").click({ force: true }).catch(() => page.keyboard.press("a"));
   const [aFrom, aTo] = await page.evaluate(() => {

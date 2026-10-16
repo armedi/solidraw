@@ -164,16 +164,10 @@ export function DesignSurface({ options }: { options: SolidrawClientOptions }) {
       metrics.sceneStructuralRefresh = !!data.sceneStructuralRefresh;
       if (data.sceneStructuralRefresh) {
         metrics.pendingStructuralRefreshTs = data.ts;
-        if (options.getScene) {
-          beginSuppressIncrementalSync();
-          entryIncrementalSuppressed = true;
-          queueMicrotask(() => {
-            applyEntrySceneRefresh(data.ts, false);
-            metrics.pendingStructuralRefreshTs = null;
-            endSuppressIncrementalSync();
-            entryIncrementalSuppressed = false;
-          });
-        }
+        // Structural child-module edits (Showcase group wrap, etc.) use solid-refresh +
+        // canvas-sync / __solidrawRefreshScene — not a full entry loadScene here.
+        // Entry insert/delete/reorder is handled in vite:afterUpdate via entryHotRefresh /
+        // entryOrderRefresh when the entry file is in the HMR batch.
       }
       if (sceneEntryRel && data.file === sceneEntryRel) {
         metrics.pendingEntryLoadTs = data.ts;
