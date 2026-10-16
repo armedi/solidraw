@@ -108,6 +108,8 @@ flowchart LR
 
 The client keeps a **single Solid root** alive. **Child modules** hot-swap via solid-refresh; universal `insertNode` / `removeNode` / `setProperty` batch per microtask into tldraw ops (id reuse: key → signature → key+type). **Scene entry** saves additionally run `loadScene` + `refreshRootScene` + keyed `reconcile("hmr")` after `vite:afterUpdate` (static IIFE entry output). **`fallbackRemount`** (full `reconcile("fallback")`, metrics: `fallbackRemountCount`) runs only when `import.meta.hot.accept` on the scene entry receives no module.
 
+**Component state (stock solid-refresh):** SoliDraw does not add React Fast Refresh–style hook preservation. When you save a file, **solid-refresh** remounts the components defined in that module, so **local state inside the edited component resets** (`createSignal`, `createStore`, etc.) — the same as standard Solid + Vite HMR. Signal state in **other** modules (components you did not edit) keeps running (see the Counter + Badge HMR e2e). Canvas shape ids for prop-only edits in the same file are still reconciled in place where solid-refresh allows.
+
 **solid-refresh granularity:** by default, editing a module re-runs every component declared in that file. Opt into finer swaps with `@refresh granular`. Unrelated component signal state survives edits to other **files** (see HMR e2e).
 
 Metrics exposed on `window.__solidrawSyncMetrics()`: `hmrBatchCount`, `fallbackRemountCount`, per-save `shapesCreated` / `shapesUpdated` / `shapesDeleted`, `pendingSaveFile`, and `lastHotUpdateFiles` from `vite:beforeUpdate`.
@@ -130,3 +132,4 @@ Structural ids are scoped **per component function**: the default-export compone
 - Structural ids are per file; if two canvas edits race with a *structural* edit made in your editor before the canvas reconciles, the canvas edit could target the renumbered element. Prop-only edits are unaffected.
 - Toolbar create briefly shows the provisional tldraw shape until the JSX insert reconciles.
 - Dev server only: `vite build` of a SoliDraw project is not a supported workflow yet.
+- Editing a component's own source remounts that component and resets its local signals (stock **solid-refresh** / Solid HMR); there is no Fast Refresh–style hook preservation.
