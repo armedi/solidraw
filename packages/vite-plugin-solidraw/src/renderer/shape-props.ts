@@ -162,7 +162,6 @@ export function shapeRecord(entry: PlanEntry, parentId: string, existing?: TLSha
       break;
     case "text":
       props = {
-        ...(existing ? prev : { w: 200, autoSize: true, scale: 1 }),
         richText: richTextFromProp(p.richText, n.children as never, textOf(n) || (existing ? "" : "Text")),
         color: pickStyle(p.color, STYLE_COLORS, String(prev.color ?? "blue")),
         size: pickStyle(p.fontSize ?? p.size, STYLE_SIZES, String(prev.size ?? "m")),
@@ -175,7 +174,6 @@ export function shapeRecord(entry: PlanEntry, parentId: string, existing?: TLSha
       break;
     case "note":
       props = {
-        ...(existing ? prev : { scale: 1, growY: 0 }),
         richText: richTextFromProp(p.richText, n.children as never, textOf(n) || String(p.text ?? "")),
         color: pickStyle(p.color, STYLE_COLORS, String(prev.color ?? "yellow")),
         labelColor: pickStyle(p.labelColor, STYLE_COLORS, String(prev.labelColor ?? "black")),
@@ -193,7 +191,6 @@ export function shapeRecord(entry: PlanEntry, parentId: string, existing?: TLSha
       const start = isSolidrawNode(p.start) ? { x: 0, y: 0 } : isPoint(p.start) ? p.start : (prev.start as { x: number; y: number }) ?? { x: 0, y: 0 };
       const end = isSolidrawNode(p.end) ? { x: 100, y: 0 } : isPoint(p.end) ? p.end : (prev.end as { x: number; y: number }) ?? { x: 100, y: 0 };
       props = {
-        ...(existing ? prev : { scale: 1, bend: 0, labelPosition: 0.5, elbowMidPoint: 0.5 }),
         kind: pickStyle(p.kind, ARROW_KINDS as unknown as string[], String(prev.kind ?? "arc")),
         start: { x: num(start.x, 0), y: num(start.y, 0) },
         end: { x: num(end.x, 100), y: num(end.y, 0) },
@@ -212,7 +209,6 @@ export function shapeRecord(entry: PlanEntry, parentId: string, existing?: TLSha
     }
     case "line":
       props = {
-        ...(existing ? prev : { scale: 1 }),
         spline: pickStyle(p.spline, LINE_SPLINES as unknown as string[], String(prev.spline ?? "line")),
         points: linePointsFromProp(p, prev),
         scale: num(p.scale, Number(prev.scale ?? 1)),
@@ -223,7 +219,6 @@ export function shapeRecord(entry: PlanEntry, parentId: string, existing?: TLSha
       break;
     case "draw":
       props = {
-        ...(existing ? prev : { scale: 1, isComplete: true, isClosed: false, isPen: false }),
         segments: drawSegmentsFromProp(p, prev),
         scale: num(p.scale, Number(prev.scale ?? 1)),
         isComplete: p.isComplete != null ? Boolean(p.isComplete) : prev.isComplete ?? true,
@@ -234,7 +229,6 @@ export function shapeRecord(entry: PlanEntry, parentId: string, existing?: TLSha
       break;
     case "highlight":
       props = {
-        ...(existing ? prev : { scale: 1, isComplete: true, isPen: false }),
         segments: drawSegmentsFromProp(p, prev),
         scale: num(p.scale, Number(prev.scale ?? 1)),
         isComplete: p.isComplete != null ? Boolean(p.isComplete) : prev.isComplete ?? true,
@@ -245,7 +239,6 @@ export function shapeRecord(entry: PlanEntry, parentId: string, existing?: TLSha
       break;
     case "frame":
       props = {
-        ...(existing ? prev : { color: "black" }),
         w: num(p.w ?? p.width, Number(prev.w ?? 400)),
         h: num(p.h ?? p.height, Number(prev.h ?? 300)),
         name: String(p.name ?? prev.name ?? "Frame"),
@@ -253,11 +246,10 @@ export function shapeRecord(entry: PlanEntry, parentId: string, existing?: TLSha
       };
       break;
     case "group":
-      props = { ...(existing ? prev : {}) };
+      props = {};
       break;
     case "image":
       props = {
-        ...(existing ? prev : { playing: true, flipX: false, flipY: false, crop: null, altText: "" }),
         w: num(p.w ?? p.width, Number(prev.w ?? 200)),
         h: num(p.h ?? p.height, Number(prev.h ?? 200)),
         url: String(p.url ?? p.src ?? prev.url ?? ""),
@@ -265,12 +257,12 @@ export function shapeRecord(entry: PlanEntry, parentId: string, existing?: TLSha
         playing: Boolean(p.playing ?? prev.playing ?? true),
         flipX: Boolean(p.flipX ?? prev.flipX ?? false),
         flipY: Boolean(p.flipY ?? prev.flipY ?? false),
+        crop: (prev.crop as object | null | undefined) ?? null,
         altText: String(p.altText ?? prev.altText ?? ""),
       };
       break;
     case "video":
       props = {
-        ...(existing ? prev : { playing: false, autoplay: false, time: 0, altText: "" }),
         w: num(p.w ?? p.width, Number(prev.w ?? 320)),
         h: num(p.h ?? p.height, Number(prev.h ?? 180)),
         url: String(p.url ?? p.src ?? prev.url ?? ""),

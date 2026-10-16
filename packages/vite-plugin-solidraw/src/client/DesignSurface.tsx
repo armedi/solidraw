@@ -110,25 +110,25 @@ export function DesignSurface({ options }: { options: SolidrawClientOptions }) {
     });
 
     const win = window as unknown as Record<string, unknown>;
+    const loadLatestScene = (cb: (Scene: () => unknown) => void) => {
+      if (options.loadScene) {
+        void options.loadScene(Date.now())
+          .then((mod) => cb((mod as { default: () => unknown }).default))
+          .catch((e) => {
+            console.error("[solidraw] scene reload failed", e);
+            setSceneError(e instanceof Error ? e.message : String(e));
+          });
+        return;
+      }
+      if (options.getScene) cb(options.getScene() as () => unknown);
+    };
     win.__solidrawRefreshScene = () => {
-      if (cancelled || !options.getScene) return;
-      hotRefreshEntryScene(() => options.getScene!() as () => unknown);
+      if (cancelled) return;
+      loadLatestScene((Scene) => hotRefreshEntryScene(() => Scene));
     };
     win.__solidrawHmrInvalidate = () => {
       if (cancelled) return;
-      if (options.getScene) {
-        fallbackRemount(() => options.getScene!() as () => unknown);
-        return;
-      }
-      void (options.loadScene ? options.loadScene(Date.now()) : resolveScene())
-        .then((res) => {
-          const Scene = typeof res === "function" ? res : (res as { default?: () => unknown }).default!;
-          fallbackRemount(() => Scene);
-        })
-        .catch((e) => {
-          console.error("[solidraw] fallback remount failed", e);
-          setSceneError(e instanceof Error ? e.message : String(e));
-        });
+      loadLatestScene((Scene) => fallbackRemount(() => Scene));
     };
 
     const sceneEntryRel = options.sceneModuleUrl?.replace(/^\//, "") ?? null;
@@ -144,12 +144,7 @@ export function DesignSurface({ options }: { options: SolidrawClientOptions }) {
         commitStructuralRemovals();
         clearCanvasOrderSnapshot();
       };
-      if (options.getScene) {
-        run(options.getScene() as () => unknown);
-        return;
-      }
-      if (!options.loadScene) return;
-      void options.loadScene(Date.now()).then((mod) => run(mod.default as () => unknown));
+      loadLatestScene((Scene) => run(Scene));
     };
     options.hot?.on("solidraw:scene-changed", (raw) => {
       const data = raw as {
@@ -158,6 +153,7 @@ export function DesignSurface({ options }: { options: SolidrawClientOptions }) {
         ts: number;
         entryHotRefresh?: boolean;
         entryOrderRefresh?: boolean;
+        sceneStructuralRefresh?: boolean;
       };
       metrics.sceneChangeEvents++;
       metrics.lastRevision = data.revision;
@@ -165,6 +161,20 @@ export function DesignSurface({ options }: { options: SolidrawClientOptions }) {
       metrics.lastBatchReasons = [];
       metrics.entryHotRefresh = !!data.entryHotRefresh;
       metrics.entryOrderRefresh = !!data.entryOrderRefresh;
+      metrics.sceneStructuralRefresh = !!data.sceneStructuralRefresh;
+      if (data.sceneStructuralRefresh) {
+        metrics.pendingStructuralRefreshTs = data.ts;
+        if (options.getScene) {
+          beginSuppressIncrementalSync();
+          entryIncrementalSuppressed = true;
+          queueMicrotask(() => {
+            applyEntrySceneRefresh(data.ts, false);
+            metrics.pendingStructuralRefreshTs = null;
+            endSuppressIncrementalSync();
+            entryIncrementalSuppressed = false;
+          });
+        }
+      }
       if (sceneEntryRel && data.file === sceneEntryRel) {
         metrics.pendingEntryLoadTs = data.ts;
         if (data.entryHotRefresh || data.entryOrderRefresh) {
@@ -204,6 +214,11 @@ export function DesignSurface({ options }: { options: SolidrawClientOptions }) {
             }
             if (ts != null && metrics.pendingEntryHmr && metrics.entryOrderRefresh) {
               applyEntrySceneRefresh(ts, true);
+              return;
+            }
+            if (metrics.pendingStructuralRefreshTs != null) {
+              applyEntrySceneRefresh(metrics.pendingStructuralRefreshTs, false);
+              metrics.pendingStructuralRefreshTs = null;
               return;
             }
             commitStructuralRemovals();

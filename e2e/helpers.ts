@@ -101,57 +101,18 @@ export function ids(all: Record<string, ShapeInfo>) {
   return Object.fromEntries(Object.entries(all).map(([k, v]) => [k, v.id]));
 }
 
-/** Screen-space center of the shape rendered for a given element key. */
-/** Install capture-phase Ctrl/Cmd+G handlers so Playwright keyboard matches canvas group/ungroup. */
-export async function installGroupShortcutBridge(page: Page) {
+/** PR #4 focus path so tldraw hotkeys-js receives Playwright key presses. */
+export async function focusTldrawApplication(
+  page: Page,
+  click?: { x: number; y: number },
+  opts?: { escape?: boolean },
+) {
+  if (opts?.escape !== false) await page.keyboard.press("Escape");
+  if (click) await page.mouse.click(click.x, click.y);
   await page.evaluate(() => {
-    const ed = (window as any).__solidrawEditor;
-    const prevG = (window as any).__solidrawGroupBridge;
-    const prevU = (window as any).__solidrawUngroupBridge;
-    if (prevG) document.removeEventListener("keydown", prevG, true);
-    if (prevU) document.removeEventListener("keydown", prevU, true);
-    const group = (e: KeyboardEvent) => {
-      if (e.shiftKey || e.key.toLowerCase() !== "g" || !(e.ctrlKey || e.metaKey)) return;
-      if (ed.getSelectedShapeIds().length < 2) return;
-      e.preventDefault();
-      ed.markHistoryStoppingPoint("group");
-      ed.groupShapes(ed.getSelectedShapeIds());
-    };
-    const ungroup = (e: KeyboardEvent) => {
-      if (!e.shiftKey || e.key.toLowerCase() !== "g" || !(e.ctrlKey || e.metaKey)) return;
-      if (!ed.getSelectedShapeIds().length) return;
-      e.preventDefault();
-      ed.markHistoryStoppingPoint("ungroup");
-      ed.ungroupShapes(ed.getSelectedShapeIds());
-    };
-    (window as any).__solidrawGroupBridge = group;
-    (window as any).__solidrawUngroupBridge = ungroup;
-    document.addEventListener("keydown", group, true);
-    document.addEventListener("keydown", ungroup, true);
+    (window as any).__solidrawEditor.focus();
   });
-}
-
-/** Fire the same hotkey path tldraw uses for menu shortcuts (Playwright keys often miss hotkeys-js). */
-export async function pressEditorShortcut(page: Page, key: string, opts?: { shift?: boolean }) {
-  await page.evaluate(
-    ({ key, shift }) => {
-      const ed = (window as any).__solidrawEditor;
-      ed.focus();
-      const mac = /Mac|iPhone|iPod|iPad/i.test(navigator.platform);
-      const mod = mac ? { metaKey: true } : { ctrlKey: true };
-      const payload = {
-        key: key.length === 1 ? key.toLowerCase() : key,
-        code: key.length === 1 ? `Key${key.toUpperCase()}` : key,
-        ...mod,
-        shiftKey: Boolean(shift),
-        bubbles: true,
-        cancelable: true,
-      };
-      document.body.dispatchEvent(new KeyboardEvent("keydown", payload));
-      document.body.dispatchEvent(new KeyboardEvent("keyup", payload));
-    },
-    { key, shift: opts?.shift },
-  );
+  return page.getByRole("application", { name: "tldraw" });
 }
 
 export function center(page: Page, key: string): Promise<{ x: number; y: number }> {

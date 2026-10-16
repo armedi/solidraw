@@ -37,6 +37,52 @@ export { shapeToPatchProps };
 
 const byIndex = (a: TLShape, b: TLShape) => (a.index < b.index ? -1 : a.index > b.index ? 1 : 0);
 
+const GEO_JSX_PROPS = new Set([
+  "x",
+  "y",
+  "w",
+  "h",
+  "rotation",
+  "opacity",
+  "color",
+  "fill",
+  "dash",
+  "size",
+  "font",
+  "align",
+  "verticalAlign",
+  "labelColor",
+  "url",
+  "growY",
+  "scale",
+  "text",
+  "geo",
+  "isLocked",
+  "richText",
+]);
+
+function filterPatchProps(shape: TLShape, changed: PatchProps): PatchProps {
+  if (shape.type === "geo" || shape.type === "solidraw-rect") {
+    const out: PatchProps = {};
+    for (const [k, v] of Object.entries(changed)) if (GEO_JSX_PROPS.has(k)) out[k] = v;
+    return out;
+  }
+  if (shape.type === "arrow") {
+    const out = { ...changed };
+    delete out.start;
+    delete out.end;
+    return out;
+  }
+  return changed;
+}
+
+function filterInsertProps(shape: TLShape, props: PatchProps): PatchProps {
+  if (shape.type !== "geo" && shape.type !== "solidraw-rect") return props;
+  const out: PatchProps = {};
+  for (const [k, v] of Object.entries(props)) if (GEO_JSX_PROPS.has(k)) out[k] = v;
+  return out;
+}
+
 function siblingKeys(editor: Editor, parentId: string, file: string): string[] {
   return editor
     .getCurrentPageShapes()
@@ -184,20 +230,21 @@ export function wireCanvasToCode(editor: Editor) {
     }
   });
 
+  const scheduleArrowBindingFlush = () => schedule(150);
   editor.sideEffects.registerAfterCreateHandler("binding", (binding, source) => {
     if (!isUserEdit(source) || binding.type !== "arrow") return;
     bindingDirty.add(binding.fromId);
-    schedule();
+    scheduleArrowBindingFlush();
   });
   editor.sideEffects.registerBeforeDeleteHandler("binding", (binding, source) => {
     if (!isUserEdit(source) || binding.type !== "arrow") return;
     bindingDirty.add(binding.fromId);
-    schedule();
+    scheduleArrowBindingFlush();
   });
   editor.sideEffects.registerBeforeChangeHandler("binding", (_prev, next, source) => {
     if (!isUserEdit(source) || next.type !== "arrow") return next;
     bindingDirty.add(next.fromId);
-    schedule();
+    scheduleArrowBindingFlush();
     return next;
   });
 
@@ -208,8 +255,10 @@ export function wireCanvasToCode(editor: Editor) {
   async function flush() {
     flushing = true;
     let refused = false;
+    let structuralApplied = false;
     const check = (r: { ok: boolean; error?: string }) => {
-      if (!r.ok) {
+      if (r.ok) structuralApplied = true;
+      else {
         refused = true;
         console.warn("[solidraw] source edit refused:", r.error);
       }
@@ -256,11 +305,8 @@ export function wireCanvasToCode(editor: Editor) {
         const now = shapeToPatchProps(shape, editor);
         const changed: PatchProps = {};
         for (const [k, v] of Object.entries(now)) if (original[k] !== v) changed[k] = v;
-        if (shape.type === "arrow") {
-          delete changed.start;
-          delete changed.end;
-        }
-        if (Object.keys(changed).length) check(await patchJsx(source, changed));
+        const filtered = filterPatchProps(shape, changed);
+        if (Object.keys(filtered).length) check(await patchJsx(source, filtered));
       }
 
       const bd = [...bindingDirty];
@@ -302,7 +348,8 @@ export function wireCanvasToCode(editor: Editor) {
         const shape = editor.getShape(id);
         if (!shape) continue;
         const tag = tagForNewShape(shape)!;
-        const props = shapeToPatchProps(shape, editor);
+        let props = shapeToPatchProps(shape, editor);
+        props = filterInsertProps(shape, props);
         if (!props.rotation) delete props.rotation;
         if (props.opacity === 1) delete props.opacity;
         if (tag === "text" && !String(props.text ?? "").trim()) continue;
@@ -315,7 +362,11 @@ export function wireCanvasToCode(editor: Editor) {
           }
         }
         const parent = nearestManagedParent(editor, shape);
-        if (!parent) continue;
+        if (!parent) {
+          refused = true;
+          console.warn("[solidraw] insert skipped: no managed parent for new", tag, shape.id);
+          continue;
+        }
         const res = await insertJsxChild(parent, tag, props);
         check(res);
         if (res.ok) {
@@ -352,7 +403,9 @@ export function wireCanvasToCode(editor: Editor) {
           schedule(120);
           continue;
         }
-        const orderedKeys = managed.map((s) => String(s.meta!.solidrawStableId));
+        const orderedKeys = managed
+          .map((s) => String(s.meta!.solidrawStableId))
+          .sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
         const gp = shapeToPatchProps(group, editor);
         const groupProps: PatchProps = { x: gp.x as number, y: gp.y as number };
         if (gp.rotation) groupProps.rotation = gp.rotation as number;
@@ -367,11 +420,12 @@ export function wireCanvasToCode(editor: Editor) {
         check(wrapRes);
         for (const c of managed) skipReparent.add(c.id);
         editor.run(() => editor.deleteShapes([gid]), { history: "ignore" });
+        (globalThis as typeof globalThis & { __solidrawRefreshScene?: () => void }).__solidrawRefreshScene?.();
       }
     } finally {
       flushing = false;
     }
-    if (refused && groupWraps.size === 0) reconcile("restore");
+    if (refused && !structuralApplied && groupWraps.size === 0) reconcile("restore");
     else if (groupWraps.size > 0) schedule(120);
   }
 }

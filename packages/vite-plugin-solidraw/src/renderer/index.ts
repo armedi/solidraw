@@ -100,6 +100,48 @@ function typeOk(entry: PlanEntry, s: TLShape | undefined) {
   return false;
 }
 
+function reconcileTypesCompatible(prevType: string, nextType: string) {
+  if (prevType === nextType) return true;
+  if (nextType === "geo" && prevType === "solidraw-rect") return false;
+  return false;
+}
+
+function propsForShapeUpdate(_prev: TLShape, recProps: Record<string, unknown>) {
+  return recProps;
+}
+
+type ShapeRec = {
+  type: string;
+  x: number;
+  y: number;
+  rotation: number;
+  opacity: number;
+  isLocked?: boolean;
+  props: Record<string, unknown>;
+  meta: Record<string, unknown>;
+};
+
+/** Replace shape when tldraw would merge incompatible props across types (e.g. line.spline → geo). */
+function updateOrRecreateShape(editor: Editor, prev: TLShape, rec: ShapeRec): TLShapeId {
+  if (!reconcileTypesCompatible(prev.type, rec.type)) {
+    editor.deleteShapes([prev.id]);
+    const id = `shape:solidraw-${crypto.randomUUID()}` as TLShapeId;
+    editor.createShape({ id, ...rec } as never);
+    return id;
+  }
+  editor.updateShape({
+    id: prev.id,
+    type: rec.type,
+    x: rec.x,
+    y: rec.y,
+    rotation: rec.rotation,
+    opacity: rec.opacity,
+    props: propsForShapeUpdate(prev, rec.props),
+    meta: rec.meta,
+  } as never);
+  return prev.id;
+}
+
 function sameJson(a: unknown, b: unknown) {
   return JSON.stringify(a) === JSON.stringify(b);
 }
@@ -266,21 +308,15 @@ function flushBatch(reason: string) {
         const cur = editor.getShape(prev.id)!;
         if (
           cur.x !== rec.x || cur.y !== rec.y || cur.rotation !== rec.rotation || cur.opacity !== rec.opacity ||
-          !sameJson(cur.props, rec.props) || !sameJson(cur.meta, rec.meta)
+          !sameJson(cur.props, rec.props) || !sameJson(cur.meta, rec.meta) ||
+          !reconcileTypesCompatible(prev.type, rec.type)
         ) {
-          editor.updateShape({
-            id: prev.id,
-            type: rec.type,
-            x: rec.x,
-            y: rec.y,
-            rotation: rec.rotation,
-            opacity: rec.opacity,
-            props: rec.props,
-            meta: rec.meta,
-          } as never);
-          stats.updated++;
+          const nextId = updateOrRecreateShape(editor, prev, rec as ShapeRec);
+          node.shapeId = nextId;
+          if (reconcileTypesCompatible(prev.type, rec.type)) stats.updated++;
+          else stats.created++;
         }
-        keyToShapeId.set(entry.key, prev.id);
+        keyToShapeId.set(entry.key, node.shapeId!);
       }
 
       for (const entry of insertedEntries) {
@@ -307,17 +343,7 @@ function flushBatch(reason: string) {
           const prev = editor.getShape(reused)!;
           const rec = shapeRecord(entry, parentId, prev);
           if (prev.parentId !== parentId) editor.reparentShapes([prev.id], parentId);
-          editor.updateShape({
-            id: reused,
-            type: rec.type,
-            x: rec.x,
-            y: rec.y,
-            rotation: rec.rotation,
-            opacity: rec.opacity,
-            props: rec.props,
-            meta: rec.meta,
-          } as never);
-          entry.node.shapeId = reused;
+          entry.node.shapeId = updateOrRecreateShape(editor, prev, rec as ShapeRec);
           stats.updated++;
         } else {
           const id = `shape:solidraw-${crypto.randomUUID()}` as TLShapeId;
@@ -426,33 +452,22 @@ export function reconcile(reason = "manual", opts?: ReconcileOptions): Reconcile
         const parentId = entry.parentKey ? keyToShapeId.get(entry.parentKey) ?? pageId : pageId;
         const prev = matched.get(entry);
         const rec = shapeRecord(entry, parentId, prev, opts);
-        if (prev && prev.type === "solidraw-rect" && rec.type === "geo") {
-          editor.deleteShapes([prev.id]);
-          const id = `shape:solidraw-${crypto.randomUUID()}` as TLShapeId;
-          editor.createShape({ id, ...rec } as never);
-          entry.node.shapeId = id;
-          stats.created++;
-        } else if (prev) {
+        if (prev) {
           if (prev.parentId !== parentId) editor.reparentShapes([prev.id], parentId);
           const cur = editor.getShape(prev.id)!;
           if (
             cur.x !== rec.x || cur.y !== rec.y || cur.rotation !== rec.rotation || cur.opacity !== rec.opacity ||
             cur.isLocked !== rec.isLocked ||
-            !sameJson(cur.props, rec.props) || !sameJson(cur.meta, rec.meta)
+            !sameJson(cur.props, rec.props) || !sameJson(cur.meta, rec.meta) ||
+            !reconcileTypesCompatible(prev.type, rec.type)
           ) {
-            editor.updateShape({
-              id: prev.id,
-              type: rec.type,
-              x: rec.x,
-              y: rec.y,
-              rotation: rec.rotation,
-              opacity: rec.opacity,
-              props: rec.props,
-              meta: rec.meta,
-            } as never);
-            stats.updated++;
+            const compatible = reconcileTypesCompatible(prev.type, rec.type);
+            entry.node.shapeId = updateOrRecreateShape(editor, prev, rec as ShapeRec);
+            if (compatible) stats.updated++;
+            else stats.created++;
+          } else {
+            entry.node.shapeId = prev.id;
           }
-          entry.node.shapeId = prev.id;
         } else {
           const id = `shape:solidraw-${crypto.randomUUID()}` as TLShapeId;
           editor.createShape({ id, ...shapeRecord(entry, parentId, undefined, opts) } as never);
