@@ -248,11 +248,12 @@ export function shapeRecord(entry: PlanEntry, parentId: string, existing?: TLSha
     case "group":
       props = {};
       break;
-    case "image":
+    case "image": {
+      const jsxSrc = String(p.src ?? p.url ?? "");
       props = {
         w: num(p.w ?? p.width, Number(prev.w ?? 200)),
         h: num(p.h ?? p.height, Number(prev.h ?? 200)),
-        url: String(p.url ?? p.src ?? prev.url ?? ""),
+        url: "",
         assetId: p.assetId ?? prev.assetId ?? null,
         playing: Boolean(p.playing ?? prev.playing ?? true),
         flipX: Boolean(p.flipX ?? prev.flipX ?? false),
@@ -260,19 +261,24 @@ export function shapeRecord(entry: PlanEntry, parentId: string, existing?: TLSha
         crop: (prev.crop as object | null | undefined) ?? null,
         altText: String(p.altText ?? prev.altText ?? ""),
       };
+      if (jsxSrc) props._jsxSrc = jsxSrc;
       break;
-    case "video":
+    }
+    case "video": {
+      const jsxSrc = String(p.src ?? p.url ?? "");
       props = {
         w: num(p.w ?? p.width, Number(prev.w ?? 320)),
         h: num(p.h ?? p.height, Number(prev.h ?? 180)),
-        url: String(p.url ?? p.src ?? prev.url ?? ""),
+        url: "",
         assetId: p.assetId ?? prev.assetId ?? null,
         playing: Boolean(p.playing ?? prev.playing ?? false),
         autoplay: Boolean(p.autoplay ?? prev.autoplay ?? false),
         time: num(p.time, Number(prev.time ?? 0)),
         altText: String(p.altText ?? prev.altText ?? ""),
       };
+      if (jsxSrc) props._jsxSrc = jsxSrc;
       break;
+    }
     case "bookmark":
       props = {
         w: num(p.w ?? p.width, Number(prev.w ?? 300)),

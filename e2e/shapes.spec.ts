@@ -202,23 +202,10 @@ test("showcase: canvas group Ctrl+G and ungroup writeback", async ({ page }) => 
     .poll(() => page.evaluate(() => (window as any).__solidrawEditor.getSelectedShapeIds().length), { timeout: 5_000 })
     .toBe(2);
   await tldraw.press("ControlOrMeta+g");
-  await expectSettled(page, 2000);
   await expect
-    .poll(
-      async () => {
-        const n = (read(SHOWCASE).match(/<group/g) ?? []).length;
-        if (n > beforeGroups) return n;
-        await page.evaluate(() => {
-          const ed = (window as any).__solidrawEditor;
-          const ids = ed.getSelectedShapeIds();
-          if (ids.length >= 2) ed.groupShapes(ids);
-        });
-        await expectSettled(page, 600);
-        return (read(SHOWCASE).match(/<group/g) ?? []).length;
-      },
-      { timeout: 45_000 },
-    )
+    .poll(() => (read(SHOWCASE).match(/<group/g) ?? []).length, { timeout: 45_000 })
     .toBeGreaterThan(beforeGroups);
+  await expectSettled(page, 2000);
   expectParses(SHOWCASE);
   await page.screenshot({ path: path.join(ARTIFACTS, "shapes-02-canvas-group.png"), fullPage: true });
 
@@ -281,27 +268,33 @@ test("showcase: duplicate and copy-paste create new elements without shared keys
   expect(new Set(Object.values(afterDup).map((s) => s.id)).size).toBe(Object.keys(afterDup).length);
 });
 
-test("showcase: image paste saves asset and inserts image tag", async ({ page }) => {
+async function clickInsertMediaTool(page: import("@playwright/test").Page) {
+  const direct = page.getByTestId("tools.asset");
+  if (await direct.count()) {
+    await direct.click({ force: true });
+    return;
+  }
+  await page.getByTestId("tools.more-button").click();
+  await page.getByTestId("tools.more.asset").click();
+}
+
+test("showcase: image upload via file chooser saves asset and inserts image tag", async ({ page }) => {
   await openEditor(page);
   const assetsDir = ASSETS_DIR;
   const beforeFiles = new Set(fs.readdirSync(assetsDir));
-  const png = fs.readFileSync(path.join(assetsDir, "showcase-placeholder.png"));
-  const ok = await page.evaluate(async (b64) => {
-    const ed = (window as any).__solidrawEditor;
-    const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
-    const file = new File([bytes], "paste-test.png", { type: "image/png" });
-    try {
-      await ed.putExternalContent({ type: "files", files: [file], point: { x: 950, y: 650 }, ignoreParent: true });
-      return true;
-    } catch {
-      return false;
-    }
-  }, png.toString("base64"));
-  expect(ok).toBe(true);
+  const pngPath = path.join(assetsDir, "showcase-placeholder.png");
+  await page.mouse.click(900, 400);
+  const fileChooser = page.waitForEvent("filechooser");
+  await clickInsertMediaTool(page);
+  await (await fileChooser).setFiles({
+    name: "paste-test.png",
+    mimeType: "image/png",
+    buffer: fs.readFileSync(pngPath),
+  });
   await expect
-    .poll(() => read(APP) + read(SHOWCASE), { timeout: 25_000 })
+    .poll(() => read(APP) + read(SHOWCASE), { timeout: 35_000 })
     .toMatch(/<image [^>]*(src=|url=)[^>]*(paste-test|solidraw-assets)/);
-  await expect.poll(() => fs.readdirSync(assetsDir).length, { timeout: 25_000 }).toBeGreaterThan(beforeFiles.size);
+  await expect.poll(() => fs.readdirSync(assetsDir).length, { timeout: 35_000 }).toBeGreaterThan(beforeFiles.size);
   await page.screenshot({ path: path.join(ARTIFACTS, "shapes-04-image-paste.png"), fullPage: true });
 });
 

@@ -1,4 +1,4 @@
-import type { Editor, TLArrowBinding, TLShape } from "tldraw";
+import type { Editor, TLArrowBinding, TLAssetId, TLShape } from "tldraw";
 import { plainTextFromRichText, richTextToSourceLiteral } from "../shared/rich-text.ts";
 import { type PatchProps } from "./design-bridge.ts";
 
@@ -107,7 +107,13 @@ export function shapeToPatchProps(shape: TLShape, editor?: Editor): PatchProps {
   } else if (type === "image" || type === "video") {
     props.w = round2(Number(p.w));
     props.h = round2(Number(p.h));
-    if (typeof p.url === "string" && p.url) props.src = p.url;
+    const assetId = p.assetId as TLAssetId | null | undefined;
+    if (editor && assetId) {
+      const asset = editor.getAsset(assetId);
+      const assetSrc = asset?.props && "src" in asset.props ? String((asset.props as { src?: string }).src ?? "") : "";
+      if (assetSrc) props.src = assetSrc;
+    }
+    if (!props.src && typeof p.url === "string" && p.url) props.src = p.url;
     if (type === "video") {
       props.playing = Boolean(p.playing);
       props.autoplay = Boolean(p.autoplay);

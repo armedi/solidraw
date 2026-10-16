@@ -10,6 +10,7 @@
 import { createRenderer } from "solid-js/universal";
 import { getIndicesBetween, type Editor, type IndexKey, type TLShape, type TLShapeId } from "tldraw";
 import { syncArrowBindings } from "./arrow-bindings.ts";
+import { ensureMediaAssetId } from "./media-asset.ts";
 import { shapeRecord as buildShapeRecord, signature } from "./shape-props.ts";
 import {
   buildPlan,
@@ -121,8 +122,21 @@ type ShapeRec = {
   meta: Record<string, unknown>;
 };
 
+function attachMediaAssets(editor: Editor, rec: ShapeRec) {
+  if (rec.type !== "image" && rec.type !== "video") return;
+  const p = rec.props;
+  const jsxSrc = typeof p._jsxSrc === "string" ? p._jsxSrc : "";
+  delete p._jsxSrc;
+  if (jsxSrc) {
+    p.assetId = ensureMediaAssetId(editor, jsxSrc, Number(p.w), Number(p.h), rec.type);
+  }
+  p.url = typeof p.url === "string" ? p.url : "";
+  delete p.src;
+}
+
 /** Replace shape when tldraw would merge incompatible props across types (e.g. line.spline → geo). */
 function updateOrRecreateShape(editor: Editor, prev: TLShape, rec: ShapeRec): TLShapeId {
+  attachMediaAssets(editor, rec);
   if (!reconcileTypesCompatible(prev.type, rec.type)) {
     editor.deleteShapes([prev.id]);
     const id = `shape:solidraw-${crypto.randomUUID()}` as TLShapeId;
@@ -347,7 +361,9 @@ function flushBatch(reason: string) {
           stats.updated++;
         } else {
           const id = `shape:solidraw-${crypto.randomUUID()}` as TLShapeId;
-          editor.createShape({ id, ...shapeRecord(entry, parentId) } as never);
+          const rec = shapeRecord(entry, parentId) as ShapeRec;
+          attachMediaAssets(editor, rec);
+          editor.createShape({ id, ...rec } as never);
           entry.node.shapeId = id;
           stats.created++;
         }
@@ -470,7 +486,9 @@ export function reconcile(reason = "manual", opts?: ReconcileOptions): Reconcile
           }
         } else {
           const id = `shape:solidraw-${crypto.randomUUID()}` as TLShapeId;
-          editor.createShape({ id, ...shapeRecord(entry, parentId, undefined, opts) } as never);
+          const rec = shapeRecord(entry, parentId, undefined, opts) as ShapeRec;
+          attachMediaAssets(editor, rec);
+          editor.createShape({ id, ...rec } as never);
           entry.node.shapeId = id;
           stats.created++;
         }

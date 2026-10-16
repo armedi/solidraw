@@ -5,7 +5,12 @@
  * edits. Code-driven reconciles are remote changes and never reach here.
  */
 import type { Editor, TLShape, TLShapeId } from "tldraw";
-import { onReconcile, reconcile } from "vite-plugin-solidraw/renderer";
+import {
+  beginSuppressIncrementalSync,
+  endSuppressIncrementalSync,
+  onReconcile,
+  reconcile,
+} from "vite-plugin-solidraw/renderer";
 import {
   deleteJsxElement,
   ensureRefOnShape,
@@ -189,6 +194,13 @@ export function wireCanvasToCode(editor: Editor) {
   editor.sideEffects.registerAfterChangeHandler("shape", (prev, next, source) => {
     if (!isUserEdit(source)) return;
     const src = metaFromShape(next.meta);
+    if (src && prev.parentId !== next.parentId) {
+      const newParent = editor.getShape(next.parentId);
+      if (newParent?.type === "group" && !metaFromShape(newParent.meta)) {
+        groupWraps.add(newParent.id);
+      }
+      schedule(0);
+    }
     if (src && prev.index !== next.index) {
       if (!orderSnapshot.has(String(prev.parentId))) snapshotOrder(String(prev.parentId));
       reorderParents.add(String(next.parentId));
@@ -205,7 +217,7 @@ export function wireCanvasToCode(editor: Editor) {
     }
     if (shape.type === "group" && !metaFromShape(shape.meta)) {
       groupWraps.add(shape.id);
-      schedule();
+      schedule(150);
       return;
     }
     if (metaFromShape(shape.meta) || !tagForNewShape(shape)) return;
@@ -405,11 +417,19 @@ export function wireCanvasToCode(editor: Editor) {
       for (const gid of gw) {
         const group = editor.getShape(gid);
         if (!group || group.type !== "group") continue;
-        const childShapes = editor
+        let childShapes = editor
           .getCurrentPageShapes()
           .filter((s) => String(s.parentId) === String(group.id))
           .sort(byIndex);
-        const managed = childShapes.filter((s) => metaFromShape(s.meta));
+        let managed = childShapes.filter((s) => metaFromShape(s.meta));
+        for (let attempt = 0; attempt < 40 && managed.length < 2; attempt++) {
+          await new Promise((r) => setTimeout(r, 50));
+          childShapes = editor
+            .getCurrentPageShapes()
+            .filter((s) => String(s.parentId) === String(group.id))
+            .sort(byIndex);
+          managed = childShapes.filter((s) => metaFromShape(s.meta));
+        }
         if (managed.length < 2) {
           groupWraps.add(gid);
           schedule(120);
@@ -428,17 +448,22 @@ export function wireCanvasToCode(editor: Editor) {
         const groupProps: PatchProps = { x: gp.x as number, y: gp.y as number };
         if (gp.rotation) groupProps.rotation = gp.rotation as number;
         if (gp.opacity != null && gp.opacity !== 1) groupProps.opacity = gp.opacity as number;
-        const wrapRes = await wrapJsxChildrenInGroup(parentSrc, orderedKeys, groupProps);
-        if (!wrapRes.ok) {
-          groupWraps.add(gid);
-          schedule(120);
-          console.warn("[solidraw] group wrap retry:", wrapRes.error);
-          continue;
+        beginSuppressIncrementalSync();
+        try {
+          const wrapRes = await wrapJsxChildrenInGroup(parentSrc, orderedKeys, groupProps);
+          if (!wrapRes.ok) {
+            groupWraps.add(gid);
+            schedule(120);
+            console.warn("[solidraw] group wrap retry:", wrapRes.error);
+            continue;
+          }
+          check(wrapRes);
+          for (const c of managed) skipReparent.add(c.id);
+          editor.run(() => editor.deleteShapes([gid]), { history: "ignore" });
+          (globalThis as typeof globalThis & { __solidrawRefreshScene?: () => void }).__solidrawRefreshScene?.();
+        } finally {
+          endSuppressIncrementalSync();
         }
-        check(wrapRes);
-        for (const c of managed) skipReparent.add(c.id);
-        editor.run(() => editor.deleteShapes([gid]), { history: "ignore" });
-        (globalThis as typeof globalThis & { __solidrawRefreshScene?: () => void }).__solidrawRefreshScene?.();
       }
     } finally {
       flushing = false;

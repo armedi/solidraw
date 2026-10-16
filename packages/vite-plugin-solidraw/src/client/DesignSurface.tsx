@@ -1,5 +1,13 @@
 import { useEffect, useState } from "react";
-import { Tldraw, type Editor } from "tldraw";
+import {
+  AssetRecordType,
+  DEFAULT_SUPPORTED_IMAGE_TYPES,
+  DEFAULT_SUPPORT_VIDEO_TYPES,
+  getHashForBuffer,
+  getMediaAssetInfoPartial,
+  Tldraw,
+  type Editor,
+} from "tldraw";
 import {
   beginSuppressIncrementalSync,
   commitStructuralRemovals,
@@ -239,7 +247,9 @@ export function DesignSurface({ options }: { options: SolidrawClientOptions }) {
           win.__solidrawLastReconcile = getLastReconcileStats;
           exposeSolidrawSyncMetricsOnWindow();
           wireCanvasToCode(ed);
-          ed.registerExternalAssetHandler("file", async ({ file }) => {
+          ed.registerExternalAssetHandler("file", async ({ file, assetId: providedId }) => {
+            const isImage = (DEFAULT_SUPPORTED_IMAGE_TYPES as readonly string[]).includes(file.type);
+            const isVideo = (DEFAULT_SUPPORT_VIDEO_TYPES as readonly string[]).includes(file.type);
             const buf = await file.arrayBuffer();
             const bytes = new Uint8Array(buf);
             let bin = "";
@@ -251,7 +261,10 @@ export function DesignSurface({ options }: { options: SolidrawClientOptions }) {
             });
             const json = (await res.json()) as { ok?: boolean; src?: string };
             if (!json.ok || !json.src) throw new Error("saveAsset failed");
-            return { src: json.src } as unknown as import("tldraw").TLAsset;
+            const assetId = providedId ?? AssetRecordType.createId(getHashForBuffer(buf));
+            const partial = await getMediaAssetInfoPartial(file, assetId, isImage, isVideo);
+            partial.props.src = json.src;
+            return AssetRecordType.create(partial);
           });
           ed.focus();
           setEd(ed);
