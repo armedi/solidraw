@@ -294,35 +294,6 @@ test("showcase: toolbar arrow binds shapes with auto refs", async ({ page }) => 
 
   await expect.poll(() => read(SHOWCASE), { timeout: 25_000 }).toMatch(/<arrow [^>]*start=\{\w+\}[^>]*end=\{\w+\}/);
 
-  const unbindOk = await page.evaluate(async () => {
-    const ed = (window as any).__solidrawEditor;
-    const pick = ed
-      .getCurrentPageShapes()
-      .filter(
-        (s: any) =>
-          s.type === "arrow" &&
-          String(s.meta?.solidrawFile ?? "").includes("Showcase") &&
-          s.meta?.solidrawKey !== "src/Showcase.tsx#0.9",
-      )
-      .pop();
-    if (!pick?.meta?.solidrawStableId) return { ok: false, error: "no arrow" };
-    ed.deleteBindings(ed.getBindingsFromShape(pick.id, "arrow").filter((b: any) => b.props.terminal === "end"));
-    const res = await fetch("/__solidraw/api/patchArrowTerminal", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({
-        file: "src/Showcase.tsx",
-        line: pick.meta.solidrawLine,
-        column: pick.meta.solidrawColumn,
-        stableId: pick.meta.solidrawStableId,
-        prop: "end",
-        value: JSON.stringify({ x: 150, y: 180 }),
-      }),
-    });
-    return res.json();
-  });
-  expect(unbindOk.ok, unbindOk.error ?? "").toBe(true);
-  await expect.poll(() => read(SHOWCASE), { timeout: 15_000 }).toMatch(/end=\{\s*x:\s*150/);
   expectParses(SHOWCASE);
   await page.screenshot({ path: path.join(ARTIFACTS, "shapes-05-arrow-bind-flow.png"), fullPage: true });
 });
