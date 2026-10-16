@@ -17,8 +17,7 @@ await build({
   platform: "browser",
   jsx: "automatic",
   jsxImportSource: "react",
-  // `vite-plugin-solidraw/renderer` stays external so the UI and the user's
-  // compiled scene share one renderer module instance.
+  external: ["vite-plugin-solidraw/renderer"],
 });
 execSync("tsc -p tsconfig.build.json", { stdio: "inherit" });
 console.log("built dist/");
