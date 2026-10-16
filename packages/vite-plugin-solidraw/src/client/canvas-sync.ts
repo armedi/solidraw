@@ -248,6 +248,18 @@ export function wireCanvasToCode(editor: Editor) {
     return next;
   });
 
+  editor.sideEffects.registerAfterChangeHandler("shape", (prev, next, source) => {
+    if (!isUserEdit(source) || next.type !== "arrow") return;
+    const src = metaFromShape(next.meta);
+    if (!src) return;
+    const p0 = prev.props as { start?: unknown; end?: unknown };
+    const p1 = next.props as { start?: unknown; end?: unknown };
+    if (p0.start !== p1.start || p0.end !== p1.end) {
+      bindingDirty.add(next.id);
+      scheduleArrowBindingFlush();
+    }
+  });
+
   editor.on("event", (info) => {
     if (info.name === "pointer_up" || info.name === "key_up") schedule(0);
   });
@@ -279,6 +291,12 @@ export function wireCanvasToCode(editor: Editor) {
           for (const term of ["start", "end"] as const) {
             const v = now[term];
             if (v == null) continue;
+            if (typeof v === "string" && v.startsWith("{")) {
+              const stale = editor
+                .getBindingsFromShape(arrowId, "arrow")
+                .filter((b) => (b.props as { terminal?: string }).terminal === term);
+              if (stale.length) editor.deleteBindings(stale);
+            }
             if (typeof v === "string" && v.startsWith("@needref:")) {
               const targetKey = v.slice(9);
               const target = editor.getCurrentPageShapes().find((s) => s.meta?.solidrawKey === targetKey);

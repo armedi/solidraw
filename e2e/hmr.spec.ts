@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 import path from "node:path";
-import { pristineApp, pristineBadge, registerExampleIsolation } from "./example-isolation.ts";
+import { pristineApp, pristineBadge, pristineShowcase, registerExampleIsolation, SHOWCASE } from "./example-isolation.ts";
 import {
   APP, ARTIFACTS, BADGE, COUNTER, expectNoReload, expectParses, expectSettled, ids, metrics, openEditor, read, save, shapes,
 } from "./helpers.ts";
@@ -10,6 +10,7 @@ registerExampleIsolation();
 const RECT_A = "src/App.tsx#0.0";
 const TEXT = "src/App.tsx#0.2";
 const BADGE_KEY = "src/Badge.tsx#0";
+const SHOWCASE_RECT = "src/Showcase.tsx#0.0";
 
 test("Badge.tsx prop edit: incremental HMR, no create/delete, same shape ids, no fallback", async ({ page }) => {
   const loads = await openEditor(page);
@@ -23,8 +24,26 @@ test("Badge.tsx prop edit: incremental HMR, no create/delete, same shape ids, no
   expect(m.shapesCreated).toBe(0);
   expect(m.shapesDeleted).toBe(0);
   expect(m.hmrBatchCount).toBeGreaterThanOrEqual(1);
+  expect(m.sceneStructuralRefresh).toBe(false);
   expect(ids(await shapes(page))).toEqual(initialIds);
   await page.screenshot({ path: path.join(ARTIFACTS, "hmr-01-badge-prop-edit.png") });
+  await expectNoReload(page, loads);
+});
+
+test("Showcase.tsx prop edit: incremental HMR, no full reconcile, same shape ids", async ({ page }) => {
+  const loads = await openEditor(page);
+  const initialIds = ids(await shapes(page));
+  const next = pristineShowcase().replace("x={40} y={40}", "x={55} y={40}").replace('color="blue"', 'color="red"');
+  save(SHOWCASE, next);
+  await expect.poll(async () => (await shapes(page))[SHOWCASE_RECT]?.x).toBe(55);
+  const m = await expectSettled(page);
+  expect(m.fallbackRemountCount).toBe(0);
+  expect(m.reconcileCount).toBe(0);
+  expect(m.shapesCreated).toBe(0);
+  expect(m.shapesDeleted).toBe(0);
+  expect(m.hmrBatchCount).toBeGreaterThanOrEqual(1);
+  expect(m.sceneStructuralRefresh).toBe(false);
+  expect(ids(await shapes(page))).toEqual(initialIds);
   await expectNoReload(page, loads);
 });
 

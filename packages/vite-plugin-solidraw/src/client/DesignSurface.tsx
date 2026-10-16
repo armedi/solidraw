@@ -216,11 +216,6 @@ export function DesignSurface({ options }: { options: SolidrawClientOptions }) {
               applyEntrySceneRefresh(ts, true);
               return;
             }
-            if (metrics.pendingStructuralRefreshTs != null) {
-              applyEntrySceneRefresh(metrics.pendingStructuralRefreshTs, false);
-              metrics.pendingStructuralRefreshTs = null;
-              return;
-            }
             commitStructuralRemovals();
           } finally {
             if (entryIncrementalSuppressed) {

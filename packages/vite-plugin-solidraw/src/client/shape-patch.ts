@@ -121,12 +121,34 @@ export function shapeToPatchProps(shape: TLShape, editor?: Editor): PatchProps {
   return props;
 }
 
+function terminalDraggedOffTarget(
+  editor: Editor,
+  arrow: TLShape,
+  term: "start" | "end",
+  local: { x: number; y: number },
+  binding: TLArrowBinding,
+): boolean {
+  const target = editor.getShape(binding.toId);
+  if (!target) return true;
+  const pagePt = editor.getShapePageTransform(arrow.id).applyToPoint(local);
+  const bounds = editor.getShapePageBounds(target.id);
+  if (!bounds) return true;
+  const pad = Math.max(bounds.w, bounds.h) * 0.55 + 8;
+  return (
+    pagePt.x < bounds.x - pad ||
+    pagePt.x > bounds.x + bounds.w + pad ||
+    pagePt.y < bounds.y - pad ||
+    pagePt.y > bounds.y + bounds.h + pad
+  );
+}
+
 function patchArrowTerminals(shape: TLShape, editor: Editor, props: PatchProps) {
   const bindings = editor.getBindingsFromShape(shape.id, "arrow") as TLArrowBinding[];
   const byTerm = new Map(bindings.map((b) => [b.props.terminal, b]));
   for (const term of ["start", "end"] as const) {
+    const pt = (shape.props as Record<string, unknown>)[term] as { x: number; y: number };
     const b = byTerm.get(term);
-    if (b) {
+    if (b && !terminalDraggedOffTarget(editor, shape, term, pt, b)) {
       const target = editor.getShape(b.toId);
       const ref = target?.meta?.solidrawRef;
       if (typeof ref === "string" && ref) {
@@ -138,7 +160,6 @@ function patchArrowTerminals(shape: TLShape, editor: Editor, props: PatchProps) 
         continue;
       }
     }
-    const pt = (shape.props as Record<string, unknown>)[term] as { x: number; y: number };
     props[term] = JSON.stringify({ x: round2(pt.x), y: round2(pt.y) });
   }
 }
