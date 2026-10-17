@@ -18,6 +18,9 @@ export type StructureEditResult =
 
 export type PatchProps = Record<string, string | number | boolean>;
 
+/** Synthetic stable id for the scene entry's JSX return root (see server/scene-root.ts). */
+export const SCENE_ROOT_STABLE_ID = "__root__";
+
 let apiBase = "/__solidraw/api";
 export function setApiBase(base: string) {
   apiBase = base;
@@ -76,6 +79,10 @@ export function moveJsxToParent(source: SolidrawSource, parent: SolidrawSource) 
     parentColumn: parent.column,
     parentStableId: parent.stableId,
   });
+}
+
+export function resolveSceneRoot(file: string) {
+  return callApi<StructureEditResult & { kind?: string; line?: number; column?: number }>("resolveSceneRoot", { file });
 }
 
 export function richTextToPlain(richText: unknown): string {

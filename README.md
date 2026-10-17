@@ -114,6 +114,8 @@ The client keeps a **single Solid root** alive. **Child modules** hot-swap via s
 
 Metrics exposed on `window.__solidrawSyncMetrics()`: `hmrBatchCount`, `fallbackRemountCount`, per-save `shapesCreated` / `shapesUpdated` / `shapesDeleted`, `pendingSaveFile`, and `lastHotUpdateFiles` from `vite:beforeUpdate`.
 
+**Top-level shapes.** tldraw frames are optional. The scene entry’s returned JSX (a single element or a fragment) is the **scene root** (`__root__` in the API). Any literal `frame` / `rect` / `text` at that root (or inside components rendered there) becomes a page-level shape. Canvas edits on empty page space insert siblings at the scene root; if the root is a lone element, the plugin wraps it in `<>…</>` first. When tldraw keeps `parentId` on the page but a shape sits over a frame, geometry-based move-in/out syncs JSX nesting; reparents from tldraw’s own `parentId` changes are handled too. See `examples/basic/src/TopLevelApp.tsx`, `FramelessApp.tsx`, and `e2e/toplevel.spec.ts`.
+
 **Canvas → code.** User edits go to the middleware, which edits the file through a per-file queue: the edit is built from the latest on-disk content inside the lock, the result must parse, the write is atomic (temp file + rename), and unchanged content is not written. User changes in the tldraw store are collected per gesture and flushed once the pointer is up and no text is being edited, sending only the props that actually changed — one drag / one style-panel click / one text edit = one write. Prop patches are **text splices of just the attribute value** (your formatting and comments survive); inserts, deletes and z-order reorders are splices too. A shape drawn with a toolbar tool is provisional: it's replaced by the JSX-rendered shape (and selected) once the insert lands. The write then flows back through the HMR path above: exactly one reconcile per save.
 
 ### Element identity: no ids in your source
@@ -128,7 +130,7 @@ Structural ids are scoped **per component function**: the default-export compone
 - Only the rectangle, text and frame tools map to Solid elements; other tldraw shapes (draw, arrow, ellipse, note…) stay canvas-only and are not written to source. Geo shapes from the rectangle tool become `<rect>` (other geo kinds also become `<rect>`).
 - tldraw's "bring forward / send backward" only moves past *overlapping* shapes (tldraw behavior); "to front / to back" always reorders.
 - Duplicating (Ctrl+D) / copy-paste of mapped shapes is not synced to source yet.
-- Only one scene entry (`entry` option). Coordinates are relative to the parent frame.
+- Only one scene entry (`entry` option). Coordinates are relative to the parent frame (page-level shapes use page space).
 - Structural ids are per file; if two canvas edits race with a *structural* edit made in your editor before the canvas reconciles, the canvas edit could target the renumbered element. Prop-only edits are unaffected.
 - Toolbar create briefly shows the provisional tldraw shape until the JSX insert reconciles.
 - Dev server only: `vite build` of a SoliDraw project is not a supported workflow yet.

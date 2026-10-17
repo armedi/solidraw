@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import path from "node:path";
 import { patchJsxAttribute } from "./patch-jsx.ts";
 import {
@@ -7,6 +8,7 @@ import {
   reorderJsxChildrenByKeys,
 } from "./jsx-structure.ts";
 import { commitSource, type BuildResult } from "./file-store.ts";
+import { resolveSceneRoot } from "./scene-root.ts";
 
 type Req = Record<string, any>;
 export type ApiContext = { root: string; log: (msg: string) => void; onWrite?: (file: string) => void };
@@ -60,6 +62,15 @@ export const api = {
   moveJsxToParent(ctx: ApiContext, r: Req) {
     return mutate(ctx, r.file, (cur) =>
       moveJsxToParent(cur, r.line, r.column, r.parentLine, r.parentColumn, r.stableId, r.parentStableId) as never);
+  },
+  resolveSceneRoot(ctx: ApiContext, r: Req) {
+    try {
+      const full = resolveInRoot(ctx.root, r.file);
+      const source = readFileSync(full, "utf8");
+      return resolveSceneRoot(source);
+    } catch (e) {
+      return { ok: false, error: e instanceof Error ? e.message : String(e) };
+    }
   },
 };
 

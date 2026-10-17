@@ -15,7 +15,9 @@ import {
   moveJsxToParent,
   patchJsx,
   reorderJsxChildren,
+  resolveSceneRoot,
   richTextToPlain,
+  SCENE_ROOT_STABLE_ID,
   type PatchProps,
   type SolidrawSource,
 } from "./design-bridge.ts";
@@ -80,18 +82,94 @@ function siblingKeys(editor: Editor, parentId: string, file: string): string[] {
     .map((s) => String(s.meta!.solidrawStableId));
 }
 
-function nearestManagedParent(editor: Editor, shape: TLShape) {
+function isPageParent(editor: Editor, parentId: string) {
+  return String(parentId) === String(editor.getCurrentPageId());
+}
+
+function managedParentSource(
+  editor: Editor,
+  parentId: string,
+  sceneRoot: SolidrawSource | null,
+): SolidrawSource | undefined {
+  if (isPageParent(editor, parentId)) return sceneRoot ?? undefined;
+  const parent = editor.getShape(parentId as TLShapeId);
+  return metaFromShape(parent?.meta);
+}
+
+function insertManagedParent(editor: Editor, shape: TLShape, sceneRoot: SolidrawSource | null) {
+  if (!sceneRoot) return undefined;
+  if (isPageParent(editor, String(shape.parentId))) return sceneRoot;
+  const moveOut = geometricMoveOutTarget(editor, shape, sceneRoot);
+  if (moveOut) return moveOut;
+  const sb = editor.getShapePageBounds(shape.id);
+  if (sb) {
+    for (const s of editor.getCurrentPageShapes()) {
+      if (s.type !== "frame" || !metaFromShape(s.meta)) continue;
+      const fb = editor.getShapePageBounds(s.id);
+      if (!fb) continue;
+      const outside =
+        sb.x + sb.w <= fb.x || sb.x >= fb.x + fb.w || sb.y + sb.h <= fb.y || sb.y >= fb.y + fb.h;
+      if (outside) return sceneRoot;
+    }
+  }
+  return nearestManagedParent(editor, shape, sceneRoot);
+}
+
+function nearestManagedParent(editor: Editor, shape: TLShape, sceneRoot: SolidrawSource | null) {
   let pid = shape.parentId;
-  while (pid) {
+  while (pid && !isPageParent(editor, String(pid))) {
     const p = editor.getShape(pid);
     if (!p) break;
     const src = metaFromShape(p.meta);
     if (src) return src;
     pid = p.parentId;
   }
-  // Drawn on the page outside any frame: insert into the first root frame.
-  const root = editor.getCurrentPageShapes().find((s) => s.meta?.solidrawTag === "frame" && s.parentId === editor.getCurrentPageId());
-  return metaFromShape(root?.meta);
+  if (isPageParent(editor, String(shape.parentId))) return sceneRoot ?? undefined;
+  return undefined;
+}
+
+/**
+ * tldraw often keeps parentId=page when a shape is dropped onto a frame.
+ * Only promote page-level shapes whose center lies inside a managed frame.
+ */
+/** Page-level scene root when the shape sits fully outside its managed frame parent. */
+function geometricMoveOutTarget(
+  editor: Editor,
+  shape: TLShape,
+  sceneRoot: SolidrawSource | null,
+): SolidrawSource | undefined {
+  if (!sceneRoot || isPageParent(editor, String(shape.parentId))) return undefined;
+  const parent = editor.getShape(shape.parentId);
+  if (!parent || parent.type !== "frame") return undefined;
+  const parentSrc = metaFromShape(parent.meta);
+  if (!parentSrc) return undefined;
+  const pb = editor.getShapePageBounds(parent.id);
+  const sb = editor.getShapePageBounds(shape.id);
+  if (!pb || !sb) return undefined;
+  const outside =
+    sb.x + sb.w <= pb.x || sb.x >= pb.x + pb.w || sb.y + sb.h <= pb.y || sb.y >= pb.y + pb.h;
+  return outside ? sceneRoot : undefined;
+}
+
+function geometricMoveInTarget(editor: Editor, shape: TLShape): SolidrawSource | undefined {
+  if (!isPageParent(editor, String(shape.parentId))) return undefined;
+  const bounds = editor.getShapePageBounds(shape.id);
+  if (!bounds) return undefined;
+  const pt = { x: bounds.x + bounds.w / 2, y: bounds.y + bounds.h / 2 };
+  const inFrame = (fb: { x: number; y: number; w: number; h: number }) =>
+    pt.x >= fb.x && pt.x <= fb.x + fb.w && pt.y >= fb.y && pt.y <= fb.y + fb.h;
+
+  const frames: { area: number; src: SolidrawSource }[] = [];
+  for (const s of editor.getCurrentPageShapes()) {
+    if (s.type !== "frame") continue;
+    const src = metaFromShape(s.meta);
+    if (!src) continue;
+    const fb = editor.getShapePageBounds(s.id);
+    if (!fb || !inFrame(fb)) continue;
+    frames.push({ area: fb.w * fb.h, src });
+  }
+  frames.sort((a, b) => a.area - b.area);
+  return frames[0]?.src;
 }
 
 let clearOrderSnapshotHook: (() => void) | null = null;
@@ -101,12 +179,27 @@ export function clearCanvasOrderSnapshot() {
   clearOrderSnapshotHook?.();
 }
 
-export function wireCanvasToCode(editor: Editor) {
+export function wireCanvasToCode(editor: Editor, entryFile: string | null) {
+  let sceneRoot: SolidrawSource | null = null;
+  const refreshSceneRoot = async () => {
+    if (!entryFile) {
+      sceneRoot = null;
+      return;
+    }
+    const rel = entryFile.replace(/^\//, "");
+    const r = await resolveSceneRoot(rel);
+    if (r.ok && r.line != null && r.column != null) {
+      sceneRoot = { file: rel, line: r.line, column: r.column, stableId: SCENE_ROOT_STABLE_ID };
+    }
+  };
+  void refreshSceneRoot();
   const patches = new Map<TLShapeId, { source: SolidrawSource; original: PatchProps }>();
   const creates = new Set<TLShapeId>();
   const deletes = new Map<TLShapeId, SolidrawSource>();
   const reparents = new Map<TLShapeId, { source: SolidrawSource; originalParent: string }>();
   const reorderParents = new Set<string>();
+  /** Shapes the user changed this gesture (for geometry move-in when parentId stays page). */
+  const geomCheck = new Set<TLShapeId>();
   let selectAfterReconcile: string | null = null;
   let timer: ReturnType<typeof setTimeout> | null = null;
   let flushing = false;
@@ -127,12 +220,15 @@ export function wireCanvasToCode(editor: Editor) {
   const orderSnapshot = new Map<string, string>();
   clearOrderSnapshotHook = () => orderSnapshot.clear();
   const snapshotOrder = (parentId: string) => {
-    const parent = editor.getShape(parentId as TLShapeId);
-    const file = String(parent?.meta?.solidrawFile ?? "");
+    const psrc = managedParentSource(editor, parentId, sceneRoot);
+    const file = psrc?.file ?? String(editor.getShape(parentId as TLShapeId)?.meta?.solidrawFile ?? "");
     orderSnapshot.set(parentId, siblingKeys(editor, parentId, file).join("|"));
   };
   onReconcile((_stats, reason) => {
-    if (reason === "mount" || reason === "fallback") orderSnapshot.clear();
+    if (reason === "mount" || reason === "fallback") {
+      orderSnapshot.clear();
+      void refreshSceneRoot();
+    }
     if (selectAfterReconcile) {
       const target = editor.getCurrentPageShapes().find((s) => s.meta?.solidrawKey === selectAfterReconcile);
       if (target) {
@@ -145,6 +241,7 @@ export function wireCanvasToCode(editor: Editor) {
   editor.sideEffects.registerBeforeChangeHandler("shape", (prev, next, source) => {
     if (source !== "user") return next;
     const src = metaFromShape(next.meta);
+    if (src) geomCheck.add(next.id);
     if (src && !patches.has(next.id)) patches.set(next.id, { source: src, original: shapeToPatchProps(prev) });
     if (src && prev.parentId !== next.parentId && !reparents.has(next.id)) {
       reparents.set(next.id, { source: src, originalParent: String(prev.parentId) });
@@ -190,6 +287,7 @@ export function wireCanvasToCode(editor: Editor) {
 
   async function flush() {
     flushing = true;
+    await refreshSceneRoot();
     let refused = false;
     const check = (r: { ok: boolean; error?: string }) => {
       if (!r.ok) {
@@ -217,24 +315,41 @@ export function wireCanvasToCode(editor: Editor) {
       const rs = [...reorderParents];
       reorderParents.clear();
       for (const parentId of rs) {
-        const parent = editor.getShape(parentId as TLShapeId);
-        const psrc = metaFromShape(parent?.meta);
+        const psrc = managedParentSource(editor, parentId, sceneRoot);
         if (!psrc) continue;
         const keys = siblingKeys(editor, parentId, psrc.file);
         if (keys.join("|") === orderSnapshot.get(parentId) || keys.length < 2) continue;
         check(await reorderJsxChildren(psrc, keys));
       }
       orderSnapshot.clear();
-      // 4. Reparent into another frame.
+      // 4. Reparent (store parentId changes + geometry when tldraw keeps the old parent).
       const ms = [...reparents.entries()];
       reparents.clear();
+      const reparentedIds = new Set<TLShapeId>();
       for (const [id, { source, originalParent }] of ms) {
         const shape = editor.getShape(id);
         if (!shape || String(shape.parentId) === originalParent) continue;
-        const parentSrc = metaFromShape(editor.getShape(shape.parentId)?.meta);
-        if (parentSrc) check(await moveJsxToParent(source, parentSrc));
-        else refused = true;
+        const parentSrc = managedParentSource(editor, String(shape.parentId), sceneRoot);
+        if (parentSrc) {
+          check(await moveJsxToParent(source, parentSrc));
+          reparentedIds.add(id);
+        } else refused = true;
       }
+      if (sceneRoot) {
+        const geomCandidates = new Set<TLShapeId>([...geomCheck]);
+        geomCheck.clear();
+        for (const id of geomCandidates) {
+          if (reparentedIds.has(id)) continue;
+          const shape = editor.getShape(id);
+          const source = metaFromShape(shape?.meta);
+          if (!shape || !source) continue;
+          const outTarget = geometricMoveOutTarget(editor, shape, sceneRoot);
+          const inTarget = isPageParent(editor, String(shape.parentId)) ? geometricMoveInTarget(editor, shape) : undefined;
+          const target = outTarget ?? inTarget;
+          if (!target) continue;
+          check(await moveJsxToParent(source, target));
+        }
+      } else geomCheck.clear();
       // 5. New shapes from the default toolbar tools → JSX inserts.
       const cs = [...creates];
       creates.clear();
@@ -246,8 +361,11 @@ export function wireCanvasToCode(editor: Editor) {
         if (!props.rotation) delete props.rotation;
         if (props.opacity === 1) delete props.opacity;
         if (tag === "text" && !String(props.text ?? "").trim()) continue;
-        const parent = nearestManagedParent(editor, shape);
-        if (!parent) continue;
+        const parent = insertManagedParent(editor, shape, sceneRoot);
+        if (!parent) {
+          refused = true;
+          continue;
+        }
         const res = await insertJsxChild(parent, tag, props);
         check(res);
         if (res.ok) {

@@ -23,6 +23,26 @@ test("plan keys are file#id, parents first, repeated instances get ~n", () => {
   ]);
 });
 
+test("top-level layout siblings have null parentKey (page-level shapes)", () => {
+  const root: SolidrawNode = {
+    type: "container",
+    props: {},
+    parent: null,
+    children: [
+      el("rect", "0", "src/App.tsx"),
+      el("frame", "1", "src/App.tsx", [el("rect", "1.0")]),
+      el("text", "2", "src/App.tsx"),
+    ],
+  };
+  const plan = buildPlan(root);
+  expect(plan.filter((p) => !p.parentKey).map((p) => p.key)).toEqual([
+    "src/App.tsx#0",
+    "src/App.tsx#1",
+    "src/App.tsx#2",
+  ]);
+  expect(plan.find((p) => p.key === "src/App.tsx#1.0")?.parentKey).toBe("src/App.tsx#1");
+});
+
 test("same source → same keys (prop edits reuse every shape)", () => {
   const make = (x: number) => ({
     type: "container", props: {}, parent: null,
