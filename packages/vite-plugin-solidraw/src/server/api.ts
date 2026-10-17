@@ -1,14 +1,18 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { patchJsxAttribute } from "./patch-jsx.ts";
+import { ensureRefOnElement, patchArrowTerminal as patchArrowTerminalAst } from "./ref-jsx.ts";
 import {
   deleteJsxElement,
   insertJsxChild,
   moveJsxToParent,
   reorderJsxChildrenByKeys,
+  unwrapJsxGroup,
+  wrapJsxChildrenInGroup,
 } from "./jsx-structure.ts";
 import { commitSource, type BuildResult } from "./file-store.ts";
 import { resolveSceneRoot } from "./scene-root.ts";
+import { saveAssetFile } from "./save-asset.ts";
 
 type Req = Record<string, any>;
 export type ApiContext = { root: string; log: (msg: string) => void; onWrite?: (file: string) => void };
@@ -22,12 +26,17 @@ export function resolveInRoot(root: string, file: string): string {
   return full;
 }
 
-async function mutate(ctx: ApiContext, file: string, build: (current: string) => BuildResult & { line?: number; column?: number; stableId?: string }) {
+type MutateBuild = BuildResult & { line?: number; column?: number; stableId?: string; refName?: string };
+
+async function mutate(ctx: ApiContext, file: string, build: (current: string) => MutateBuild) {
   const full = resolveInRoot(ctx.root, file);
-  let meta: { line?: number; column?: number; stableId?: string } = {};
+  let meta: { line?: number; column?: number; stableId?: string; refName?: string } = {};
   const res = await commitSource(full, (cur) => {
     const r = build(cur);
-    if (r.ok) meta = { line: r.line, column: r.column, stableId: r.stableId };
+    if (r.ok) {
+      meta = { line: r.line, column: r.column, stableId: r.stableId };
+      if (r.refName) meta.refName = r.refName;
+    }
     return r;
   }, ctx.log);
   if (!res.ok) return { ok: false as const, error: res.error, locked: res.locked };
@@ -70,6 +79,35 @@ export const api = {
       return resolveSceneRoot(source);
     } catch (e) {
       return { ok: false, error: e instanceof Error ? e.message : String(e) };
+    }
+  },
+  wrapJsxChildrenInGroup(ctx: ApiContext, r: Req) {
+    return mutate(ctx, r.file, (cur) =>
+      wrapJsxChildrenInGroup(
+        cur,
+        r.parentLine,
+        r.parentColumn,
+        r.orderedChildStableIds ?? [],
+        r.groupProps ?? {},
+        r.parentStableId,
+      ) as never);
+  },
+  unwrapJsxGroup(ctx: ApiContext, r: Req) {
+    return mutate(ctx, r.file, (cur) => unwrapJsxGroup(cur, r.line, r.column, r.stableId) as never);
+  },
+  ensureRefOnShape(ctx: ApiContext, r: Req) {
+    return mutate(ctx, r.file, (cur) => ensureRefOnElement(cur, r.line, r.column, r.stableId) as never);
+  },
+  patchArrowTerminal(ctx: ApiContext, r: Req) {
+    return mutate(ctx, r.file, (cur) => patchArrowTerminalAst(cur, r.line, r.column, r.prop, r.value, r.stableId) as never);
+  },
+  async saveAsset(ctx: ApiContext, r: Req) {
+    try {
+      const out = await saveAssetFile(ctx.root, String(r.fileName ?? "paste.png"), String(r.data ?? ""));
+      ctx.onWrite?.(path.join(ctx.root, "public", "solidraw-assets"));
+      return { ok: true as const, ...out };
+    } catch (e) {
+      return { ok: false as const, error: e instanceof Error ? e.message : String(e) };
     }
   },
 };

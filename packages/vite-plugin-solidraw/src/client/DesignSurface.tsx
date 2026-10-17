@@ -1,5 +1,13 @@
 import { useEffect, useState } from "react";
-import { Tldraw, type Editor } from "tldraw";
+import {
+  AssetRecordType,
+  DEFAULT_SUPPORTED_IMAGE_TYPES,
+  DEFAULT_SUPPORT_VIDEO_TYPES,
+  getHashForBuffer,
+  getMediaAssetInfoPartial,
+  Tldraw,
+  type Editor,
+} from "tldraw";
 import {
   beginSuppressIncrementalSync,
   commitStructuralRemovals,
@@ -12,7 +20,6 @@ import {
   setEditor,
 } from "vite-plugin-solidraw/renderer";
 import { clearCanvasOrderSnapshot, wireCanvasToCode } from "./canvas-sync.ts";
-import { SolidrawRectUtil } from "./SolidrawRectUtil.tsx";
 import {
   exposeSolidrawSyncMetricsOnWindow,
   metrics,
@@ -29,8 +36,6 @@ export type SolidrawClientOptions = {
   sceneModuleUrl?: string;
   hot?: HotContext;
 };
-
-const SHAPE_UTILS = [SolidrawRectUtil];
 
 const errorStyle: React.CSSProperties = {
   position: "absolute",
@@ -114,25 +119,25 @@ export function DesignSurface({ options }: { options: SolidrawClientOptions }) {
     });
 
     const win = window as unknown as Record<string, unknown>;
+    const loadLatestScene = (cb: (Scene: () => unknown) => void) => {
+      if (options.loadScene) {
+        void options.loadScene(Date.now())
+          .then((mod) => cb((mod as { default: () => unknown }).default))
+          .catch((e) => {
+            console.error("[solidraw] scene reload failed", e);
+            setSceneError(e instanceof Error ? e.message : String(e));
+          });
+        return;
+      }
+      if (options.getScene) cb(options.getScene() as () => unknown);
+    };
     win.__solidrawRefreshScene = () => {
-      if (cancelled || !options.getScene) return;
-      hotRefreshEntryScene(() => options.getScene!() as () => unknown);
+      if (cancelled) return;
+      loadLatestScene((Scene) => hotRefreshEntryScene(() => Scene));
     };
     win.__solidrawHmrInvalidate = () => {
       if (cancelled) return;
-      if (options.getScene) {
-        fallbackRemount(() => options.getScene!() as () => unknown);
-        return;
-      }
-      void (options.loadScene ? options.loadScene(Date.now()) : resolveScene())
-        .then((res) => {
-          const Scene = typeof res === "function" ? res : (res as { default?: () => unknown }).default!;
-          fallbackRemount(() => Scene);
-        })
-        .catch((e) => {
-          console.error("[solidraw] fallback remount failed", e);
-          setSceneError(e instanceof Error ? e.message : String(e));
-        });
+      loadLatestScene((Scene) => fallbackRemount(() => Scene));
     };
 
     let lastEntryRefreshTs = -1;
@@ -147,12 +152,7 @@ export function DesignSurface({ options }: { options: SolidrawClientOptions }) {
         commitStructuralRemovals();
         clearCanvasOrderSnapshot();
       };
-      if (options.getScene) {
-        run(options.getScene() as () => unknown);
-        return;
-      }
-      if (!options.loadScene) return;
-      void options.loadScene(Date.now()).then((mod) => run(mod.default as () => unknown));
+      loadLatestScene((Scene) => run(Scene));
     };
     options.hot?.on("solidraw:scene-changed", (raw) => {
       const data = raw as {
@@ -161,6 +161,7 @@ export function DesignSurface({ options }: { options: SolidrawClientOptions }) {
         ts: number;
         entryHotRefresh?: boolean;
         entryOrderRefresh?: boolean;
+        sceneStructuralRefresh?: boolean;
       };
       metrics.sceneChangeEvents++;
       metrics.lastRevision = data.revision;
@@ -168,6 +169,14 @@ export function DesignSurface({ options }: { options: SolidrawClientOptions }) {
       metrics.lastBatchReasons = [];
       metrics.entryHotRefresh = !!data.entryHotRefresh;
       metrics.entryOrderRefresh = !!data.entryOrderRefresh;
+      metrics.sceneStructuralRefresh = !!data.sceneStructuralRefresh;
+      if (data.sceneStructuralRefresh) {
+        metrics.pendingStructuralRefreshTs = data.ts;
+        // Structural child-module edits (Showcase group wrap, etc.) use solid-refresh +
+        // canvas-sync / __solidrawRefreshScene — not a full entry loadScene here.
+        // Entry insert/delete/reorder is handled in vite:afterUpdate via entryHotRefresh /
+        // entryOrderRefresh when the entry file is in the HMR batch.
+      }
       if (sceneEntryRel && data.file === sceneEntryRel) {
         metrics.pendingEntryLoadTs = data.ts;
         if (data.entryHotRefresh || data.entryOrderRefresh) {
@@ -231,7 +240,6 @@ export function DesignSurface({ options }: { options: SolidrawClientOptions }) {
   return (
     <div style={{ position: "fixed", inset: 0 }}>
       <Tldraw
-        shapeUtils={SHAPE_UTILS}
         onMount={(ed) => {
           setEditor(ed);
           const win = window as unknown as Record<string, unknown>;
@@ -239,6 +247,25 @@ export function DesignSurface({ options }: { options: SolidrawClientOptions }) {
           win.__solidrawLastReconcile = getLastReconcileStats;
           exposeSolidrawSyncMetricsOnWindow();
           wireCanvasToCode(ed, sceneEntryRel);
+          ed.registerExternalAssetHandler("file", async ({ file, assetId: providedId }) => {
+            const isImage = (DEFAULT_SUPPORTED_IMAGE_TYPES as readonly string[]).includes(file.type);
+            const isVideo = (DEFAULT_SUPPORT_VIDEO_TYPES as readonly string[]).includes(file.type);
+            const buf = await file.arrayBuffer();
+            const bytes = new Uint8Array(buf);
+            let bin = "";
+            for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]!);
+            const res = await fetch("/__solidraw/api/saveAsset", {
+              method: "POST",
+              headers: { "content-type": "application/json" },
+              body: JSON.stringify({ fileName: file.name, data: btoa(bin) }),
+            });
+            const json = (await res.json()) as { ok?: boolean; src?: string };
+            if (!json.ok || !json.src) throw new Error("saveAsset failed");
+            const assetId = providedId ?? AssetRecordType.createId(getHashForBuffer(buf));
+            const partial = await getMediaAssetInfoPartial(file, assetId, isImage, isVideo);
+            partial.props.src = json.src;
+            return AssetRecordType.create(partial);
+          });
           ed.focus();
           setEd(ed);
         }}

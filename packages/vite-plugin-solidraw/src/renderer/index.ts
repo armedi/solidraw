@@ -8,7 +8,10 @@
  * when HMR invalidates a module.
  */
 import { createRenderer } from "solid-js/universal";
-import { getIndicesBetween, toRichText, type Editor, type IndexKey, type TLShape, type TLShapeId } from "tldraw";
+import { getIndicesBetween, type Editor, type IndexKey, type TLShape, type TLShapeId } from "tldraw";
+import { syncArrowBindings } from "./arrow-bindings.ts";
+import { ensureMediaAssetId } from "./media-asset.ts";
+import { shapeRecord as buildShapeRecord, signature } from "./shape-props.ts";
 import {
   buildPlan,
   contentSignature,
@@ -21,6 +24,7 @@ import {
   type ReconcileStats,
   type SolidrawNode,
 } from "./reconcile.ts";
+import { tagToTldrawType } from "../shared/shapes.ts";
 
 export type { ReconcileStats, SolidrawNode };
 export { buildPlan, shapeTypeForElement };
@@ -78,92 +82,78 @@ function emitStats(stats: ReconcileStats, reason: string) {
   for (const fn of listeners) fn(stats, reason);
 }
 
-function num(v: unknown, fallback: number) {
-  const n = Number(v);
-  return v == null || Number.isNaN(n) ? fallback : n;
-}
-
 export type ReconcileOptions = { preserveInstanceKeys?: boolean };
 
-function metaFor(entry: PlanEntry, existing?: TLShape, opts?: ReconcileOptions) {
-  const n = entry.node;
-  const [line, column] = String(n.props["data-solidraw-loc"] ?? "0:0").split(":").map(Number);
-  const prevKey = existing?.meta?.solidrawKey;
-  const keepKey = opts?.preserveInstanceKeys && typeof prevKey === "string" && prevKey;
-  return {
-    // On sibling reorders only: keep solidrawKey so selection/hit tests stay on the same shape.
-    solidrawKey: keepKey ? prevKey : entry.key,
-    solidrawStableId: entry.sourceId,
-    solidrawFile: entry.file,
-    solidrawLine: line || 0,
-    solidrawColumn: column || 0,
-    solidrawTag: n.type.toLowerCase(),
-    solidrawName: String(n.props.name ?? textOf(n) ?? ""),
-    solidrawRadius: num(n.props.r, 0),
-    solidrawSig: contentSignature(entry),
-  };
-}
-
 function shapeRecord(entry: PlanEntry, parentId: TLShapeId, existing?: TLShape, opts?: ReconcileOptions) {
-  const n = entry.node;
-  const p = n.props;
-  const type = shapeTypeForElement(n.type)!;
-  const prev =
-    existing && existing.type === type
-      ? (existing.props as Record<string, unknown>)
-      : ({} as Record<string, unknown>);
-  const base = {
-    type,
-    parentId,
-    x: num(p.x, 0),
-    y: num(p.y, 0),
-    rotation: num(p.rotation, 0) * (Math.PI / 180),
-    opacity: Math.max(0, Math.min(1, num(p.opacity, 1))),
-    meta: metaFor(entry, existing, opts),
-  };
-  let props: Record<string, unknown>;
-  if (type === "solidraw-rect") {
-    props = {
-      w: num(p.w ?? p.width, num(prev.w, 120)),
-      h: num(p.h ?? p.height, num(prev.h, 80)),
-      r: num(p.r, num(prev.r, 0)),
-      color: pick(p.color, COLORS, String(prev.color ?? "blue")),
-      fill: pick(p.fill, FILLS, String(prev.fill ?? "semi")),
-      dash: pick(p.dash ?? p.stroke, DASHES, String(prev.dash ?? "draw")),
-      size: pick(p.size, SIZES, String(prev.size ?? "m")),
-    };
-  } else if (type === "text") {
-    props = {
-      w: num(prev.w, 200),
-      autoSize: prev.autoSize !== false,
-      scale: num(prev.scale, 1),
-      richText: toRichText(textOf(n) || (existing ? "" : "Text")),
-      color: pick(p.color, COLORS, String(prev.color ?? "blue")),
-      size: pick(p.fontSize ?? p.size, SIZES, String(prev.size ?? "m")),
-      font: pick(p.font, FONTS, String(prev.font ?? "draw")),
-      textAlign: pick(p.textAlign, ALIGNS, String(prev.textAlign ?? "start")),
-    };
-  } else {
-    props = {
-      w: num(p.w ?? p.width, num(prev.w, 400)),
-      h: num(p.h ?? p.height, num(prev.h, 300)),
-      name: String(p.name ?? prev.name ?? "Frame"),
-      color: pick(p.color, COLORS, String(prev.color ?? "black")),
-    };
+  const raw = buildShapeRecord(entry, parentId, existing);
+  const { _sig: _s, _arrowTerminals: _a, ...rec } = raw as typeof raw & { _sig?: string; _arrowTerminals?: unknown };
+  if (opts?.preserveInstanceKeys && existing?.meta?.solidrawKey) {
+    rec.meta = { ...rec.meta, solidrawKey: existing.meta.solidrawKey as string };
   }
-  return { ...base, props };
+  return rec;
 }
 
-const COLORS = ["black", "grey", "light-violet", "violet", "blue", "light-blue", "yellow", "orange", "green", "light-green", "light-red", "red", "white"];
-const FILLS = ["none", "semi", "solid", "pattern", "fill"];
-const DASHES = ["draw", "solid", "dashed", "dotted"];
-const SIZES = ["s", "m", "l", "xl"];
-const FONTS = ["draw", "sans", "serif", "mono"];
-const ALIGNS = ["start", "middle", "end"];
+function typeOk(entry: PlanEntry, s: TLShape | undefined) {
+  if (!s) return false;
+  const want = tagToTldrawType(entry.node.type) ?? shapeTypeForElement(entry.node.type);
+  if (s.type === want) return true;
+  if (want === "geo" && s.type === "solidraw-rect") return true;
+  return false;
+}
 
-function pick(v: unknown, allowed: string[], fallback: string) {
-  const s = String(v ?? "");
-  return allowed.includes(s) ? s : fallback;
+function reconcileTypesCompatible(prevType: string, nextType: string) {
+  if (prevType === nextType) return true;
+  if (nextType === "geo" && prevType === "solidraw-rect") return false;
+  return false;
+}
+
+function propsForShapeUpdate(_prev: TLShape, recProps: Record<string, unknown>) {
+  return recProps;
+}
+
+type ShapeRec = {
+  type: string;
+  x: number;
+  y: number;
+  rotation: number;
+  opacity: number;
+  isLocked?: boolean;
+  props: Record<string, unknown>;
+  meta: Record<string, unknown>;
+};
+
+function attachMediaAssets(editor: Editor, rec: ShapeRec) {
+  if (rec.type !== "image" && rec.type !== "video") return;
+  const p = rec.props;
+  const jsxSrc = typeof p._jsxSrc === "string" ? p._jsxSrc : "";
+  delete p._jsxSrc;
+  if (jsxSrc) {
+    p.assetId = ensureMediaAssetId(editor, jsxSrc, Number(p.w), Number(p.h), rec.type);
+  }
+  p.url = typeof p.url === "string" ? p.url : "";
+  delete p.src;
+}
+
+/** Replace shape when tldraw would merge incompatible props across types (e.g. line.spline → geo). */
+function updateOrRecreateShape(editor: Editor, prev: TLShape, rec: ShapeRec): TLShapeId {
+  attachMediaAssets(editor, rec);
+  if (!reconcileTypesCompatible(prev.type, rec.type)) {
+    editor.deleteShapes([prev.id]);
+    const id = `shape:solidraw-${crypto.randomUUID()}` as TLShapeId;
+    editor.createShape({ id, ...rec } as never);
+    return id;
+  }
+  editor.updateShape({
+    id: prev.id,
+    type: rec.type,
+    x: rec.x,
+    y: rec.y,
+    rotation: rec.rotation,
+    opacity: rec.opacity,
+    props: propsForShapeUpdate(prev, rec.props),
+    meta: rec.meta,
+  } as never);
+  return prev.id;
 }
 
 function sameJson(a: unknown, b: unknown) {
@@ -348,21 +338,15 @@ function flushBatch(reason: string) {
         const cur = editor.getShape(prev.id)!;
         if (
           cur.x !== rec.x || cur.y !== rec.y || cur.rotation !== rec.rotation || cur.opacity !== rec.opacity ||
-          !sameJson(cur.props, rec.props) || !sameJson(cur.meta, rec.meta)
+          !sameJson(cur.props, rec.props) || !sameJson(cur.meta, rec.meta) ||
+          !reconcileTypesCompatible(prev.type, rec.type)
         ) {
-          editor.updateShape({
-            id: prev.id,
-            type: rec.type,
-            x: rec.x,
-            y: rec.y,
-            rotation: rec.rotation,
-            opacity: rec.opacity,
-            props: rec.props,
-            meta: rec.meta,
-          } as never);
-          stats.updated++;
+          const nextId = updateOrRecreateShape(editor, prev, rec as ShapeRec);
+          node.shapeId = nextId;
+          if (reconcileTypesCompatible(prev.type, rec.type)) stats.updated++;
+          else stats.created++;
         }
-        keyToShapeId.set(entry.key, prev.id);
+        keyToShapeId.set(entry.key, node.shapeId!);
       }
 
       for (const entry of insertedEntries) {
@@ -389,21 +373,13 @@ function flushBatch(reason: string) {
           const prev = editor.getShape(reused)!;
           const rec = shapeRecord(entry, parentId, prev);
           if (prev.parentId !== parentId) editor.reparentShapes([prev.id], parentId);
-          editor.updateShape({
-            id: reused,
-            type: rec.type,
-            x: rec.x,
-            y: rec.y,
-            rotation: rec.rotation,
-            opacity: rec.opacity,
-            props: rec.props,
-            meta: rec.meta,
-          } as never);
-          entry.node.shapeId = reused;
+          entry.node.shapeId = updateOrRecreateShape(editor, prev, rec as ShapeRec);
           stats.updated++;
         } else {
           const id = `shape:solidraw-${crypto.randomUUID()}` as TLShapeId;
-          editor.createShape({ id, ...shapeRecord(entry, parentId) } as never);
+          const rec = shapeRecord(entry, parentId) as ShapeRec;
+          attachMediaAssets(editor, rec);
+          editor.createShape({ id, ...rec } as never);
           entry.node.shapeId = id;
           stats.created++;
         }
@@ -450,6 +426,9 @@ function flushBatch(reason: string) {
         stats.reordered++;
       }
       if (reorderPageLevel) reorderShapeList(editor, topLevelLayoutShapeIds(root), stats);
+      if (insertedEntries.some((e) => tagToTldrawType(e.node.type) === "arrow")) {
+        syncArrowBindings(editor, insertedEntries, keyToShapeId);
+      }
     }, { history: "ignore" });
   });
 
@@ -475,8 +454,6 @@ export function reconcile(reason = "manual", opts?: ReconcileOptions): Reconcile
     matched.set(entry, shape);
     existing.delete(String(shape.meta?.solidrawKey));
   };
-  const typeOk = (entry: PlanEntry, s: TLShape | undefined) => !!s && s.type === shapeTypeForElement(entry.node.type);
-
   for (const entry of plan) {
     const prev = existing.get(entry.key);
     if (typeOk(entry, prev) && prev!.meta?.solidrawSig === contentSignature(entry)) take(entry, prev!);
@@ -517,24 +494,22 @@ export function reconcile(reason = "manual", opts?: ReconcileOptions): Reconcile
           const cur = editor.getShape(prev.id)!;
           if (
             cur.x !== rec.x || cur.y !== rec.y || cur.rotation !== rec.rotation || cur.opacity !== rec.opacity ||
-            !sameJson(cur.props, rec.props) || !sameJson(cur.meta, rec.meta)
+            cur.isLocked !== rec.isLocked ||
+            !sameJson(cur.props, rec.props) || !sameJson(cur.meta, rec.meta) ||
+            !reconcileTypesCompatible(prev.type, rec.type)
           ) {
-            editor.updateShape({
-              id: prev.id,
-              type: rec.type,
-              x: rec.x,
-              y: rec.y,
-              rotation: rec.rotation,
-              opacity: rec.opacity,
-              props: rec.props,
-              meta: rec.meta,
-            } as never);
-            stats.updated++;
+            const compatible = reconcileTypesCompatible(prev.type, rec.type);
+            entry.node.shapeId = updateOrRecreateShape(editor, prev, rec as ShapeRec);
+            if (compatible) stats.updated++;
+            else stats.created++;
+          } else {
+            entry.node.shapeId = prev.id;
           }
-          entry.node.shapeId = prev.id;
         } else {
           const id = `shape:solidraw-${crypto.randomUUID()}` as TLShapeId;
-          editor.createShape({ id, ...shapeRecord(entry, parentId, undefined, opts) } as never);
+          const rec = shapeRecord(entry, parentId, undefined, opts) as ShapeRec;
+          attachMediaAssets(editor, rec);
+          editor.createShape({ id, ...rec } as never);
           entry.node.shapeId = id;
           stats.created++;
         }
@@ -557,6 +532,7 @@ export function reconcile(reason = "manual", opts?: ReconcileOptions): Reconcile
         }
         reorderShapeList(editor, ids, stats);
       }
+      syncArrowBindings(editor, plan, keyToShapeId);
     }, { history: "ignore" });
   });
 

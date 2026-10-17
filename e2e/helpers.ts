@@ -35,7 +35,7 @@ export async function shapes(page: Page): Promise<Record<string, ShapeInfo>> {
       const key = s.meta?.solidrawKey;
       if (!key) continue;
       const text = s.props.richText
-        ? (s.props.richText.content ?? []).flatMap((b: any) => (b.content ?? []).map((c: any) => c.text)).join("\n")
+        ? (s.props.richText.content ?? []).flatMap((b: any) => (b.content ?? []).map((c: any) => c.text)).join("")
         : undefined;
       out[key] = { id: s.id, type: s.type, x: s.x, y: s.y, w: s.props.w, h: s.props.h, text, color: s.props.color };
     }
@@ -101,7 +101,20 @@ export function ids(all: Record<string, ShapeInfo>) {
   return Object.fromEntries(Object.entries(all).map(([k, v]) => [k, v.id]));
 }
 
-/** Screen-space center of the shape rendered for a given element key. */
+/** PR #4 focus path so tldraw hotkeys-js receives Playwright key presses. */
+export async function focusTldrawApplication(
+  page: Page,
+  click?: { x: number; y: number },
+  opts?: { escape?: boolean },
+) {
+  if (opts?.escape !== false) await page.keyboard.press("Escape");
+  if (click) await page.mouse.click(click.x, click.y);
+  await page.evaluate(() => {
+    (window as any).__solidrawEditor.focus();
+  });
+  return page.getByRole("application", { name: "tldraw" });
+}
+
 export function center(page: Page, key: string): Promise<{ x: number; y: number }> {
   return page.evaluate((k) => {
     const ed = (window as any).__solidrawEditor;

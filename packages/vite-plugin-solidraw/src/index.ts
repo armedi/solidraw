@@ -246,13 +246,14 @@ if (import.meta.hot) {
         layout.count === prevLayout.count &&
         layout.slots !== prevLayout.slots &&
         layout.slotSet === prevLayout.slotSet;
+      const sceneStructuralRefresh = !!prevLayout && layout.count !== prevLayout.count;
 
       revision++;
       const ts = Date.now();
       server.ws.send({
         type: "custom",
         event: "solidraw:scene-changed",
-        data: { revision, ts, file: rel, entryHotRefresh, entryOrderRefresh },
+        data: { revision, ts, file: rel, entryHotRefresh, entryOrderRefresh, sceneStructuralRefresh },
       });
       // Parse/dedupe handled here; still return modules so solid-refresh can run.
       return hmr.modules;

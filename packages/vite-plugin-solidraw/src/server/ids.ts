@@ -10,7 +10,9 @@
  * `{Name}.0`, `{Name}.0.1`, … so their ids stay stable when unrelated
  * components change.
  */
-export const LAYOUT_TAGS = new Set(["frame", "rect", "text"]);
+import { LAYOUT_TAGS as ALL_LAYOUT_TAGS } from "../shared/shapes.ts";
+
+export const LAYOUT_TAGS = ALL_LAYOUT_TAGS;
 /** Optional explicit override a user may write by hand; never auto-inserted. */
 export const SOLIDRAW_ID_ATTR = "data-solidraw-id";
 
