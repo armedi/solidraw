@@ -19,6 +19,7 @@ import {
   patchArrowTerminal,
   patchJsx,
   reorderJsxChildren,
+  resolveSceneRoot,
   unwrapJsxGroup,
   wrapJsxChildrenInGroup,
   type PatchProps,
@@ -76,6 +77,9 @@ function filterPatchProps(shape: TLShape, changed: PatchProps): PatchProps {
     const out = { ...changed };
     delete out.start;
     delete out.end;
+    delete out.x;
+    delete out.y;
+    delete out.rotation;
     return out;
   }
   return changed;
@@ -96,17 +100,33 @@ function siblingKeys(editor: Editor, parentId: string, file: string): string[] {
     .map((s) => String(s.meta!.solidrawStableId));
 }
 
-function nearestManagedParent(editor: Editor, shape: TLShape) {
+function isPageParent(editor: Editor, parentId: string) {
+  return String(parentId) === String(editor.getCurrentPageId());
+}
+
+/** JSX parent for a tldraw parent id (page → scene root, else nearest managed frame/group ancestor). */
+function managedParentSource(
+  editor: Editor,
+  parentId: string,
+  sceneRoot: SolidrawSource | null,
+): SolidrawSource | undefined {
+  if (isPageParent(editor, parentId)) return sceneRoot ?? undefined;
+  const parent = editor.getShape(parentId as TLShapeId);
+  return metaFromShape(parent?.meta);
+}
+
+/** Follow tldraw `parentId` to the managed JSX parent (respect page-level shapes). */
+function nearestManagedParent(editor: Editor, shape: TLShape, sceneRoot: SolidrawSource | null) {
+  if (isPageParent(editor, String(shape.parentId))) return sceneRoot ?? undefined;
   let pid = shape.parentId;
-  while (pid) {
+  while (pid && !isPageParent(editor, String(pid))) {
     const p = editor.getShape(pid);
     if (!p) break;
     const src = metaFromShape(p.meta);
     if (src) return src;
     pid = p.parentId;
   }
-  const root = editor.getCurrentPageShapes().find((s) => s.meta?.solidrawTag === "frame" && s.parentId === editor.getCurrentPageId());
-  return metaFromShape(root?.meta);
+  return undefined;
 }
 
 function stripDuplicateMeta(editor: Editor, shape: TLShape) {
@@ -125,7 +145,20 @@ export function clearCanvasOrderSnapshot() {
   clearOrderSnapshotHook?.();
 }
 
-export function wireCanvasToCode(editor: Editor) {
+export function wireCanvasToCode(editor: Editor, entryFile: string | null) {
+  let sceneRoot: SolidrawSource | null = null;
+  const refreshSceneRoot = async () => {
+    if (!entryFile) {
+      sceneRoot = null;
+      return;
+    }
+    const rel = entryFile.replace(/^\//, "");
+    const r = await resolveSceneRoot(rel);
+    if (r.ok && r.line != null && r.column != null) {
+      sceneRoot = { file: rel, line: r.line, column: r.column, stableId: r.stableId ?? "__root__" };
+    }
+  };
+  void refreshSceneRoot();
   const patches = new Map<TLShapeId, { source: SolidrawSource; original: PatchProps }>();
   const creates = new Set<TLShapeId>();
   const deletes = new Map<TLShapeId, SolidrawSource>();
@@ -155,14 +188,17 @@ export function wireCanvasToCode(editor: Editor) {
   const orderSnapshot = new Map<string, string>();
   clearOrderSnapshotHook = () => orderSnapshot.clear();
   const snapshotOrder = (parentId: string) => {
-    const parent = editor.getShape(parentId as TLShapeId);
-    const file = String(parent?.meta?.solidrawFile ?? "");
+    const psrc = managedParentSource(editor, parentId, sceneRoot);
+    const file = psrc?.file ?? String(editor.getShape(parentId as TLShapeId)?.meta?.solidrawFile ?? "");
     orderSnapshot.set(parentId, siblingKeys(editor, parentId, file).join("|"));
   };
   const isUserEdit = (source: string) => source !== "remote";
 
   onReconcile((_stats, reason) => {
-    if (reason === "mount" || reason === "fallback") orderSnapshot.clear();
+    if (reason === "mount" || reason === "fallback") {
+      orderSnapshot.clear();
+      void refreshSceneRoot();
+    }
     if (selectAfterReconcile) {
       const target = editor.getCurrentPageShapes().find((s) => s.meta?.solidrawKey === selectAfterReconcile);
       if (target) {
@@ -278,6 +314,7 @@ export function wireCanvasToCode(editor: Editor) {
 
   async function flush() {
     flushing = true;
+    await refreshSceneRoot();
     let refused = false;
     let structuralApplied = false;
     const check = (r: { ok: boolean; error?: string }) => {
@@ -327,6 +364,26 @@ export function wireCanvasToCode(editor: Editor) {
         }
       };
 
+      const ms = [...reparents.entries()];
+      reparents.clear();
+      const reparentedThisFlush = new Set<TLShapeId>();
+      for (const [id, { source, originalParent }] of ms) {
+        if (skipReparent.has(id)) continue;
+        const shape = editor.getShape(id);
+        if (!shape || String(shape.parentId) === originalParent) continue;
+        const parentShape = editor.getShape(shape.parentId);
+        if (parentShape?.type === "group" && !metaFromShape(parentShape.meta)) continue;
+        const parentSrc = managedParentSource(editor, String(shape.parentId), sceneRoot);
+        if (parentSrc) {
+          check(await moveJsxToParent(source, parentSrc));
+          reparentedThisFlush.add(id);
+        } else refused = true;
+      }
+
+      const bd = [...bindingDirty];
+      bindingDirty.clear();
+      await flushArrowBindings(bd);
+
       const ps = [...patches.entries()];
       patches.clear();
       for (const [id, { source, original }] of ps) {
@@ -339,10 +396,6 @@ export function wireCanvasToCode(editor: Editor) {
         if (Object.keys(filtered).length) check(await patchJsx(source, filtered));
       }
 
-      const bd = [...bindingDirty];
-      bindingDirty.clear();
-      await flushArrowBindings(bd);
-
       const ds = [...deletes.values()];
       deletes.clear();
       for (const src of ds) check(await deleteJsxElement(src));
@@ -350,27 +403,13 @@ export function wireCanvasToCode(editor: Editor) {
       const rs = [...reorderParents];
       reorderParents.clear();
       for (const parentId of rs) {
-        const parent = editor.getShape(parentId as TLShapeId);
-        const psrc = metaFromShape(parent?.meta);
+        const psrc = managedParentSource(editor, parentId, sceneRoot);
         if (!psrc) continue;
         const keys = siblingKeys(editor, parentId, psrc.file);
         if (keys.join("|") === orderSnapshot.get(parentId) || keys.length < 2) continue;
         check(await reorderJsxChildren(psrc, keys));
       }
       orderSnapshot.clear();
-
-      const ms = [...reparents.entries()];
-      reparents.clear();
-      for (const [id, { source, originalParent }] of ms) {
-        if (skipReparent.has(id)) continue;
-        const shape = editor.getShape(id);
-        if (!shape || String(shape.parentId) === originalParent) continue;
-        const parentShape = editor.getShape(shape.parentId);
-        if (parentShape?.type === "group" && !metaFromShape(parentShape.meta)) continue;
-        const parentSrc = metaFromShape(parentShape?.meta);
-        if (parentSrc) check(await moveJsxToParent(source, parentSrc));
-        else refused = true;
-      }
 
       const cs = [...creates];
       creates.clear();
@@ -391,7 +430,7 @@ export function wireCanvasToCode(editor: Editor) {
             delete props[k];
           }
         }
-        const parent = nearestManagedParent(editor, shape);
+        const parent = nearestManagedParent(editor, shape, sceneRoot);
         if (!parent) {
           refused = true;
           console.warn("[solidraw] insert skipped: no managed parent for new", tag, shape.id);
@@ -435,7 +474,7 @@ export function wireCanvasToCode(editor: Editor) {
           schedule(120);
           continue;
         }
-        const parentSrc = nearestManagedParent(editor, managed[0]!);
+        const parentSrc = nearestManagedParent(editor, managed[0]!, sceneRoot);
         if (!parentSrc) {
           groupWraps.add(gid);
           schedule(120);

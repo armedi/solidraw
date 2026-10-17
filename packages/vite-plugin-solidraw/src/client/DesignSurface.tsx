@@ -57,6 +57,7 @@ const errorStyle: React.CSSProperties = {
 export function DesignSurface({ options }: { options: SolidrawClientOptions }) {
   const [editor, setEd] = useState<Editor | null>(null);
   const [sceneError, setSceneError] = useState<string | null>(null);
+  const sceneEntryRel = options.sceneModuleUrl?.replace(/^\//, "") ?? null;
 
   useEffect(() => {
     if (!editor) return;
@@ -139,7 +140,6 @@ export function DesignSurface({ options }: { options: SolidrawClientOptions }) {
       loadLatestScene((Scene) => fallbackRemount(() => Scene));
     };
 
-    const sceneEntryRel = options.sceneModuleUrl?.replace(/^\//, "") ?? null;
     let lastEntryRefreshTs = -1;
     let entryIncrementalSuppressed = false;
     const applyEntrySceneRefresh = (ts: number, preserveInstanceKeys: boolean) => {
@@ -246,7 +246,7 @@ export function DesignSurface({ options }: { options: SolidrawClientOptions }) {
           win.__solidrawEditor = ed;
           win.__solidrawLastReconcile = getLastReconcileStats;
           exposeSolidrawSyncMetricsOnWindow();
-          wireCanvasToCode(ed);
+          wireCanvasToCode(ed, sceneEntryRel);
           ed.registerExternalAssetHandler("file", async ({ file, assetId: providedId }) => {
             const isImage = (DEFAULT_SUPPORTED_IMAGE_TYPES as readonly string[]).includes(file.type);
             const isVideo = (DEFAULT_SUPPORT_VIDEO_TYPES as readonly string[]).includes(file.type);

@@ -177,6 +177,22 @@ function parentShapeId(node: SolidrawNode, pageId: TLShapeId, keyToShapeId: Map<
   return layoutParent.shapeId ?? pageId;
 }
 
+function topLevelLayoutShapeIds(root: SolidrawNode): TLShapeId[] {
+  return buildPlan(root)
+    .filter((e) => !e.parentKey && e.node.shapeId)
+    .map((e) => e.node.shapeId!);
+}
+
+function reorderShapeList(editor: Editor, ids: TLShapeId[], stats: ReconcileStats) {
+  if (ids.length < 2) return;
+  const shapes = ids.map((id) => editor.getShape(id)!).filter(Boolean);
+  const sorted = [...shapes].sort((a, b) => (a.index < b.index ? -1 : a.index > b.index ? 1 : 0));
+  if (sorted.every((s, i) => s.id === shapes[i].id)) return;
+  const indices = getIndicesBetween(undefined, undefined, shapes.length) as IndexKey[];
+  editor.updateShapes(shapes.map((s, i) => ({ id: s.id, type: s.type, index: indices[i] })) as never);
+  stats.reordered++;
+}
+
 function trackStructural(parent: SolidrawNode, node: SolidrawNode, kind: "insert" | "remove") {
   if (incrementalSyncPaused()) return;
   if (shapeTypeForElement(node.type)) {
@@ -370,9 +386,13 @@ function flushBatch(reason: string) {
         keyToShapeId.set(entry.key, entry.node.shapeId!);
       }
 
+      let reorderPageLevel = false;
       const orderParents = new Set<SolidrawNode>();
       for (const p of touchedParents) {
-        if (p === root) continue;
+        if (p === root) {
+          reorderPageLevel = true;
+          continue;
+        }
         if (shapeTypeForElement(p.type)) orderParents.add(p);
         else {
           const lp = layoutParentNode(p);
@@ -405,6 +425,7 @@ function flushBatch(reason: string) {
         editor.updateShapes(shapes.map((s, i) => ({ id: s.id, type: s.type, index: indices[i] })) as never);
         stats.reordered++;
       }
+      if (reorderPageLevel) reorderShapeList(editor, topLevelLayoutShapeIds(root), stats);
       if (insertedEntries.some((e) => tagToTldrawType(e.node.type) === "arrow")) {
         syncArrowBindings(editor, insertedEntries, keyToShapeId);
       }
@@ -504,13 +525,12 @@ export function reconcile(reason = "manual", opts?: ReconcileOptions): Reconcile
         stats.deleted += orphans.length;
       }
 
-      for (const [, ids] of childrenOf) {
-        const shapes = ids.map((id) => editor.getShape(id)!).filter(Boolean);
-        const sorted = [...shapes].sort((a, b) => (a.index < b.index ? -1 : a.index > b.index ? 1 : 0));
-        if (sorted.every((s, i) => s.id === shapes[i].id)) continue;
-        const indices = getIndicesBetween(undefined, undefined, shapes.length) as IndexKey[];
-        editor.updateShapes(shapes.map((s, i) => ({ id: s.id, type: s.type, index: indices[i] })) as never);
-        stats.reordered++;
+      for (const [parentId, ids] of childrenOf) {
+        if (String(parentId) === String(pageId)) {
+          reorderShapeList(editor, topLevelLayoutShapeIds(container!), stats);
+          continue;
+        }
+        reorderShapeList(editor, ids, stats);
       }
       syncArrowBindings(editor, plan, keyToShapeId);
     }, { history: "ignore" });
@@ -559,6 +579,7 @@ export function syncLayoutOrderFromTree(reason = "hmr"): ReconcileStats | null {
         editor.updateShapes(shapes.map((s, i) => ({ id: s.id, type: s.type, index: indices[i] })) as never);
         stats.reordered++;
       }
+      reorderShapeList(editor, topLevelLayoutShapeIds(root), stats);
     }, { history: "ignore" });
   });
   emitStats(stats, reason);

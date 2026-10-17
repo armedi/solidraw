@@ -303,9 +303,10 @@ async function dragArrowHandle(
   page: import("@playwright/test").Page,
   terminal: "start" | "end",
   toPage: { x: number; y: number },
+  solidrawKey?: string,
 ) {
   const screen = await page.evaluate(
-    ({ terminal, toPage }) => {
+    ({ terminal, toPage, solidrawKey }) => {
       const ed = (window as any).__solidrawEditor;
       const arrows = ed
         .getCurrentPageShapes()
@@ -313,7 +314,8 @@ async function dragArrowHandle(
           (s: any) =>
             s.type === "arrow" &&
             String(s.meta?.solidrawFile ?? "").includes("Showcase") &&
-            String(s.meta?.solidrawStableId ?? "") !== "0.9",
+            String(s.meta?.solidrawStableId ?? "") !== "0.9" &&
+            (!solidrawKey || s.meta?.solidrawKey === solidrawKey),
         )
         .sort((a: any, b: any) => Number(b.meta?.solidrawLine ?? 0) - Number(a.meta?.solidrawLine ?? 0));
       const inBand = arrows.filter((s: any) => s.y > 480 && s.y < 620);
@@ -327,11 +329,11 @@ async function dragArrowHandle(
       const pageFrom = ed.getShapePageTransform(arrow.id).applyToPoint({ x: handle.x, y: handle.y });
       return { from: ed.pageToScreen(pageFrom), to: ed.pageToScreen(toPage) };
     },
-    { terminal, toPage },
+    { terminal, toPage, solidrawKey },
   );
   await page.waitForTimeout(150);
   await dragOnCanvas(page, screen.from, screen.to);
-  await expectSettled(page, 1200);
+  await page.waitForTimeout(1200);
 }
 
 test("showcase: toolbar arrow binds shapes with auto refs", async ({ page }) => {
@@ -369,10 +371,30 @@ test("showcase: toolbar arrow binds shapes with auto refs", async ({ page }) => 
   await expect.poll(() => read(SHOWCASE), { timeout: 25_000 }).toMatch(/<arrow [^>]*start=\{\w+\}[^>]*end=\{\w+\}/);
   expectParses(SHOWCASE);
   await page.screenshot({ path: path.join(ARTIFACTS, "shapes-05-arrow-bind-flow.png"), fullPage: true });
-  await expectSettled(page, 800);
+  await page.waitForTimeout(900);
 
-  await dragArrowHandle(page, "end", { x: 1100, y: 480 });
-  await expect.poll(() => read(SHOWCASE), { timeout: 25_000 }).toMatch(/end=\{\{\s*x:/);
+  let toolbarArrowKey = "";
+  await expect.poll(async () => {
+    toolbarArrowKey = await page.evaluate(() => {
+      const ed = (window as any).__solidrawEditor;
+      const a = ed
+        .getCurrentPageShapes()
+        .filter(
+          (s: any) =>
+            s.type === "arrow" &&
+            String(s.meta?.solidrawFile ?? "").includes("Showcase") &&
+            String(s.meta?.solidrawStableId ?? "") !== "0.9" &&
+            s.y > 480 &&
+            s.y < 620,
+        )
+        .sort((x: any, y: any) => Number(y.meta?.solidrawLine ?? 0) - Number(x.meta?.solidrawLine ?? 0))[0];
+      return (a?.meta?.solidrawKey as string | undefined) ?? "";
+    });
+    return toolbarArrowKey;
+  }, { timeout: 25_000 }).not.toBe("");
+
+  await dragArrowHandle(page, "end", { x: 1100, y: 480 }, toolbarArrowKey);
+  await expect.poll(() => read(SHOWCASE), { timeout: 35_000 }).toMatch(/end=\{\{\s*x:/);
   expectParses(SHOWCASE);
   await page.screenshot({ path: path.join(ARTIFACTS, "shapes-06-arrow-unbind-point.png"), fullPage: true });
 

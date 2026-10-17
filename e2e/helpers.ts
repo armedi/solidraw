@@ -123,3 +123,30 @@ export function center(page: Page, key: string): Promise<{ x: number; y: number 
     return ed.pageToScreen({ x: b.x + b.w / 2, y: b.y + b.h / 2 });
   }, key);
 }
+
+async function canvasBox(page: Page) {
+  const canvas = page.getByTestId("canvas");
+  const box = await canvas.boundingBox();
+  if (!box) throw new Error("tldraw canvas not found");
+  return { canvas, box };
+}
+
+/** Drag using canvas-local hover so long moves stay tracked by tldraw. */
+export async function dragOnCanvas(
+  page: Page,
+  fromScreen: { x: number; y: number },
+  toScreen: { x: number; y: number },
+) {
+  const { canvas, box } = await canvasBox(page);
+  const from = { x: fromScreen.x - box.x, y: fromScreen.y - box.y };
+  const to = { x: toScreen.x - box.x, y: toScreen.y - box.y };
+  await canvas.hover({ position: from });
+  await page.waitForTimeout(80);
+  await page.mouse.down();
+  for (let i = 1; i <= 24; i++) {
+    const p = { x: from.x + ((to.x - from.x) * i) / 24, y: from.y + ((to.y - from.y) * i) / 24 };
+    await canvas.hover({ position: p });
+    await page.mouse.move(box.x + p.x, box.y + p.y);
+  }
+  await page.mouse.up();
+}
