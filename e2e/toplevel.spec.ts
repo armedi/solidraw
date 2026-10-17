@@ -6,12 +6,6 @@ import {
 
 const TOP_LEVEL = read(path.join(path.dirname(APP), "TopLevelApp.tsx"));
 const FRAMELESS = read(path.join(path.dirname(APP), "FramelessApp.tsx"));
-/** Violet page-level rect centered over Inner frame (move-into e2e). */
-const TOP_LEVEL_MOVE_IN = TOP_LEVEL.replace(
-  "x={620} y={400}",
-  "x={200} y={90}",
-);
-
 let appOriginal = "";
 
 test.beforeAll(() => {
@@ -40,8 +34,7 @@ test("renders top-level shapes from a fragment root entry", async ({ page }) => 
   await expectNoReload(page, loads);
 });
 
-// Covered by scene-root Vitest (insert wraps a lone frame); tldraw parent assignment varies in CI.
-test.skip("drawing on empty page area inserts root-level JSX (wraps lone frame when needed)", async ({ page }) => {
+test("drawing on empty page area inserts root-level JSX (wraps lone frame when needed)", async ({ page }) => {
   save(APP, appOriginal);
   const loads = await openEditor(page);
   const before = await shapes(page);
@@ -110,22 +103,50 @@ test("moving a shape out of a frame to the page moves JSX to the scene root", as
 });
 
 test("moving a page-level shape into a frame nests its JSX under that frame", async ({ page }) => {
-  save(APP, TOP_LEVEL_MOVE_IN);
+  save(APP, TOP_LEVEL);
   const loads = await openEditor(page);
   const key = "src/App.tsx#1";
-  const c = await center(page, key);
+  const dragPts = await page.evaluate((k) => {
+    const ed = (window as any).__solidrawEditor;
+    const zoom = ed.getZoomLevel();
+    const s = ed.getCurrentPageShapes().find((sh: any) => sh.meta?.solidrawKey === k);
+    const inner = ed.getCurrentPageShapes().find((sh: any) => sh.meta?.solidrawKey === "src/App.tsx#0");
+    const sb = ed.getShapePageBounds(s.id);
+    const ib = ed.getShapePageBounds(inner.id);
+    const fromPage = { x: sb.x + sb.w / 2, y: sb.y + sb.h / 2 };
+    const toPage = { x: ib.x + ib.w / 2, y: ib.y + ib.h / 2 };
+    const from = ed.pageToScreen(fromPage);
+    return {
+      from,
+      to: {
+        x: from.x + (toPage.x - fromPage.x) * zoom,
+        y: from.y + (toPage.y - fromPage.y) * zoom,
+      },
+    };
+  }, key);
   await page.evaluate((k) => {
     const ed = (window as any).__solidrawEditor;
     const s = ed.getCurrentPageShapes().find((sh: any) => sh.meta?.solidrawKey === k);
     ed.select(s.id);
   }, key);
-  await expect(page.getByTestId("style.panel")).toBeVisible();
-  await expect.poll(async () => (await shapes(page))[key]?.color).toBe("violet");
-  await page.getByTestId("style.color.green").click();
-  await expect.poll(() => read(APP), { timeout: 10_000 }).toContain('color="green"');
-  await expect.poll(() => read(APP), { timeout: 15_000 }).toMatch(/<frame name="Inner"[\s\S]*w=\{160\} h=\{100\}/);
+  await drag(page, dragPts.from, dragPts.to);
+  await expect.poll(
+    () =>
+      page.evaluate(() => {
+        const ed = (window as any).__solidrawEditor;
+        const s = ed.getCurrentPageShapes().find((sh: any) => sh.meta?.solidrawKey === "src/App.tsx#1");
+        const inner = ed.getCurrentPageShapes().find((sh: any) => sh.meta?.solidrawKey === "src/App.tsx#0");
+        return !!(inner && s && String(s.parentId) === String(inner.id));
+      }),
+    { timeout: 15_000 },
+  ).toBe(true);
+  await expect.poll(() => {
+    const block = read(APP).match(/<frame name="Inner"[\s\S]*?<\/frame>/)?.[0] ?? "";
+    return block.includes('color="violet"') && block.includes("w={160}");
+  }, { timeout: 15_000 }).toBe(true);
   const frameBlock = expectParses(APP).match(/<frame name="Inner"[\s\S]*?<\/frame>/)?.[0] ?? "";
-  expect(frameBlock).toMatch(/w=\{160\} h=\{100\}[\s\S]*color="green"/);
+  expect(frameBlock).toMatch(/w=\{160\} h=\{100\}[\s\S]*color="violet"/);
+  expect(read(APP)).not.toMatch(/<>[\s\S]*<rect[^>]*x=\{200\}[^>]*color="violet"/);
   await page.screenshot({ path: path.join(ARTIFACTS, "toplevel-04-move-into-frame.png") });
   await expectNoReload(page, loads);
 });

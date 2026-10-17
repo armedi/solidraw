@@ -77,6 +77,9 @@ function filterPatchProps(shape: TLShape, changed: PatchProps): PatchProps {
     const out = { ...changed };
     delete out.start;
     delete out.end;
+    delete out.x;
+    delete out.y;
+    delete out.rotation;
     return out;
   }
   return changed;
@@ -361,6 +364,26 @@ export function wireCanvasToCode(editor: Editor, entryFile: string | null) {
         }
       };
 
+      const ms = [...reparents.entries()];
+      reparents.clear();
+      const reparentedThisFlush = new Set<TLShapeId>();
+      for (const [id, { source, originalParent }] of ms) {
+        if (skipReparent.has(id)) continue;
+        const shape = editor.getShape(id);
+        if (!shape || String(shape.parentId) === originalParent) continue;
+        const parentShape = editor.getShape(shape.parentId);
+        if (parentShape?.type === "group" && !metaFromShape(parentShape.meta)) continue;
+        const parentSrc = managedParentSource(editor, String(shape.parentId), sceneRoot);
+        if (parentSrc) {
+          check(await moveJsxToParent(source, parentSrc));
+          reparentedThisFlush.add(id);
+        } else refused = true;
+      }
+
+      const bd = [...bindingDirty];
+      bindingDirty.clear();
+      await flushArrowBindings(bd);
+
       const ps = [...patches.entries()];
       patches.clear();
       for (const [id, { source, original }] of ps) {
@@ -372,10 +395,6 @@ export function wireCanvasToCode(editor: Editor, entryFile: string | null) {
         const filtered = filterPatchProps(shape, changed);
         if (Object.keys(filtered).length) check(await patchJsx(source, filtered));
       }
-
-      const bd = [...bindingDirty];
-      bindingDirty.clear();
-      await flushArrowBindings(bd);
 
       const ds = [...deletes.values()];
       deletes.clear();
@@ -391,19 +410,6 @@ export function wireCanvasToCode(editor: Editor, entryFile: string | null) {
         check(await reorderJsxChildren(psrc, keys));
       }
       orderSnapshot.clear();
-
-      const ms = [...reparents.entries()];
-      reparents.clear();
-      for (const [id, { source, originalParent }] of ms) {
-        if (skipReparent.has(id)) continue;
-        const shape = editor.getShape(id);
-        if (!shape || String(shape.parentId) === originalParent) continue;
-        const parentShape = editor.getShape(shape.parentId);
-        if (parentShape?.type === "group" && !metaFromShape(parentShape.meta)) continue;
-        const parentSrc = managedParentSource(editor, String(shape.parentId), sceneRoot);
-        if (parentSrc) check(await moveJsxToParent(source, parentSrc));
-        else refused = true;
-      }
 
       const cs = [...creates];
       creates.clear();
