@@ -10,6 +10,7 @@ export default function App() {
         <rect x={80} y={100} w={200} h={110} color="blue" fill="semi" />
         <text x={222.26} y={322.9} text="Hello SolidDraw" />
         <Badge />
+        <Counter />
       </frame>
       <Counter />
       <Showcase />
