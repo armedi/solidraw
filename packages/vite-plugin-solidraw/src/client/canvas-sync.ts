@@ -170,18 +170,57 @@ export function wireCanvasToCode(editor: Editor, entryFile: string | null) {
   const pendingUnwrap = new Map<TLShapeId, SolidrawSource>();
   let selectAfterReconcile: string | null = null;
   /** Provisional tldraw shapes to remove once the JSX-driven shape exists (avoids flash/disappear on HMR lag). */
-  const pendingProvisionalDelete = new Map<TLShapeId, string>();
+  const PROVISIONAL_MAX_MS = 8000;
+  const pendingProvisionalDelete = new Map<TLShapeId, { expectKey: string; since: number }>();
+  let provisionalSweepTimer: ReturnType<typeof setInterval> | null = null;
   let timer: ReturnType<typeof setTimeout> | null = null;
   let flushing = false;
 
+  const stopProvisionalSweepIfEmpty = () => {
+    if (pendingProvisionalDelete.size === 0 && provisionalSweepTimer) {
+      clearInterval(provisionalSweepTimer);
+      provisionalSweepTimer = null;
+    }
+  };
+
   const flushPendingProvisionalDeletes = () => {
     if (!pendingProvisionalDelete.size) return;
-    for (const [provId, expectKey] of [...pendingProvisionalDelete.entries()]) {
+    for (const [provId, { expectKey }] of [...pendingProvisionalDelete.entries()]) {
       const managed = editor.getCurrentPageShapes().find((s) => s.meta?.solidrawKey === expectKey);
       if (!managed || managed.id === provId) continue;
       editor.run(() => editor.deleteShapes([provId]), { history: "ignore" });
       pendingProvisionalDelete.delete(provId);
     }
+    stopProvisionalSweepIfEmpty();
+  };
+
+  const ensureProvisionalSweep = () => {
+    if (provisionalSweepTimer) return;
+    provisionalSweepTimer = setInterval(() => {
+      flushPendingProvisionalDeletes();
+      const now = Date.now();
+      for (const [provId, entry] of [...pendingProvisionalDelete.entries()]) {
+        if (now - entry.since < PROVISIONAL_MAX_MS) continue;
+        void refreshSceneRoot().then(() => {
+          reconcile("restore");
+          flushPendingProvisionalDeletes();
+          if (!pendingProvisionalDelete.has(provId)) return;
+          const managed = editor.getCurrentPageShapes().find((s) => s.meta?.solidrawKey === entry.expectKey);
+          if (managed && managed.id !== provId) {
+            editor.run(() => editor.deleteShapes([provId]), { history: "ignore" });
+          }
+          pendingProvisionalDelete.delete(provId);
+          stopProvisionalSweepIfEmpty();
+        });
+      }
+    }, 400);
+  };
+
+  const queueProvisionalDelete = (provId: TLShapeId, expectKey: string) => {
+    pendingProvisionalDelete.set(provId, { expectKey, since: Date.now() });
+    ensureProvisionalSweep();
+    flushPendingProvisionalDeletes();
+    if (pendingProvisionalDelete.has(provId)) schedule(120);
   };
 
   const schedule = (ms = 60) => {
@@ -458,9 +497,7 @@ export function wireCanvasToCode(editor: Editor, entryFile: string | null) {
           if (res.stableId) {
             const expectKey = `${parent.file}#${res.stableId}`;
             selectAfterReconcile = expectKey;
-            pendingProvisionalDelete.set(id, expectKey);
-            flushPendingProvisionalDeletes();
-            if (pendingProvisionalDelete.has(id)) schedule(120);
+            queueProvisionalDelete(id, expectKey);
           }
         }
       }

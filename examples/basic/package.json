@@ -4,7 +4,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "pnpm --filter vite-plugin-solidraw build && vite",
+    "dev": "pnpm --filter vite-plugin-solidraw build && sh -c 'pnpm --filter vite-plugin-solidraw build:watch & exec vite'",
     "typecheck": "tsc --noEmit -p tsconfig.json"
   },
   "dependencies": {

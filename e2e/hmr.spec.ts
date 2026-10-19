@@ -65,10 +65,6 @@ test("App.tsx prop edit: solid-refresh remounts module components; shapes kept i
 });
 
 test("signal state in Counter.tsx survives an edit to Badge.tsx", async ({ page }) => {
-  const withCounter = pristineApp()
-    .replace('import Badge from "./Badge";', 'import Badge from "./Badge";\nimport Counter from "./Counter";')
-    .replace("<Badge />", "<Badge />\n      <Counter />");
-  save(APP, withCounter);
   const loads = await openEditor(page);
   const counterKey = "src/Counter.tsx#0";
   await expect.poll(async () => {

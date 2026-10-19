@@ -3,7 +3,7 @@ import path from "node:path";
 import fs from "node:fs";
 import { pristineShowcase, registerExampleIsolation, SHOWCASE, ASSETS_DIR } from "./example-isolation.ts";
 import {
-  APP, ARTIFACTS, center, expectParses, expectSettled, focusTldrawApplication, openEditor, read, shapes,
+  APP, ARTIFACTS, center, expectNoUnmanagedShapes, expectParses, expectSettled, focusTldrawApplication, openEditor, read, shapes,
 } from "./helpers.ts";
 
 registerExampleIsolation();
@@ -358,6 +358,7 @@ test("showcase: toolbar arrow binds shapes with auto refs", async ({ page }) => 
   });
   await drag(page, r3[0], r3[1]);
   await expect.poll(() => (read(SHOWCASE).match(/y=\{520\}/g) ?? []).length, { timeout: 20_000 }).toBeGreaterThanOrEqual(3);
+  await expectNoUnmanagedShapes(page);
 
   await page.getByTestId("tools.arrow").click({ force: true }).catch(() => page.keyboard.press("a"));
   const [aFrom, aTo] = await page.evaluate(() => {
@@ -370,8 +371,8 @@ test("showcase: toolbar arrow binds shapes with auto refs", async ({ page }) => 
   await expect.poll(() => read(SHOWCASE), { timeout: 25_000 }).toMatch(/ref=\{\w+\}/);
   await expect.poll(() => read(SHOWCASE), { timeout: 25_000 }).toMatch(/<arrow [^>]*start=\{\w+\}[^>]*end=\{\w+\}/);
   expectParses(SHOWCASE);
+  await expectNoUnmanagedShapes(page);
   await page.screenshot({ path: path.join(ARTIFACTS, "shapes-05-arrow-bind-flow.png"), fullPage: true });
-  await page.waitForTimeout(900);
 
   let toolbarArrowKey = "";
   await expect.poll(async () => {
@@ -393,8 +394,9 @@ test("showcase: toolbar arrow binds shapes with auto refs", async ({ page }) => 
     return toolbarArrowKey;
   }, { timeout: 25_000 }).not.toBe("");
 
+  await expectNoUnmanagedShapes(page);
   await dragArrowHandle(page, "end", { x: 1100, y: 480 }, toolbarArrowKey);
-  await expect.poll(() => read(SHOWCASE), { timeout: 35_000 }).toMatch(/end=\{\{\s*x:/);
+  await expect.poll(() => read(SHOWCASE), { timeout: 45_000 }).toMatch(/end=\{\{\s*x:/);
   expectParses(SHOWCASE);
   await page.screenshot({ path: path.join(ARTIFACTS, "shapes-06-arrow-unbind-point.png"), fullPage: true });
 

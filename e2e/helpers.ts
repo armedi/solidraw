@@ -88,6 +88,20 @@ export async function expectNoReload(page: Page, loads: { count: number }) {
 }
 
 /** Wait, then assert the metrics did not move for `ms` (no write-back / HMR loop). */
+/** Wait until every canvas shape is JSX-managed (no provisional toolbar shapes). */
+export async function expectNoUnmanagedShapes(page: Page, timeout = 25_000) {
+  await expect
+    .poll(
+      () =>
+        page.evaluate(() => {
+          const ed = (window as any).__solidrawEditor;
+          return ed.getCurrentPageShapes().filter((s: any) => !s.meta?.solidrawKey).length;
+        }),
+      { timeout },
+    )
+    .toBe(0);
+}
+
 export async function expectSettled(page: Page, ms = 1500): Promise<Metrics> {
   await page.waitForTimeout(400);
   const a = await metrics(page);

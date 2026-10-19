@@ -16,7 +16,9 @@
   ],
   "scripts": {
     "build": "node build.mjs",
+    "build:watch": "node build.mjs --watch",
     "prepare": "node build.mjs",
+    "prepack": "node build.mjs",
     "typecheck": "tsc --noEmit -p tsconfig.json"
   },
   "peerDependencies": {

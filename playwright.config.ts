@@ -16,7 +16,7 @@ export default defineConfig({
   },
   webServer: {
     // The real thing: `vite dev` in examples/basic, with the plugin from the workspace.
-    command: `pnpm --filter @solidraw/example-basic exec vite --port ${PORT} --strictPort`,
+    command: `pnpm build && pnpm --filter @solidraw/example-basic exec vite --port ${PORT} --strictPort`,
     url: `http://localhost:${PORT}/`,
     reuseExistingServer: !process.env.CI,
     stdout: "pipe",

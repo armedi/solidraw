@@ -15,7 +15,9 @@ test("sequential on-disk edits (with an invalid intermediate save) reconcile in 
   const loads = await openEditor(page);
   const before = await shapes(page);
   const initialIds = ids(before);
-  expect(Object.keys(initialIds)).toEqual(expect.arrayContaining([RECT_A, TEXT, BADGE_KEY, "src/App.tsx#0"]));
+  for (const k of [RECT_A, TEXT, BADGE_KEY, "src/App.tsx#0", "src/Counter.tsx#0"]) {
+    expect(initialIds[k], k).toBeTruthy();
+  }
   await page.screenshot({ path: path.join(ARTIFACTS, "ui-01-default-ui-canvas.png") });
 
   // Edit 1: move a rect.
