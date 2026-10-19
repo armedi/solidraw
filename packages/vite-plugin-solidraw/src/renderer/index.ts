@@ -717,3 +717,16 @@ export function fallbackRemount(getScene: () => () => unknown): ReconcileStats |
   console.warn("[solidraw] HMR fallback: full reconcile after module invalidation");
   return mountScene(getScene, "fallback");
 }
+
+/** Tear down the Solid scene root (e.g. before switching tldraw pages). */
+export function unmountScene(): void {
+  disposeRoot?.();
+  disposeRoot = null;
+  container = null;
+  removalHold.clear();
+  pending.removed = [];
+  pending.inserted = [];
+  pending.props.clear();
+  pending.parents.clear();
+  batchScheduled = false;
+}

@@ -166,14 +166,22 @@ export function clearCanvasOrderSnapshot() {
   clearOrderSnapshotHook?.();
 }
 
+let activeEntryFile: string | null = null;
+
+export function setCanvasSyncEntryFile(entryFile: string | null) {
+  activeEntryFile = entryFile?.replace(/^\//, "") ?? null;
+}
+
 export function wireCanvasToCode(editor: Editor, entryFile: string | null) {
+  setCanvasSyncEntryFile(entryFile);
   let sceneRoot: SolidrawSource | null = null;
   const refreshSceneRoot = async () => {
-    if (!entryFile) {
+    const relFile = activeEntryFile;
+    if (!relFile) {
       sceneRoot = null;
       return;
     }
-    const rel = entryFile.replace(/^\//, "");
+    const rel = relFile.replace(/^\//, "");
     const r = await resolveSceneRoot(rel);
     if (r.ok && r.line != null && r.column != null) {
       sceneRoot = { file: rel, line: r.line, column: r.column, stableId: r.stableId ?? "__root__" };

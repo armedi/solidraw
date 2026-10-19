@@ -13,9 +13,15 @@ import {
 import { commitSource, type BuildResult } from "./file-store.ts";
 import { resolveSceneRoot } from "./scene-root.ts";
 import { saveAssetFile } from "./save-asset.ts";
+import { createPageFile, deletePageFile, readPagesManifest, renamePageFile } from "./pages.ts";
 
 type Req = Record<string, any>;
-export type ApiContext = { root: string; log: (msg: string) => void; onWrite?: (file: string) => void };
+export type ApiContext = {
+  root: string;
+  log: (msg: string) => void;
+  onWrite?: (file: string) => void;
+  pagesDir?: string;
+};
 
 /** Resolve a root-relative file from the client, refusing anything outside the root. */
 export function resolveInRoot(root: string, file: string): string {
@@ -109,6 +115,32 @@ export const api = {
     } catch (e) {
       return { ok: false as const, error: e instanceof Error ? e.message : String(e) };
     }
+  },
+  listPages(ctx: ApiContext) {
+    const pagesDir = ctx.pagesDir ?? "pages";
+    return { ok: true as const, pages: readPagesManifest(ctx.root, pagesDir) };
+  },
+  createPage(ctx: ApiContext, r: Req) {
+    const pagesDir = ctx.pagesDir ?? "pages";
+    const out = createPageFile(ctx.root, pagesDir, String(r.name ?? "page"));
+    if (!out.ok) return out;
+    ctx.onWrite?.(path.resolve(ctx.root, out.spec.modulePath));
+    return { ok: true as const, page: out.spec };
+  },
+  renamePage(ctx: ApiContext, r: Req) {
+    const pagesDir = ctx.pagesDir ?? "pages";
+    const out = renamePageFile(ctx.root, pagesDir, String(r.modulePath ?? ""), String(r.name ?? ""));
+    if (!out.ok) return out;
+    ctx.onWrite?.(path.resolve(ctx.root, out.spec.modulePath));
+    return { ok: true as const, page: out.spec, previousModulePath: String(r.modulePath ?? "") };
+  },
+  deletePage(ctx: ApiContext, r: Req) {
+    const pagesDir = ctx.pagesDir ?? "pages";
+    const mod = String(r.modulePath ?? "");
+    const out = deletePageFile(ctx.root, pagesDir, mod);
+    if (!out.ok) return out;
+    ctx.onWrite?.(path.resolve(ctx.root, mod));
+    return { ok: true as const };
   },
 };
 

@@ -7,8 +7,8 @@ import {
 
 registerExampleIsolation();
 
-const RECT_A = "src/App.tsx#0.0";
-const TEXT = "src/App.tsx#0.2";
+const RECT_A = "pages/canvas.tsx#0.0";
+const TEXT = "pages/canvas.tsx#0.1";
 const BADGE_KEY = "src/Badge.tsx#0";
 const SHOWCASE_RECT = "src/Showcase.tsx#0.0";
 

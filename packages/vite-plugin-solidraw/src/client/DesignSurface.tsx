@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   AssetRecordType,
   DEFAULT_SUPPORTED_IMAGE_TYPES,
@@ -17,24 +17,40 @@ import {
   mountScene,
   onReconcile,
   hotRefreshEntryScene,
-  setEditor,
+  setEditor as setRendererEditor,
+  unmountScene,
 } from "vite-plugin-solidraw/renderer";
-import { clearCanvasOrderSnapshot, wireCanvasToCode } from "./canvas-sync.ts";
+import { clearCanvasOrderSnapshot, setCanvasSyncEntryFile, wireCanvasToCode } from "./canvas-sync.ts";
 import {
   exposeSolidrawSyncMetricsOnWindow,
   metrics,
   recordBatchStats,
 } from "./solidraw-sync-metrics.ts";
+import {
+  apiPost,
+  currentPageSpec,
+  modulePathForCurrentPage,
+  runRemotePageSync,
+  syncTldrawPagesFromManifest,
+  wirePageFilesystemSync,
+  type SolidrawPageSpec,
+} from "./page-sync.ts";
 
 export type HotContext = {
   on: (event: string, cb: (data: unknown) => void) => void;
 };
 
 export type SolidrawClientOptions = {
+  apiBase?: string;
+  hot?: HotContext;
+  /** Filesystem page manifest (from the Vite plugin). */
+  pages?: SolidrawPageSpec[];
+  /** Dynamic import of a page module by root-relative path. */
+  loadPageModule?: (modulePath: string, cacheBust?: number) => Promise<{ default?: () => unknown }>;
+  /** @deprecated Single-entry mode; use `pages` instead. */
   getScene?: () => (() => unknown) | undefined;
   loadScene?: (t?: number) => Promise<{ default?: () => unknown }>;
   sceneModuleUrl?: string;
-  hot?: HotContext;
 };
 
 const errorStyle: React.CSSProperties = {
@@ -57,13 +73,66 @@ const errorStyle: React.CSSProperties = {
 export function DesignSurface({ options }: { options: SolidrawClientOptions }) {
   const [editor, setEd] = useState<Editor | null>(null);
   const [sceneError, setSceneError] = useState<string | null>(null);
-  const sceneEntryRel = options.sceneModuleUrl?.replace(/^\//, "") ?? null;
+  const pagesRef = useRef<SolidrawPageSpec[]>(options.pages ?? []);
+  const editorRef = useRef<Editor | null>(null);
+  const sceneBootedRef = useRef(false);
+  const apiBase = options.apiBase ?? "/__solidraw/api";
+  const legacyEntryRel = options.sceneModuleUrl?.replace(/^\//, "") ?? null;
+  const sceneEntryRelRef = useRef<string | null>(legacyEntryRel);
+
+  const loadPageScene = useCallback(
+    async (modulePath: string, cacheBust?: number) => {
+      if (options.loadPageModule) {
+        const mod = await options.loadPageModule(modulePath, cacheBust);
+        const Scene = mod.default;
+        if (typeof Scene !== "function") throw new Error(`${modulePath} has no default export component`);
+        return Scene;
+      }
+      if (options.loadScene && legacyEntryRel && modulePath === legacyEntryRel) {
+        const mod = await options.loadScene(cacheBust);
+        const Scene = mod.default;
+        if (typeof Scene !== "function") throw new Error("Scene entry has no default export component");
+        return Scene;
+      }
+      throw new Error(`No loader for page module ${modulePath}`);
+    },
+    [options, legacyEntryRel],
+  );
+
+  const mountCurrentPageScene = useCallback(
+    async (reason: "mount" | "fallback" = "mount", cacheBust?: number) => {
+      const rel = sceneEntryRelRef.current;
+      if (!rel) return;
+      const Scene = await loadPageScene(rel, cacheBust);
+      unmountScene();
+      mountScene(() => Scene, reason);
+      setSceneError(null);
+    },
+    [loadPageScene],
+  );
+
+  const refreshPagesFromServer = useCallback(async () => {
+    const ed = editorRef.current;
+    if (!ed || !options.pages) return;
+    const json = await apiPost<{ ok: boolean; pages?: SolidrawPageSpec[] }>(apiBase, "listPages", {});
+    if (!json.ok || !json.pages) return;
+    pagesRef.current = json.pages;
+    const keep = modulePathForCurrentPage(ed);
+    runRemotePageSync(ed, () => syncTldrawPagesFromManifest(ed, json.pages!, { selectModulePath: keep ?? undefined }));
+    const spec = currentPageSpec(ed, json.pages);
+    if (spec && spec.modulePath !== sceneEntryRelRef.current) {
+      unmountScene();
+      sceneEntryRelRef.current = spec.modulePath;
+      setCanvasSyncEntryFile(spec.modulePath);
+      await mountCurrentPageScene("fallback");
+    }
+  }, [apiBase, mountCurrentPageScene, options.pages]);
 
   useEffect(() => {
     if (!editor) return;
     let cancelled = false;
 
-    const resolveScene = async () => {
+    const resolveLegacyScene = async () => {
       if (options.getScene) {
         const Scene = options.getScene();
         if (typeof Scene !== "function") throw new Error("Scene entry has no default export component");
@@ -75,21 +144,27 @@ export function DesignSurface({ options }: { options: SolidrawClientOptions }) {
       return Scene;
     };
 
-    const mount = () => {
-      if (options.getScene) {
-        mountScene(() => options.getScene!() as () => unknown, "mount");
-      } else {
-        void resolveScene().then((Scene) => mountScene(() => Scene, "mount"));
-      }
-      setSceneError(null);
-      requestAnimationFrame(() => editor.zoomToFit({ animation: { duration: 0 } }));
-    };
-
-    void (options.getScene ? Promise.resolve(mount()) : resolveScene().then(() => mount()))
-      .catch((e) => {
+    const boot = async () => {
+      if (options.pages?.length) return;
+      const mount = () => {
+        if (options.getScene) {
+          mountScene(() => options.getScene!() as () => unknown, "mount");
+        } else {
+          void resolveLegacyScene().then((Scene) => mountScene(() => Scene, "mount"));
+        }
+        setSceneError(null);
+        requestAnimationFrame(() => editor.zoomToFit({ animation: { duration: 0 } }));
+      };
+      void (options.getScene ? Promise.resolve(mount()) : resolveLegacyScene().then(() => mount())).catch((e) => {
         console.error("[solidraw] scene load failed", e);
         setSceneError(e instanceof Error ? e.message : String(e));
       });
+    };
+
+    void boot().catch((e) => {
+      console.error("[solidraw] boot failed", e);
+      setSceneError(e instanceof Error ? e.message : String(e));
+    });
 
     const offReconcile = onReconcile((stats, reason) => {
       if (reason === "mount") {
@@ -120,6 +195,16 @@ export function DesignSurface({ options }: { options: SolidrawClientOptions }) {
 
     const win = window as unknown as Record<string, unknown>;
     const loadLatestScene = (cb: (Scene: () => unknown) => void) => {
+      const rel = sceneEntryRelRef.current;
+      if (rel && options.pages) {
+        void loadPageScene(rel, Date.now())
+          .then((Scene) => cb(Scene))
+          .catch((e) => {
+            console.error("[solidraw] scene reload failed", e);
+            setSceneError(e instanceof Error ? e.message : String(e));
+          });
+        return;
+      }
       if (options.loadScene) {
         void options.loadScene(Date.now())
           .then((mod) => cb((mod as { default: () => unknown }).default))
@@ -195,6 +280,7 @@ export function DesignSurface({ options }: { options: SolidrawClientOptions }) {
       };
       loadLatestScene((Scene) => run(Scene));
     };
+
     options.hot?.on("solidraw:scene-changed", (raw) => {
       const data = raw as {
         revision: number;
@@ -213,15 +299,20 @@ export function DesignSurface({ options }: { options: SolidrawClientOptions }) {
       metrics.sceneStructuralRefresh = !!data.sceneStructuralRefresh;
       if (data.sceneStructuralRefresh) {
         metrics.pendingStructuralRefreshTs = data.ts;
-        if (sceneEntryRel && data.file !== sceneEntryRel) scheduleChildStructuralRefresh();
+        const entryRel = sceneEntryRelRef.current;
+        if (entryRel && data.file !== entryRel) scheduleChildStructuralRefresh();
       }
-      if (sceneEntryRel && data.file === sceneEntryRel) {
+      const entryRel = sceneEntryRelRef.current;
+      if (entryRel && data.file === entryRel) {
         metrics.pendingEntryLoadTs = data.ts;
         if (data.entryHotRefresh || data.entryOrderRefresh) {
           beginSuppressIncrementalSync();
           entryIncrementalSuppressed = true;
         }
       }
+    });
+    options.hot?.on("solidraw:pages-changed", () => {
+      void refreshPagesFromServer();
     });
     options.hot?.on("solidraw:scene-error", (raw) => {
       const data = raw as { file: string; message: string };
@@ -234,14 +325,14 @@ export function DesignSurface({ options }: { options: SolidrawClientOptions }) {
     hot?.on?.("vite:beforeUpdate", (raw) => {
       const payload = raw as { updates?: Array<{ path?: string }> };
       metrics.lastHotUpdateFiles = (payload.updates ?? []).map((u) => u.path ?? "").filter(Boolean);
+      const entryRel = sceneEntryRelRef.current;
       const matchesEntry = (p: string) => {
-        if (!sceneEntryRel) return false;
+        if (!entryRel) return false;
         const s = p.replace(/^\//, "");
-        if (s === sceneEntryRel) return true;
-        return s.endsWith(`/${sceneEntryRel}`) || s.endsWith(`\\${sceneEntryRel}`);
+        if (s === entryRel) return true;
+        return s.endsWith(`/${entryRel}`) || s.endsWith(`\\${entryRel}`);
       };
-      metrics.pendingEntryHmr =
-        !!sceneEntryRel && metrics.lastHotUpdateFiles.some(matchesEntry);
+      metrics.pendingEntryHmr = !!entryRel && metrics.lastHotUpdateFiles.some(matchesEntry);
     });
     hot?.on?.("vite:afterUpdate", () => {
       queueMicrotask(() => {
@@ -267,25 +358,81 @@ export function DesignSurface({ options }: { options: SolidrawClientOptions }) {
       });
     });
 
+    let lastPageId = editor.getCurrentPageId();
+    const offPage = editor.store.listen(() => {
+      if (cancelled || !options.pages) return;
+      const id = editor.getCurrentPageId();
+      if (id === lastPageId) return;
+      lastPageId = id;
+      const nextMod = modulePathForCurrentPage(editor);
+      if (nextMod && nextMod !== sceneEntryRelRef.current) {
+        unmountScene();
+        sceneEntryRelRef.current = nextMod;
+        setCanvasSyncEntryFile(nextMod);
+        void mountCurrentPageScene("fallback").then(() => {
+          requestAnimationFrame(() => editor.zoomToFit({ animation: { duration: 0 } }));
+        });
+      }
+    });
+
     return () => {
       cancelled = true;
       offReconcile();
+      offPage();
+      unmountScene();
       delete win.__solidrawHmrInvalidate;
       delete win.__solidrawRefreshScene;
       delete win.__solidrawScheduleChildStructuralRefresh;
     };
-  }, [editor, options]);
+  }, [editor, options, apiBase, loadPageScene, mountCurrentPageScene, refreshPagesFromServer]);
 
   return (
     <div style={{ position: "fixed", inset: 0 }}>
       <Tldraw
         onMount={(ed) => {
-          setEditor(ed);
+          editorRef.current = ed;
+          setRendererEditor(ed);
           const win = window as unknown as Record<string, unknown>;
           win.__solidrawEditor = ed;
           win.__solidrawLastReconcile = getLastReconcileStats;
           exposeSolidrawSyncMetricsOnWindow();
-          wireCanvasToCode(ed, sceneEntryRel);
+          wireCanvasToCode(ed, sceneEntryRelRef.current);
+          if (options.pages?.length && !sceneBootedRef.current) {
+            sceneBootedRef.current = true;
+            pagesRef.current = options.pages;
+            runRemotePageSync(ed, () => syncTldrawPagesFromManifest(ed, options.pages!));
+            const spec = currentPageSpec(ed, options.pages) ?? options.pages[0]!;
+            sceneEntryRelRef.current = spec.modulePath;
+            setCanvasSyncEntryFile(spec.modulePath);
+            void mountCurrentPageScene("mount")
+              .then(() => requestAnimationFrame(() => ed.zoomToFit({ animation: { duration: 0 } })))
+              .catch((e) => {
+                console.error("[solidraw] page scene mount failed", e);
+                setSceneError(e instanceof Error ? e.message : String(e));
+              });
+          }
+          if (options.pages) {
+            wirePageFilesystemSync(ed, {
+              resyncFromServer: refreshPagesFromServer,
+              onUserCreatePage: async (name) => {
+                const json = await apiPost<{ ok: boolean; page?: SolidrawPageSpec; error?: string }>(apiBase, "createPage", {
+                  name,
+                });
+                return json.ok && json.page ? { ok: true, page: json.page } : { ok: false, error: json.error };
+              },
+              onUserRenamePage: async (modulePath, name) => {
+                const json = await apiPost<{ ok: boolean; page?: SolidrawPageSpec; error?: string }>(apiBase, "renamePage", {
+                  modulePath,
+                  name,
+                });
+                return json.ok && json.page ? { ok: true, page: json.page } : { ok: false, error: json.error };
+              },
+              onUserDeletePage: async (modulePath) => {
+                const json = await apiPost<{ ok: boolean; error?: string }>(apiBase, "deletePage", { modulePath });
+                return json.ok ? { ok: true } : { ok: false, error: json.error };
+              },
+            });
+          }
           ed.registerExternalAssetHandler("file", async ({ file, assetId: providedId }) => {
             const isImage = (DEFAULT_SUPPORTED_IMAGE_TYPES as readonly string[]).includes(file.type);
             const isVideo = (DEFAULT_SUPPORT_VIDEO_TYPES as readonly string[]).includes(file.type);

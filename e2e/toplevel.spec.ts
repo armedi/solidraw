@@ -4,8 +4,8 @@ import {
   APP, ARTIFACTS, center, expectNoReload, expectParses, expectSettled, ids, openEditor, read, save, shapes,
 } from "./helpers.ts";
 
-const TOP_LEVEL = read(path.join(path.dirname(APP), "TopLevelApp.tsx"));
-const FRAMELESS = read(path.join(path.dirname(APP), "FramelessApp.tsx"));
+const TOP_LEVEL = read(path.join(path.dirname(APP), "../src/TopLevelApp.tsx"));
+const FRAMELESS = read(path.join(path.dirname(APP), "../src/FramelessApp.tsx"));
 let appOriginal = "";
 
 test.beforeAll(() => {
@@ -28,8 +28,8 @@ test("renders top-level shapes from a fragment root entry", async ({ page }) => 
   save(APP, TOP_LEVEL);
   const loads = await openEditor(page);
   const all = await shapes(page);
-  expect(Object.keys(all)).toEqual(expect.arrayContaining(["src/App.tsx#0", "src/App.tsx#1", "src/App.tsx#2"]));
-  expect(all["src/App.tsx#1"].color).toBe("violet");
+  expect(Object.keys(all)).toEqual(expect.arrayContaining(["pages/canvas.tsx#0", "pages/canvas.tsx#1", "pages/canvas.tsx#2"]));
+  expect(all["pages/canvas.tsx#1"].color).toBe("violet");
   await page.screenshot({ path: path.join(ARTIFACTS, "toplevel-01-render.png") });
   await expectNoReload(page, loads);
 });
@@ -40,7 +40,7 @@ test("drawing on empty page area inserts root-level JSX (wraps lone frame when n
   const before = await shapes(page);
   const drawOnPage = await page.evaluate(() => {
     const ed = (window as any).__solidrawEditor;
-    const frame = ed.getCurrentPageShapes().find((s: any) => s.meta?.solidrawKey === "src/App.tsx#0");
+    const frame = ed.getCurrentPageShapes().find((s: any) => s.meta?.solidrawKey === "pages/canvas.tsx#0");
     const fb = ed.getShapePageBounds(frame.id);
     const x = Math.round(fb.x + fb.w + 20);
     const y = Math.round(fb.y + 40);
@@ -79,7 +79,7 @@ test("drawing on a frameless page inserts root-level JSX", async ({ page }) => {
 test("moving a shape out of a frame to the page moves JSX to the scene root", async ({ page }) => {
   save(APP, TOP_LEVEL);
   const loads = await openEditor(page);
-  const key = "src/App.tsx#0.0";
+  const key = "pages/canvas.tsx#0.0";
   const c = await center(page, key);
   await page.evaluate((k) => {
     const ed = (window as any).__solidrawEditor;
@@ -105,12 +105,12 @@ test("moving a shape out of a frame to the page moves JSX to the scene root", as
 test("moving a page-level shape into a frame nests its JSX under that frame", async ({ page }) => {
   save(APP, TOP_LEVEL);
   const loads = await openEditor(page);
-  const key = "src/App.tsx#1";
+  const key = "pages/canvas.tsx#1";
   const dragPts = await page.evaluate((k) => {
     const ed = (window as any).__solidrawEditor;
     const zoom = ed.getZoomLevel();
     const s = ed.getCurrentPageShapes().find((sh: any) => sh.meta?.solidrawKey === k);
-    const inner = ed.getCurrentPageShapes().find((sh: any) => sh.meta?.solidrawKey === "src/App.tsx#0");
+    const inner = ed.getCurrentPageShapes().find((sh: any) => sh.meta?.solidrawKey === "pages/canvas.tsx#0");
     const sb = ed.getShapePageBounds(s.id);
     const ib = ed.getShapePageBounds(inner.id);
     const fromPage = { x: sb.x + sb.w / 2, y: sb.y + sb.h / 2 };
@@ -134,8 +134,8 @@ test("moving a page-level shape into a frame nests its JSX under that frame", as
     () =>
       page.evaluate(() => {
         const ed = (window as any).__solidrawEditor;
-        const s = ed.getCurrentPageShapes().find((sh: any) => sh.meta?.solidrawKey === "src/App.tsx#1");
-        const inner = ed.getCurrentPageShapes().find((sh: any) => sh.meta?.solidrawKey === "src/App.tsx#0");
+        const s = ed.getCurrentPageShapes().find((sh: any) => sh.meta?.solidrawKey === "pages/canvas.tsx#1");
+        const inner = ed.getCurrentPageShapes().find((sh: any) => sh.meta?.solidrawKey === "pages/canvas.tsx#0");
         return !!(inner && s && String(s.parentId) === String(inner.id));
       }),
     { timeout: 15_000 },
@@ -154,7 +154,7 @@ test("moving a page-level shape into a frame nests its JSX under that frame", as
 test("z-order at the page root reorders top-level JSX siblings", async ({ page }) => {
   save(APP, TOP_LEVEL);
   const loads = await openEditor(page);
-  const key = "src/App.tsx#1";
+  const key = "pages/canvas.tsx#1";
   const c = await center(page, key);
   const app = page.getByRole("application", { name: "tldraw" });
   await page.mouse.click(c.x, c.y);
@@ -172,7 +172,7 @@ test("deleting a page-level shape removes its JSX from the scene root", async ({
   save(APP, TOP_LEVEL);
   const loads = await openEditor(page);
   const before = await shapes(page);
-  const c = await center(page, "src/App.tsx#2");
+  const c = await center(page, "pages/canvas.tsx#2");
   await page.mouse.click(c.x, c.y);
   await page.keyboard.press("Delete");
   await expect.poll(() => read(APP), { timeout: 10_000 }).not.toContain("Top-level label");
@@ -186,13 +186,13 @@ test("a frameless entry file works end-to-end", async ({ page }) => {
   save(APP, FRAMELESS);
   const loads = await openEditor(page);
   const all = await shapes(page);
-  expect(Object.keys(all)).toEqual(expect.arrayContaining(["src/App.tsx#0", "src/App.tsx#1", "src/App.tsx#2"]));
-  const c = await center(page, "src/App.tsx#0");
+  expect(Object.keys(all)).toEqual(expect.arrayContaining(["pages/canvas.tsx#0", "pages/canvas.tsx#1", "pages/canvas.tsx#2"]));
+  const c = await center(page, "pages/canvas.tsx#0");
   await drag(page, c, { x: c.x + 80, y: c.y + 40 });
   await expect.poll(() => read(APP), { timeout: 10_000 }).not.toBe(FRAMELESS);
   expect(expectParses(APP)).toContain("color=\"green\"");
   const initialIds = ids(all);
-  expect(ids(await shapes(page))["src/App.tsx#0"]).toBe(initialIds["src/App.tsx#0"]);
+  expect(ids(await shapes(page))["pages/canvas.tsx#0"]).toBe(initialIds["pages/canvas.tsx#0"]);
   await page.screenshot({ path: path.join(ARTIFACTS, "toplevel-07-frameless.png") });
   await expectNoReload(page, loads);
 });

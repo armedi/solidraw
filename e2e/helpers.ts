@@ -5,7 +5,9 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 export const EXAMPLE = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../examples/basic");
-export const APP = path.join(EXAMPLE, "src/App.tsx");
+/** Primary SoliDraw page module (sync/hmr tests). */
+export const APP = path.join(EXAMPLE, "pages/canvas.tsx");
+export const PAGES_DIR = path.join(EXAMPLE, "pages");
 export const BADGE = path.join(EXAMPLE, "src/Badge.tsx");
 export const COUNTER = path.join(EXAMPLE, "src/Counter.tsx");
 export const ARTIFACTS = process.env.SOLIDRAW_ARTIFACTS ?? "/opt/cursor/artifacts";
@@ -73,10 +75,97 @@ export async function resetMetrics(page: Page) {
 }
 
 /** Load the editor, mark the window (a full reload would drop the marker) and count `load` events. */
-export async function openEditor(page: Page) {
+export async function switchTldrawPage(page: Page, pageName: string) {
+  await page.evaluate((name) => {
+    const ed = (window as any).__solidrawEditor;
+    const target = ed.getPages().find((p: { name: string }) => p.name === name);
+    if (!target) throw new Error(`tldraw page not found: ${name}`);
+    ed.setCurrentPage(target.id);
+  }, pageName);
+  await page.waitForFunction(
+    () => {
+      const ed = (window as any).__solidrawEditor;
+      return ed && ed.getCurrentPageShapes().some((s: any) => s.meta?.solidrawKey);
+    },
+    { timeout: 15_000 },
+  );
+}
+
+export async function tldrawPageNames(page: Page): Promise<string[]> {
+  return page.evaluate(() => (window as any).__solidrawEditor.getPages().map((p: { name: string }) => p.name));
+}
+
+export async function openPageMenu(page: Page) {
+  await page.getByTestId("page-menu.button").click();
+  await page.getByTestId("page-menu.list").waitFor({ state: "visible" });
+}
+
+export async function closePageMenu(page: Page) {
+  await page.keyboard.press("Escape");
+}
+
+/** Create a page via tldraw's page menu (+). */
+export async function createPageFromMenu(page: Page) {
+  await openPageMenu(page);
+  await page.getByTestId("page-menu.create").click();
+  await page.waitForTimeout(600);
+}
+
+/** Select a page by name from the open or closed page menu. */
+export async function selectPageFromMenu(page: Page, pageName: string) {
+  await openPageMenu(page);
+  await page.getByTestId("page-menu.item").getByText(pageName, { exact: true }).click();
+  await page.waitForFunction(
+    () => (window as any).__solidrawEditor.getCurrentPage().name === pageName,
+    pageName,
+    { timeout: 10_000 },
+  );
+  await switchTldrawPage(page, pageName);
+}
+
+/** Rename via page menu edit mode (double-click flow uses inline input). */
+export async function renamePageFromMenu(page: Page, fromName: string, toName: string) {
+  await openPageMenu(page);
+  await page.getByTestId("page-menu.edit").click();
+  const row = page.getByTestId("page-menu.item").filter({ hasText: fromName });
+  const input = row.locator("input");
+  await input.waitFor({ state: "visible" });
+  await input.fill(toName);
+  await input.press("Enter");
+  await page.getByTestId("page-menu.edit").click();
+  await expect.poll(async () => (await tldrawPageNames(page)).includes(toName), { timeout: 15_000 }).toBe(true);
+}
+
+/** Delete a page via the row submenu (must not be the only page). */
+export async function deletePageFromMenu(page: Page, pageName: string) {
+  await openPageMenu(page);
+  const row = page.getByTestId("page-menu.item").filter({ hasText: pageName });
+  await row.locator(".tlui-page_menu__item__submenu button").first().click();
+  await page.getByRole("menuitem", { name: /delete/i }).click();
+  await page.waitForTimeout(800);
+}
+
+export async function currentTldrawPageId(page: Page): Promise<string> {
+  return page.evaluate(() => (window as any).__solidrawEditor.getCurrentPageId());
+}
+
+export async function reloadEditor(page: Page) {
+  await page.reload();
+  await page.waitForFunction(() => {
+    const ed = (window as any).__solidrawEditor;
+    return ed && ed.getPages().length > 0;
+  });
+}
+
+export async function openEditor(page: Page, opts?: { pageName?: string }) {
   const loads = { count: 0 };
   page.on("load", () => loads.count++);
   await page.goto("/");
+  await page.waitForFunction(() => {
+    const ed = (window as any).__solidrawEditor;
+    return ed && ed.getPages().length > 0;
+  });
+  if (opts?.pageName) await switchTldrawPage(page, opts.pageName);
   await page.waitForFunction(() => {
     const ed = (window as any).__solidrawEditor;
     return ed && ed.getCurrentPageShapes().some((s: any) => s.meta?.solidrawKey);

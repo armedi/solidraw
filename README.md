@@ -59,11 +59,24 @@ import { defineConfig } from "vite";
 import solidraw from "vite-plugin-solidraw";
 
 export default defineConfig({
-  plugins: [solidraw({ entry: "src/App.tsx" })],
+  plugins: [solidraw()],
 });
 ```
 
-See `examples/basic/src/jsx.d.ts` for full typings and `examples/basic/src/App.tsx` for a shape gallery.
+### Pages (`pages/`)
+
+Each tldraw **page** maps to one module under `pages/` at the project root (configurable with `pagesDir`, default `"pages"`):
+
+| On disk | tldraw page |
+|---------|-------------|
+| `pages/foo.tsx` or `pages/foo.jsx` | `foo` |
+| `pages/bar/index.tsx` (or `index.jsx`) | `bar` |
+
+The module’s **default export** is the scene (same rules as before: frames, top-level shapes, refs). Other files inside a page folder are normal imports. Everything outside `pages/` is yours (`src/components/`, etc.).
+
+Pages are listed in **natural sort** by name. Each page module carries a stable **`@solidraw-page-id`** in a source comment (written automatically when missing). That id drives the tldraw page record across **renames, reloads, and dev restarts** — the file path is updated in page meta, not the page id. Creating, renaming, or deleting a page in tldraw’s page menu creates/renames/deletes the matching file; adding or removing files under `pages/` while `vite dev` runs updates the page list live.
+
+See `examples/basic/pages/canvas.tsx`, `examples/basic/src/jsx.d.ts`, and `e2e/pages.spec.ts`.
 
 ## This repository
 
@@ -84,7 +97,7 @@ pnpm typecheck
 
 Only **literal** props can be changed from the canvas; computed props are refused and the canvas snaps back.
 
-E2E tests edit `examples/basic/src/*.tsx` on disk and restore them after each test; screenshots go to `$SOLIDRAW_ARTIFACTS` (default `/opt/cursor/artifacts`).
+E2E tests edit `examples/basic/pages/*.tsx` and `examples/basic/src/*.tsx` on disk and restore them after each test; screenshots go to `$SOLIDRAW_ARTIFACTS` (default `/opt/cursor/artifacts`).
 
 ## How it works
 

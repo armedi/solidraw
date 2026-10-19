@@ -1,4 +1,4 @@
-import Badge from "./Badge";
+import Badge from "../src/Badge";
 
 /** Scene with page-level shapes and a nested frame (see e2e/toplevel.spec.ts). */
 export default function App() {

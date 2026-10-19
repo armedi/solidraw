@@ -7,15 +7,16 @@ import {
 
 registerExampleIsolation();
 
-const RECT_A = "src/App.tsx#0.0";
-const TEXT = "src/App.tsx#0.2";
+const RECT_A = "pages/canvas.tsx#0.0";
+const TEXT = "pages/canvas.tsx#0.2";
+const RECT_B = "pages/canvas.tsx#0.1";
 const BADGE_KEY = "src/Badge.tsx#0";
 
 test("sequential on-disk edits (with an invalid intermediate save) reconcile in place, once per save", async ({ page }) => {
   const loads = await openEditor(page);
   const before = await shapes(page);
   const initialIds = ids(before);
-  for (const k of [RECT_A, TEXT, BADGE_KEY, "src/App.tsx#0", "src/Counter.tsx#0"]) {
+  for (const k of [RECT_A, RECT_B, TEXT, BADGE_KEY, "pages/canvas.tsx#0", "src/Counter.tsx#0"]) {
     expect(initialIds[k], k).toBeTruthy();
   }
   await page.screenshot({ path: path.join(ARTIFACTS, "ui-01-default-ui-canvas.png") });
@@ -74,8 +75,8 @@ test("sequential on-disk edits (with an invalid intermediate save) reconcile in 
   expect(m.shapesCreated - beforeInsert.shapesCreated).toBeGreaterThanOrEqual(1);
   const after = ids(await shapes(page));
   // The text was renumbered 0.2 → 0.3 by the insert, but keeps its tldraw shape.
-  expect(after["src/App.tsx#0.3"]).toBe(initialIds[TEXT]);
-  expect(after["src/App.tsx#0"]).toBe(initialIds["src/App.tsx#0"]);
+  expect(after["pages/canvas.tsx#0.3"]).toBe(initialIds[TEXT]);
+  expect(after["pages/canvas.tsx#0"]).toBe(initialIds["pages/canvas.tsx#0"]);
   expect(after[RECT_A]).toBe(initialIds[RECT_A]);
   expect(after[BADGE_KEY]).toBe(initialIds[BADGE_KEY]);
   await page.screenshot({ path: path.join(ARTIFACTS, "ui-04-after-sequential-edits.png") });
@@ -211,7 +212,7 @@ test("deleting a shape with the keyboard removes its JSX element", async ({ page
     const ed = (window as any).__solidrawEditor;
     const s = ed.getCurrentPageShapes().find((s: any) => s.meta?.solidrawKey === key);
     ed.select(s.id);
-  }, "src/App.tsx#0.1");
+  }, "pages/canvas.tsx#0.1");
   await page.keyboard.press("Delete");
   await expect.poll(() => read(APP), { timeout: 10_000 }).not.toContain("x={360}");
   expect(expectParses(APP)).not.toContain("x={360}");
@@ -222,7 +223,7 @@ test("deleting a shape with the keyboard removes its JSX element", async ({ page
   const after = await shapes(page);
   expect(Object.keys(after).length).toBe(Object.keys(before).length - 1);
   expect(after[RECT_A].id).toBe(before[RECT_A].id);
-  expect(after["src/App.tsx#0.1"].id).toBe(before[TEXT].id); // renumbered 0.2 → 0.1, same shape
+  expect(after["pages/canvas.tsx#0.1"].id).toBe(before[TEXT].id); // renumbered 0.2 → 0.1, same shape
   await expectNoReload(page, loads);
 });
 
@@ -232,7 +233,7 @@ test("z-order via the default context menu and shortcut reorders JSX siblings", 
   // The three literal layout children of the frame in App.tsx, by their original shape id.
   const lines: Record<string, string> = {
     [before[RECT_A].id]: '<rect x={80} y={100} w={200} h={110} color="blue" fill="semi" />',
-    [before["src/App.tsx#0.1"].id]: "<rect x={360} y={180} w={160} h={120} />",
+    [before["pages/canvas.tsx#0.1"].id]: "<rect x={360} y={180} w={160} h={120} />",
     [before[TEXT].id]: '<text x={100} y={280} text="Hello SoliDraw" />',
   };
   const canvasOrder = () => page.evaluate((ids) => {
@@ -301,7 +302,7 @@ test("default toolbar tools create shapes that become JSX elements", async ({ pa
   const unmanaged = () => page.evaluate(() =>
     (window as any).__solidrawEditor.getCurrentPageShapes().filter((s: any) => !s.meta?.solidrawKey).length);
   expect(await unmanaged()).toBe(0); // provisional tldraw shape replaced by the JSX-rendered one
-  const created = (await shapes(page))["src/App.tsx#0.3"];
+  const created = (await shapes(page))["pages/canvas.tsx#0.3"];
   expect(created).toBeTruthy();
   expect(await page.evaluate(() => (window as any).__solidrawEditor.getSelectedShapeIds())).toEqual([created.id]);
 
@@ -313,7 +314,7 @@ test("default toolbar tools create shapes that become JSX elements", async ({ pa
   await page.keyboard.press("Escape");
   await expect.poll(() => read(APP), { timeout: 10_000 }).toMatch(/<text[\s\S]*?text="New label"[\s\S]*?\/>\s*\n\s*<\/frame>/);
   expectParses(APP);
-  await expect.poll(async () => (await shapes(page))["src/App.tsx#0.4"]?.text).toBe("New label");
+  await expect.poll(async () => (await shapes(page))["pages/canvas.tsx#0.4"]?.text).toBe("New label");
   m = await expectSettled(page);
   expect(m.hmrBatchCount).toBeGreaterThanOrEqual(2);
   expect(await unmanaged()).toBe(0);
@@ -322,7 +323,7 @@ test("default toolbar tools create shapes that become JSX elements", async ({ pa
 });
 
 test("computed props cannot be changed from the canvas: the edit is refused and the canvas snaps back", async ({ page }) => {
-  const computed = pristineApp().replace("export default function App() {", "const left = 40;\nexport default function App() {")
+  const computed = pristineApp().replace("export default function CanvasPage() {", "const left = 40;\nexport default function CanvasPage() {")
     .replace("<rect x={80} y={100}", "<rect x={left * 2} y={100}");
   save(APP, computed);
   const loads = await openEditor(page);
