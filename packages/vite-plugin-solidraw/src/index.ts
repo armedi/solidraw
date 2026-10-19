@@ -34,6 +34,14 @@ const ENTRY_ID = "\0solidraw-entry";
 const SCENE_ID = "\0solidraw-scene";
 const SCENE_PUBLIC = "@solidraw/scene";
 const API_PREFIX = "/__solidraw/api/";
+const UI_FONT_CSS_PATH = "/__solidraw/ui-font.css";
+const UI_FONT_CSS_ID = "\0solidraw-ui-font.css";
+const UI_FONT_ASSET_PREFIX = "/__solidraw/ui-font/";
+const UI_FONT_ASSET_NAMES = new Set([
+  "inter-latin-400-normal.woff2",
+  "inter-latin-500-normal.woff2",
+  "inter-latin-700-normal.woff2",
+]);
 
 const posix = (p: string) => p.replace(/\\/g, "/");
 const hash = (s: string) => createHash("sha1").update(s).digest("hex");
@@ -49,6 +57,7 @@ const HTML = `<!doctype html>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>SoliDraw</title>
+    <link rel="stylesheet" href="${UI_FONT_CSS_PATH}" />
   </head>
   <body style="margin: 0; overflow: hidden">
     <div id="solidraw-root" style="width: 100vw; height: 100vh"></div>
@@ -122,9 +131,13 @@ export default function solidraw(options: SolidrawOptions = {}): Plugin[] {
       if (id === RENDERER_ID) return rendererFile;
       if (id === ENTRY_URL || id === "@solidraw/entry") return ENTRY_ID;
       if (id === SCENE_PUBLIC) return SCENE_ID;
+      if (id === UI_FONT_CSS_PATH) return UI_FONT_CSS_ID;
       return null;
     },
     load(id) {
+      if (id === UI_FONT_CSS_ID) {
+        return readFileSync(path.join(dist, "ui-font.css"), "utf8");
+      }
       const rel = posix(path.relative(root, entryAbs));
       const sceneUrl = rel.startsWith("..") ? `/@fs${entryAbs}` : `/${rel}`;
       if (id === SCENE_ID) {
@@ -132,6 +145,7 @@ export default function solidraw(options: SolidrawOptions = {}): Plugin[] {
       }
       if (id !== ENTRY_ID) return null;
       return `
+import ${JSON.stringify(UI_FONT_CSS_PATH)};
 import { mountSolidraw } from ${JSON.stringify(posix(clientFile))};
 import Scene from ${JSON.stringify(sceneUrl)};
 const SCENE_URL = ${JSON.stringify(sceneUrl)};
@@ -177,8 +191,30 @@ if (import.meta.hot) {
       };
       seedFileSnapshot(entryAbs);
 
+      const uiFontCssFile = path.join(dist, "ui-font.css");
+      const uiFontDir = path.join(dist, "ui-font");
+
       s.middlewares.use(async (req, res, next) => {
         const url = req.url ?? "/";
+        const pathname = url.split("?")[0];
+        if (req.method === "GET" && pathname === UI_FONT_CSS_PATH) {
+          res.setHeader("content-type", "text/css; charset=utf-8");
+          res.setHeader("cache-control", "public, max-age=31536000, immutable");
+          res.end(readFileSync(uiFontCssFile));
+          return;
+        }
+        if (req.method === "GET" && pathname.startsWith(UI_FONT_ASSET_PREFIX)) {
+          const name = pathname.slice(UI_FONT_ASSET_PREFIX.length);
+          if (!UI_FONT_ASSET_NAMES.has(name)) {
+            res.statusCode = 404;
+            res.end("Not found");
+            return;
+          }
+          res.setHeader("content-type", "font/woff2");
+          res.setHeader("cache-control", "public, max-age=31536000, immutable");
+          res.end(readFileSync(path.join(uiFontDir, name)));
+          return;
+        }
         if (url.startsWith(API_PREFIX) && req.method === "POST") {
           const method = url.slice(API_PREFIX.length).split("?")[0] as ApiMethod;
           const fn = api[method] as ((c: ApiContext, r: unknown) => Promise<unknown>) | undefined;
@@ -198,7 +234,6 @@ if (import.meta.hot) {
           }
           return;
         }
-        const pathname = url.split("?")[0];
         if (options.serveEditor !== false && req.method === "GET" && (pathname === "/" || pathname === "/index.html")) {
           const html = await s.transformIndexHtml(url, HTML, req.originalUrl);
           res.setHeader("content-type", "text/html");

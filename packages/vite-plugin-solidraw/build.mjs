@@ -2,8 +2,43 @@
 // editor UI. The UI is compiled with React's automatic JSX runtime here, so the
 // user's Vite pipeline only ever compiles *their* JSX (with Solid).
 import { build } from "esbuild";
-import { rmSync } from "node:fs";
+import { cpSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { execSync } from "node:child_process";
+import { createRequire } from "node:module";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const require = createRequire(import.meta.url);
+
+const UI_FONT_FILES = [
+  "inter-latin-400-normal.woff2",
+  "inter-latin-500-normal.woff2",
+  "inter-latin-700-normal.woff2",
+];
+const UI_FONT_PUBLIC_PREFIX = "/__solidraw/ui-font/";
+
+function buildUiFontAssets() {
+  const interRoot = path.dirname(require.resolve("@fontsource/inter/package.json"));
+  const outFontDir = path.join(here, "dist/ui-font");
+  mkdirSync(outFontDir, { recursive: true });
+
+  const faces = [];
+  for (const file of UI_FONT_FILES) {
+    cpSync(path.join(interRoot, "files", file), path.join(outFontDir, file));
+    const weight = Number(file.match(/-(\d{3})-normal\.woff2$/)?.[1] ?? 400);
+    faces.push(`@font-face {
+  font-family: "Inter";
+  font-style: normal;
+  font-display: swap;
+  font-weight: ${weight};
+  src: url("${UI_FONT_PUBLIC_PREFIX}${file}") format("woff2");
+}`);
+  }
+
+  const varsCss = readFileSync(path.join(here, "src/client/solidraw-ui-font.css"), "utf8");
+  writeFileSync(path.join(here, "dist/ui-font.css"), `${faces.join("\n\n")}\n\n${varsCss}`);
+}
 
 rmSync("dist", { recursive: true, force: true });
 const common = { bundle: true, format: "esm", packages: "external", sourcemap: true, logLevel: "warning", target: "es2022" };
@@ -19,5 +54,6 @@ await build({
   jsxImportSource: "react",
   external: ["vite-plugin-solidraw/renderer"],
 });
+buildUiFontAssets();
 execSync("tsc -p tsconfig.build.json", { stdio: "inherit" });
 console.log("built dist/");
