@@ -8,11 +8,11 @@ export default function App() {
     <>
       <frame name="Canvas" w={640} h={480}>
         <rect x={80} y={100} w={200} h={110} color="blue" fill="semi" />
-        <text x={222.26} y={322.9} text="Hello SolidDraw" />
+        <rect x={360} y={180} w={160} h={120} />
+        <text x={100} y={280} text="Hello SoliDraw" />
         <Badge />
         <Counter />
       </frame>
-      <Counter />
       <Showcase />
     </>
   );
