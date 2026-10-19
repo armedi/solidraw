@@ -1,0 +1,11 @@
+:root {
+	--tl-font-ui: "Inter", sans-serif;
+}
+html,
+body {
+	font-family: var(--tl-font-ui);
+}
+.tl-container {
+	--font-body: var(--tl-font-ui);
+	font-family: var(--tl-font-ui);
+}
