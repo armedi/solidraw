@@ -169,8 +169,20 @@ export function wireCanvasToCode(editor: Editor, entryFile: string | null) {
   const skipReparent = new Set<TLShapeId>();
   const pendingUnwrap = new Map<TLShapeId, SolidrawSource>();
   let selectAfterReconcile: string | null = null;
+  /** Provisional tldraw shapes to remove once the JSX-driven shape exists (avoids flash/disappear on HMR lag). */
+  const pendingProvisionalDelete = new Map<TLShapeId, string>();
   let timer: ReturnType<typeof setTimeout> | null = null;
   let flushing = false;
+
+  const flushPendingProvisionalDeletes = () => {
+    if (!pendingProvisionalDelete.size) return;
+    for (const [provId, expectKey] of [...pendingProvisionalDelete.entries()]) {
+      const managed = editor.getCurrentPageShapes().find((s) => s.meta?.solidrawKey === expectKey);
+      if (!managed || managed.id === provId) continue;
+      editor.run(() => editor.deleteShapes([provId]), { history: "ignore" });
+      pendingProvisionalDelete.delete(provId);
+    }
+  };
 
   const schedule = (ms = 60) => {
     if (timer) clearTimeout(timer);
@@ -199,6 +211,7 @@ export function wireCanvasToCode(editor: Editor, entryFile: string | null) {
       orderSnapshot.clear();
       void refreshSceneRoot();
     }
+    flushPendingProvisionalDeletes();
     if (selectAfterReconcile) {
       const target = editor.getCurrentPageShapes().find((s) => s.meta?.solidrawKey === selectAfterReconcile);
       if (target) {
@@ -438,12 +451,17 @@ export function wireCanvasToCode(editor: Editor, entryFile: string | null) {
         }
         const res = await insertJsxChild(parent, tag, props);
         check(res);
-        if (res.ok) {
+        if (res.ok && res.written !== false) {
           if (tag === "arrow" && res.line != null && res.column != null && res.stableId) {
             await flushArrowBindings([{ id, source: { file: parent.file, line: res.line, column: res.column, stableId: res.stableId } }]);
           }
-          if (res.stableId) selectAfterReconcile = `${parent.file}#${res.stableId}`;
-          editor.run(() => editor.deleteShapes([id]), { history: "ignore" });
+          if (res.stableId) {
+            const expectKey = `${parent.file}#${res.stableId}`;
+            selectAfterReconcile = expectKey;
+            pendingProvisionalDelete.set(id, expectKey);
+            flushPendingProvisionalDeletes();
+            if (pendingProvisionalDelete.has(id)) schedule(120);
+          }
         }
       }
       skipReparent.clear();
