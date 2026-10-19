@@ -142,6 +142,16 @@ export function DesignSurface({ options }: { options: SolidrawClientOptions }) {
 
     let lastEntryRefreshTs = -1;
     let entryIncrementalSuppressed = false;
+    let childStructuralTimer: ReturnType<typeof setTimeout> | null = null;
+    const scheduleChildStructuralRefresh = () => {
+      if (childStructuralTimer) clearTimeout(childStructuralTimer);
+      childStructuralTimer = setTimeout(() => {
+        childStructuralTimer = null;
+        loadLatestScene((Scene) => hotRefreshEntryScene(() => Scene));
+        commitStructuralRemovals();
+        clearCanvasOrderSnapshot();
+      }, 400);
+    };
     const applyEntrySceneRefresh = (ts: number, preserveInstanceKeys: boolean) => {
       if (ts === lastEntryRefreshTs) return;
       lastEntryRefreshTs = ts;
@@ -172,6 +182,7 @@ export function DesignSurface({ options }: { options: SolidrawClientOptions }) {
       metrics.sceneStructuralRefresh = !!data.sceneStructuralRefresh;
       if (data.sceneStructuralRefresh) {
         metrics.pendingStructuralRefreshTs = data.ts;
+        if (sceneEntryRel && data.file !== sceneEntryRel) scheduleChildStructuralRefresh();
       }
       if (sceneEntryRel && data.file === sceneEntryRel) {
         metrics.pendingEntryLoadTs = data.ts;
