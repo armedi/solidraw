@@ -14,12 +14,15 @@ const RENDERER = path.resolve(
 const BACKUP = `${RENDERER}.e2e-backup`;
 
 test.describe.serial("stale dist vs fresh renderer (signal batch)", () => {
-  test.afterAll(() => {
+  const restoreRenderer = () => {
     if (fs.existsSync(BACKUP)) {
       fs.copyFileSync(BACKUP, RENDERER);
       fs.unlinkSync(BACKUP);
     }
-  });
+  };
+
+  test.afterEach(() => restoreRenderer());
+  test.afterAll(() => restoreRenderer());
 
   test("fresh dist: Counter ticks (baseline for stale comparison)", async ({ page }) => {
     await openEditor(page);

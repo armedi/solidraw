@@ -129,12 +129,33 @@ function nearestManagedParent(editor: Editor, shape: TLShape, sceneRoot: Solidra
   return undefined;
 }
 
+/** Internal canvas edits (provisional tagging, duplicate-meta strip) must not enqueue write-back. */
+let bypassCanvasSync = false;
+function withoutCanvasSync(fn: () => void) {
+  bypassCanvasSync = true;
+  try {
+    fn();
+  } finally {
+    bypassCanvasSync = false;
+  }
+}
+
+function remoteEditorRun(editor: Editor, fn: () => void) {
+  editor.store.mergeRemoteChanges(() => {
+    editor.run(fn, { history: "ignore" });
+  });
+}
+
 function stripDuplicateMeta(editor: Editor, shape: TLShape) {
   const key = shape.meta?.solidrawKey;
   if (typeof key !== "string" || !key) return false;
   const clash = editor.getCurrentPageShapes().some((s) => s.id !== shape.id && s.meta?.solidrawKey === key);
   if (!clash) return false;
-  editor.updateShape({ id: shape.id, type: shape.type, meta: {} });
+  withoutCanvasSync(() => {
+    editor.run(() => {
+      editor.updateShape({ id: shape.id, type: shape.type, meta: {} });
+    }, { history: "ignore" });
+  });
   return true;
 }
 
@@ -172,9 +193,34 @@ export function wireCanvasToCode(editor: Editor, entryFile: string | null) {
   /** Provisional tldraw shapes to remove once the JSX-driven shape exists (avoids flash/disappear on HMR lag). */
   const PROVISIONAL_MAX_MS = 8000;
   const pendingProvisionalDelete = new Map<TLShapeId, { expectKey: string; since: number }>();
+  (globalThis as typeof globalThis & { __solidrawPendingProvisionals?: () => number }).__solidrawPendingProvisionals =
+    () => pendingProvisionalDelete.size;
   let provisionalSweepTimer: ReturnType<typeof setInterval> | null = null;
+  let provisionalNudgeTimer: ReturnType<typeof setTimeout> | null = null;
   let timer: ReturnType<typeof setTimeout> | null = null;
   let flushing = false;
+
+  const nudgeProvisionals = () => {
+    if (!pendingProvisionalDelete.size) return;
+    if (editor.inputs.isPointing || editor.inputs.isDragging || editor.getEditingShapeId()) {
+      scheduleProvisionalNudge();
+      return;
+    }
+    flushPendingProvisionalDeletes();
+    if (!pendingProvisionalDelete.size) return;
+    (globalThis as typeof globalThis & { __solidrawRefreshScene?: () => void }).__solidrawRefreshScene?.();
+    reconcile("restore");
+    flushPendingProvisionalDeletes();
+  };
+
+  const scheduleProvisionalNudge = () => {
+    if (!pendingProvisionalDelete.size) return;
+    if (provisionalNudgeTimer) clearTimeout(provisionalNudgeTimer);
+    provisionalNudgeTimer = setTimeout(() => {
+      provisionalNudgeTimer = null;
+      nudgeProvisionals();
+    }, 400);
+  };
 
   const stopProvisionalSweepIfEmpty = () => {
     if (pendingProvisionalDelete.size === 0 && provisionalSweepTimer) {
@@ -186,9 +232,26 @@ export function wireCanvasToCode(editor: Editor, entryFile: string | null) {
   const flushPendingProvisionalDeletes = () => {
     if (!pendingProvisionalDelete.size) return;
     for (const [provId, { expectKey }] of [...pendingProvisionalDelete.entries()]) {
+      const prov = editor.getShape(provId);
+      if (prov?.meta?.solidrawKey === expectKey) {
+        pendingProvisionalDelete.delete(provId);
+        continue;
+      }
       const managed = editor.getCurrentPageShapes().find((s) => s.meta?.solidrawKey === expectKey);
       if (!managed || managed.id === provId) continue;
-      editor.run(() => editor.deleteShapes([provId]), { history: "ignore" });
+      const pendingMatches = editor
+        .getCurrentPageShapes()
+        .filter(
+          (s) =>
+            s.id !== managed.id &&
+            (s.id === provId || s.meta?.solidrawPendingKey === expectKey),
+        )
+        .map((s) => s.id);
+      withoutCanvasSync(() => {
+        editor.run(() => {
+          editor.deleteShapes(pendingMatches.length ? pendingMatches : [provId]);
+        }, { history: "ignore" });
+      });
       pendingProvisionalDelete.delete(provId);
     }
     stopProvisionalSweepIfEmpty();
@@ -206,9 +269,9 @@ export function wireCanvasToCode(editor: Editor, entryFile: string | null) {
           flushPendingProvisionalDeletes();
           if (!pendingProvisionalDelete.has(provId)) return;
           const managed = editor.getCurrentPageShapes().find((s) => s.meta?.solidrawKey === entry.expectKey);
-          if (managed && managed.id !== provId) {
+          withoutCanvasSync(() => {
             editor.run(() => editor.deleteShapes([provId]), { history: "ignore" });
-          }
+          });
           pendingProvisionalDelete.delete(provId);
           stopProvisionalSweepIfEmpty();
         });
@@ -218,9 +281,24 @@ export function wireCanvasToCode(editor: Editor, entryFile: string | null) {
 
   const queueProvisionalDelete = (provId: TLShapeId, expectKey: string) => {
     pendingProvisionalDelete.set(provId, { expectKey, since: Date.now() });
+    const prov = editor.getShape(provId);
+    if (prov) {
+      withoutCanvasSync(() => {
+        editor.run(() => {
+          editor.updateShape({
+            id: provId,
+            type: prov.type,
+            meta: { ...prov.meta, solidrawPendingKey: expectKey },
+          });
+        }, { history: "ignore" });
+      });
+    }
     ensureProvisionalSweep();
     flushPendingProvisionalDeletes();
-    if (pendingProvisionalDelete.has(provId)) schedule(120);
+    if (pendingProvisionalDelete.has(provId)) {
+      schedule(120);
+      scheduleProvisionalNudge();
+    }
   };
 
   const schedule = (ms = 60) => {
@@ -261,7 +339,7 @@ export function wireCanvasToCode(editor: Editor, entryFile: string | null) {
   });
 
   editor.sideEffects.registerBeforeChangeHandler("shape", (prev, next, source) => {
-    if (!isUserEdit(source)) return next;
+    if (bypassCanvasSync || !isUserEdit(source)) return next;
     const src = metaFromShape(next.meta);
     if (src && !patches.has(next.id)) patches.set(next.id, { source: src, original: shapeToPatchProps(prev, editor) });
     if (src && prev.parentId !== next.parentId && !reparents.has(next.id)) {
@@ -280,7 +358,7 @@ export function wireCanvasToCode(editor: Editor, entryFile: string | null) {
   });
 
   editor.sideEffects.registerAfterChangeHandler("shape", (prev, next, source) => {
-    if (!isUserEdit(source)) return;
+    if (bypassCanvasSync || !isUserEdit(source)) return;
     const src = metaFromShape(next.meta);
     if (src && prev.parentId !== next.parentId) {
       const newParent = editor.getShape(next.parentId);
@@ -297,7 +375,7 @@ export function wireCanvasToCode(editor: Editor, entryFile: string | null) {
   });
 
   editor.sideEffects.registerAfterCreateHandler("shape", (shape, source) => {
-    if (!isUserEdit(source)) return;
+    if (bypassCanvasSync || !isUserEdit(source)) return;
     if (stripDuplicateMeta(editor, shape)) {
       creates.add(shape.id);
       schedule();
@@ -314,7 +392,7 @@ export function wireCanvasToCode(editor: Editor, entryFile: string | null) {
   });
 
   editor.sideEffects.registerBeforeDeleteHandler("shape", (shape, source) => {
-    if (!isUserEdit(source)) return;
+    if (bypassCanvasSync || !isUserEdit(source)) return;
     if (creates.delete(shape.id)) return;
     const src = metaFromShape(shape.meta);
     if (shape.type === "group" && src) {
@@ -498,7 +576,13 @@ export function wireCanvasToCode(editor: Editor, entryFile: string | null) {
             const expectKey = `${parent.file}#${res.stableId}`;
             selectAfterReconcile = expectKey;
             queueProvisionalDelete(id, expectKey);
+            if (tag === "arrow") nudgeProvisionals();
           }
+        } else {
+          withoutCanvasSync(() => {
+            editor.run(() => editor.deleteShapes([id]), { history: "ignore" });
+          });
+          pendingProvisionalDelete.delete(id);
         }
       }
       skipReparent.clear();
@@ -562,6 +646,7 @@ export function wireCanvasToCode(editor: Editor, entryFile: string | null) {
     } finally {
       flushing = false;
     }
+    scheduleProvisionalNudge();
     if (refused && !structuralApplied && groupWraps.size === 0) reconcile("restore");
     else if (groupWraps.size > 0) schedule(120);
   }

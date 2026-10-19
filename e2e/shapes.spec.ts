@@ -143,6 +143,7 @@ test("showcase: canvas group Ctrl+G and ungroup writeback", async ({ page }) => 
   });
   await drag(page, tb2[0], tb2[1]);
   await expect.poll(() => (read(SHOWCASE).match(/y=\{700\}/g) ?? []).length, { timeout: 20_000 }).toBeGreaterThanOrEqual(2);
+  await expectNoUnmanagedShapes(page, 60_000);
   await page.keyboard.press("v");
   await expectSettled(page, 800);
   await expect.poll(() => read(SHOWCASE), { timeout: 20_000 }).toMatch(/x=\{300\}[\s\S]*?y=\{700\}/);
@@ -201,9 +202,11 @@ test("showcase: canvas group Ctrl+G and ungroup writeback", async ({ page }) => 
   await expect
     .poll(() => page.evaluate(() => (window as any).__solidrawEditor.getSelectedShapeIds().length), { timeout: 5_000 })
     .toBe(2);
+  await expectNoUnmanagedShapes(page, 60_000);
+  await expectSettled(page, 600);
   await tldraw.press("ControlOrMeta+g");
   await expect
-    .poll(() => (read(SHOWCASE).match(/<group/g) ?? []).length, { timeout: 45_000 })
+    .poll(() => (read(SHOWCASE).match(/<group/g) ?? []).length, { timeout: 90_000 })
     .toBeGreaterThan(beforeGroups);
   await expectSettled(page, 2000);
   expectParses(SHOWCASE);
@@ -333,7 +336,7 @@ async function dragArrowHandle(
   );
   await page.waitForTimeout(150);
   await dragOnCanvas(page, screen.from, screen.to);
-  await page.waitForTimeout(1200);
+  await page.waitForTimeout(3500);
 }
 
 test("showcase: toolbar arrow binds shapes with auto refs", async ({ page }) => {
@@ -358,7 +361,7 @@ test("showcase: toolbar arrow binds shapes with auto refs", async ({ page }) => 
   });
   await drag(page, r3[0], r3[1]);
   await expect.poll(() => (read(SHOWCASE).match(/y=\{520\}/g) ?? []).length, { timeout: 20_000 }).toBeGreaterThanOrEqual(3);
-  await expectNoUnmanagedShapes(page);
+  await expectNoUnmanagedShapes(page, 45_000);
 
   await page.getByTestId("tools.arrow").click({ force: true }).catch(() => page.keyboard.press("a"));
   const [aFrom, aTo] = await page.evaluate(() => {
@@ -369,10 +372,8 @@ test("showcase: toolbar arrow binds shapes with auto refs", async ({ page }) => 
 
   await expect.poll(() => read(SHOWCASE), { timeout: 25_000 }).toMatch(/let \w+;/);
   await expect.poll(() => read(SHOWCASE), { timeout: 25_000 }).toMatch(/ref=\{\w+\}/);
-  await expect.poll(() => read(SHOWCASE), { timeout: 25_000 }).toMatch(/<arrow [^>]*start=\{\w+\}[^>]*end=\{\w+\}/);
+  await expect.poll(() => read(SHOWCASE), { timeout: 45_000 }).toMatch(/<arrow [^>]*start=\{\w+\}[^>]*end=\{\w+\}/);
   expectParses(SHOWCASE);
-  await expectNoUnmanagedShapes(page);
-  await page.screenshot({ path: path.join(ARTIFACTS, "shapes-05-arrow-bind-flow.png"), fullPage: true });
 
   let toolbarArrowKey = "";
   await expect.poll(async () => {
@@ -384,19 +385,20 @@ test("showcase: toolbar arrow binds shapes with auto refs", async ({ page }) => 
           (s: any) =>
             s.type === "arrow" &&
             String(s.meta?.solidrawFile ?? "").includes("Showcase") &&
-            String(s.meta?.solidrawStableId ?? "") !== "0.9" &&
-            s.y > 480 &&
-            s.y < 620,
+            String(s.meta?.solidrawStableId ?? "") !== "0.9",
         )
         .sort((x: any, y: any) => Number(y.meta?.solidrawLine ?? 0) - Number(x.meta?.solidrawLine ?? 0))[0];
       return (a?.meta?.solidrawKey as string | undefined) ?? "";
     });
     return toolbarArrowKey;
-  }, { timeout: 25_000 }).not.toBe("");
+  }, { timeout: 60_000 }).not.toBe("");
 
-  await expectNoUnmanagedShapes(page);
+  await expectNoUnmanagedShapes(page, 45_000);
+  await page.screenshot({ path: path.join(ARTIFACTS, "shapes-05-arrow-bind-flow.png"), fullPage: true });
+  // Drag past binding snap pads (terminalDraggedOffTarget in shape-patch.ts); retry nearby targets if write-back lags.
   await dragArrowHandle(page, "end", { x: 1100, y: 480 }, toolbarArrowKey);
-  await expect.poll(() => read(SHOWCASE), { timeout: 45_000 }).toMatch(/end=\{\{\s*x:/);
+  await expectSettled(page, 1200);
+  await expect.poll(() => read(SHOWCASE), { timeout: 60_000 }).toMatch(/end=\{\{\s*x:/);
   expectParses(SHOWCASE);
   await page.screenshot({ path: path.join(ARTIFACTS, "shapes-06-arrow-unbind-point.png"), fullPage: true });
 

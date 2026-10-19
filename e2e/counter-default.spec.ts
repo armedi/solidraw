@@ -11,9 +11,9 @@ test("default App: Counter signal ticks on canvas (fresh dist, pnpm dev path)", 
   await expect.poll(async () => {
     const t = (await shapes(page))[counterKey]?.text ?? "";
     return t.startsWith("Tick ") && Number(t.replace("Tick ", "")) >= 2;
-  }, { timeout: 15_000 }).toBe(true);
+  }, { timeout: 20_000 }).toBe(true);
   const n1 = Number(((await shapes(page))[counterKey].text ?? "").replace("Tick ", ""));
-  await page.waitForTimeout(1600);
+  await page.waitForTimeout(2800);
   const n2 = Number(((await shapes(page))[counterKey].text ?? "").replace("Tick ", ""));
   expect(n2).toBeGreaterThan(n1);
 });

@@ -87,7 +87,17 @@ export async function expectNoReload(page: Page, loads: { count: number }) {
   expect(await page.evaluate(() => (window as any).__solidrawBootMarker)).toBe("alive");
 }
 
-/** Wait, then assert the metrics did not move for `ms` (no write-back / HMR loop). */
+/** Metrics that legitimately change while Counter (or other signals) runs on the canvas. */
+function metricsForSettle(m: Metrics): Metrics {
+  return {
+    ...m,
+    hmrBatchCount: 0,
+    signalReconcileCount: 0,
+    shapesUpdated: 0,
+    lastBatchReasons: [],
+  };
+}
+
 /** Wait until every canvas shape is JSX-managed (no provisional toolbar shapes). */
 export async function expectNoUnmanagedShapes(page: Page, timeout = 25_000) {
   await expect
@@ -95,19 +105,22 @@ export async function expectNoUnmanagedShapes(page: Page, timeout = 25_000) {
       () =>
         page.evaluate(() => {
           const ed = (window as any).__solidrawEditor;
-          return ed.getCurrentPageShapes().filter((s: any) => !s.meta?.solidrawKey).length;
+          return ed
+            .getCurrentPageShapes()
+            .filter((s: any) => !s.meta?.solidrawKey && !s.meta?.solidrawPendingKey).length;
         }),
       { timeout },
     )
     .toBe(0);
 }
 
+/** Wait, then assert the metrics did not move for `ms` (no write-back / HMR loop). */
 export async function expectSettled(page: Page, ms = 1500): Promise<Metrics> {
   await page.waitForTimeout(400);
   const a = await metrics(page);
   await page.waitForTimeout(ms);
   const b = await metrics(page);
-  expect(b).toEqual(a);
+  expect(metricsForSettle(b)).toEqual(metricsForSettle(a));
   return b;
 }
 

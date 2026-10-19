@@ -154,16 +154,19 @@ function patchArrowTerminals(shape: TLShape, editor: Editor, props: PatchProps) 
   for (const term of ["start", "end"] as const) {
     const pt = (shape.props as Record<string, unknown>)[term] as { x: number; y: number };
     const b = byTerm.get(term);
-    if (b && !terminalDraggedOffTarget(editor, shape, term, pt, b)) {
-      const target = editor.getShape(b.toId);
-      const ref = target?.meta?.solidrawRef;
-      if (typeof ref === "string" && ref) {
-        props[term] = `@ref:${ref}`;
-        continue;
-      }
-      if (target?.meta?.solidrawKey) {
-        props[term] = `@needref:${target.meta.solidrawKey}`;
-        continue;
+    if (b) {
+      const draggedOff = terminalDraggedOffTarget(editor, shape, term, pt, b);
+      if (!draggedOff) {
+        const target = editor.getShape(b.toId);
+        const ref = target?.meta?.solidrawRef;
+        if (typeof ref === "string" && ref) {
+          props[term] = `@ref:${ref}`;
+          continue;
+        }
+        if (target?.meta?.solidrawKey) {
+          props[term] = `@needref:${target.meta.solidrawKey}`;
+          continue;
+        }
       }
     }
     props[term] = JSON.stringify({ x: round2(pt.x), y: round2(pt.y) });
