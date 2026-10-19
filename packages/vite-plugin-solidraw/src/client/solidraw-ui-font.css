@@ -1,11 +1,10 @@
-:root {
-	--tl-font-ui: "Inter", sans-serif;
+/* tldraw UI reads --font-body (not a bundled --tl-font-ui). Frame labels use weight 400. */
+:root,
+.tl-container,
+.tlui-layout {
+	--font-body: "Inter", sans-serif;
+	font-family: "Inter", sans-serif;
 }
-html,
-body {
-	font-family: var(--tl-font-ui);
-}
-.tl-container {
-	--font-body: var(--tl-font-ui);
-	font-family: var(--tl-font-ui);
+.tl-frame-label {
+	font-family: "Inter", sans-serif;
 }

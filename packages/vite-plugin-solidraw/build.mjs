@@ -11,7 +11,11 @@ import { fileURLToPath } from "node:url";
 const here = path.dirname(fileURLToPath(import.meta.url));
 const require = createRequire(import.meta.url);
 
-const UI_FONT_FILES = ["inter-latin-500-normal.woff2", "inter-latin-700-normal.woff2"];
+const UI_FONT_FILES = [
+  "inter-latin-400-normal.woff2",
+  "inter-latin-500-normal.woff2",
+  "inter-latin-700-normal.woff2",
+];
 const UI_FONT_PUBLIC_PREFIX = "/__solidraw/ui-font/";
 
 function buildUiFontAssets() {
@@ -22,7 +26,7 @@ function buildUiFontAssets() {
   const faces = [];
   for (const file of UI_FONT_FILES) {
     cpSync(path.join(interRoot, "files", file), path.join(outFontDir, file));
-    const weight = file.includes("-500-") ? 500 : 700;
+    const weight = Number(file.match(/-(\d{3})-normal\.woff2$/)?.[1] ?? 400);
     faces.push(`@font-face {
   font-family: "Inter";
   font-style: normal;

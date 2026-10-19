@@ -37,7 +37,11 @@ const API_PREFIX = "/__solidraw/api/";
 const UI_FONT_CSS_PATH = "/__solidraw/ui-font.css";
 const UI_FONT_CSS_ID = "\0solidraw-ui-font.css";
 const UI_FONT_ASSET_PREFIX = "/__solidraw/ui-font/";
-const UI_FONT_ASSET_NAMES = new Set(["inter-latin-500-normal.woff2", "inter-latin-700-normal.woff2"]);
+const UI_FONT_ASSET_NAMES = new Set([
+  "inter-latin-400-normal.woff2",
+  "inter-latin-500-normal.woff2",
+  "inter-latin-700-normal.woff2",
+]);
 
 const posix = (p: string) => p.replace(/\\/g, "/");
 const hash = (s: string) => createHash("sha1").update(s).digest("hex");
@@ -53,6 +57,7 @@ const HTML = `<!doctype html>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>SoliDraw</title>
+    <link rel="stylesheet" href="${UI_FONT_CSS_PATH}" />
   </head>
   <body style="margin: 0; overflow: hidden">
     <div id="solidraw-root" style="width: 100vw; height: 100vh"></div>
