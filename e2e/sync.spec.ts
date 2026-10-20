@@ -2,7 +2,7 @@ import { expect, test } from "@playwright/test";
 import path from "node:path";
 import { pristineApp, pristineBadge, registerExampleIsolation } from "./example-isolation.ts";
 import {
-  APP, ARTIFACTS, BADGE, center, expectNoReload, expectParses, expectSettled, ids, metrics, openEditor, read, resetMetrics, save, shapes,
+  APP, ARTIFACTS, BADGE, center, expectNoReload, expectParses, expectSettled, ids, metrics, openEditor, read, reloadEditor, resetMetrics, save, shapes,
 } from "./helpers.ts";
 
 registerExampleIsolation();
@@ -200,9 +200,24 @@ test("editing text on the canvas rewrites the text prop", async ({ page }) => {
   await page.keyboard.press("Escape");
   await expect.poll(() => read(APP), { timeout: 10_000 }).toContain('text="Typed on canvas"');
   expect(expectParses(APP)).toContain('text="Typed on canvas"');
-  expect(expectParses(APP)).not.toContain('text="Hello SolidDraw"');
+  expect(expectParses(APP)).not.toContain('text="Hello SoliDraw"');
   expect((await expectSettled(page)).hmrBatchCount).toBeGreaterThanOrEqual(1);
   await expectNoReload(page, loads);
+});
+
+test("deleting a shape right after HMR still removes JSX and survives reload", async ({ page }) => {
+  await openEditor(page);
+  save(APP, pristineApp().replace("x={80} y={100}", "x={88} y={100}"));
+  await expect.poll(async () => (await shapes(page))[RECT_A].x).toBe(88);
+  const c = await center(page, TEXT);
+  await page.mouse.click(c.x, c.y);
+  await page.keyboard.press("Delete");
+  await expect.poll(() => read(APP), { timeout: 10_000 }).not.toContain('text="Hello SoliDraw"');
+  await reloadEditor(page);
+  expect(read(APP)).not.toContain('text="Hello SoliDraw"');
+  expect(expectParses(APP)).not.toContain('text="Hello SoliDraw"');
+  const after = await shapes(page);
+  expect(after[TEXT]).toBeUndefined();
 });
 
 test("deleting a shape with the keyboard removes its JSX element", async ({ page }) => {
@@ -212,17 +227,18 @@ test("deleting a shape with the keyboard removes its JSX element", async ({ page
     const ed = (window as any).__solidrawEditor;
     const s = ed.getCurrentPageShapes().find((s: any) => s.meta?.solidrawKey === key);
     ed.select(s.id);
-  }, "pages/canvas.tsx#0.1");
+  }, RECT_B);
   await page.keyboard.press("Delete");
-  await expect.poll(() => read(APP), { timeout: 10_000 }).not.toContain('text="Hello SolidDraw"');
-  expect(expectParses(APP)).not.toContain('text="Hello SolidDraw"');
+  await expect.poll(() => read(APP), { timeout: 10_000 }).not.toContain("x={360}");
+  expect(expectParses(APP)).not.toContain("x={360}");
+  expect(expectParses(APP)).not.toMatch(/w=\{160\} h=\{120\}/);
   const m = await expectSettled(page);
   expect(m.hmrBatchCount).toBeGreaterThanOrEqual(1);
   expect(m.fallbackRemountCount).toBe(0);
   const after = await shapes(page);
   expect(Object.keys(after).length).toBe(Object.keys(before).length - 1);
   expect(after[RECT_A].id).toBe(before[RECT_A].id);
-  expect(after[TEXT]).toBeUndefined();
+  expect(after["pages/canvas.tsx#0.1"].id).toBe(before[TEXT].id);
   await expectNoReload(page, loads);
 });
 

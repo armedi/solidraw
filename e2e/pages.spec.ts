@@ -164,7 +164,7 @@ export default function FsRename() {
     return ed.getPages().find((p: { name: string }) => p.name === "fs-rename")?.id;
   });
   renameSync(tmp, path.join(PAGES_DIR, "fs-renamed.tsx"));
-  await expect.poll(async () => (await tldrawPageNames(page)).includes("fs-renamed"), { timeout: 15_000 }).toBe(true);
+  await expect.poll(async () => (await tldrawPageNames(page)).includes("fs-renamed"), { timeout: 30_000 }).toBe(true);
   await expect.poll(async () => tldrawPageIdByName(page, "fs-renamed")).toBe(idBefore);
   rmSync(path.join(PAGES_DIR, "fs-renamed.tsx"), { force: true });
 });

@@ -2,7 +2,7 @@ import { test, type Page } from "@playwright/test";
 import { execSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import { APP, BADGE, COUNTER, EXAMPLE, read, save } from "./helpers.ts";
+import { APP, BADGE, COUNTER, EXAMPLE, expectSettled, read, save } from "./helpers.ts";
 
 const REPO = path.resolve(EXAMPLE, "../..");
 const FIXTURE_PAGES = path.resolve(REPO, "e2e/fixtures/basic-pages");
@@ -113,7 +113,7 @@ export async function settleOpenCanvas(page: Page) {
       },
       { timeout: 15_000 },
     );
-    await page.waitForTimeout(1200);
+    await expectSettled(page, { timeout: 25_000 }).catch(() => undefined);
   } catch {
     /* page not on editor */
   }
@@ -121,7 +121,10 @@ export async function settleOpenCanvas(page: Page) {
 
 export function registerExampleIsolation() {
   test.beforeAll(() => restoreExampleSources());
-  test.beforeEach(() => restoreExampleSources());
+  test.beforeEach(async ({ page }) => {
+    restoreExampleSources();
+    await settleOpenCanvas(page);
+  });
   test.afterEach(async ({ page }) => {
     restoreExampleSources();
     await settleOpenCanvas(page);

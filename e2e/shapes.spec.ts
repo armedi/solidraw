@@ -126,12 +126,8 @@ test("showcase: group from code renders grouped children", async ({ page }) => {
 });
 
 test("showcase: canvas group Ctrl+G and ungroup writeback", async ({ page }) => {
-<<<<<<< HEAD
   await openEditorFresh(page);
   await expectCanvasQuiescent(page);
-=======
-  await openEditor(page);
->>>>>>> 01ee71f (fix(e2e): un-skip group and Counter tests; fix multi-module group wrap)
   const beforeGroups = (read(SHOWCASE).match(/<group/g) ?? []).length;
   await page.mouse.click(900, 400);
   await page.keyboard.press("r");
@@ -216,27 +212,6 @@ test("showcase: canvas group Ctrl+G and ungroup writeback", async ({ page }) => 
       },
       { timeout: 90_000 },
     )
-<<<<<<< HEAD
-=======
-    .toBeGreaterThanOrEqual(2);
-  await page.evaluate(() => {
-    const ed = (window as any).__solidrawEditor;
-    ed.markHistoryStoppingPoint("group");
-    ed.groupShapes(ed.getSelectedShapeIds());
-  });
-  await expect
-    .poll(
-      () =>
-        page.evaluate(() => {
-          const ed = (window as any).__solidrawEditor;
-          return ed.getCurrentPageShapes().some((s: any) => s.type === "group" && !s.meta?.solidrawKey);
-        }),
-      { timeout: 15_000 },
-    )
-    .toBe(true);
-  await expect
-    .poll(() => (read(SHOWCASE).match(/<group/g) ?? []).length, { timeout: 90_000 })
->>>>>>> 01ee71f (fix(e2e): un-skip group and Counter tests; fix multi-module group wrap)
     .toBeGreaterThan(beforeGroups);
   await expectSettled(page, { timeout: 15_000 });
   expectParses(SHOWCASE);

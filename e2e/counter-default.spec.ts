@@ -4,8 +4,8 @@ import { openEditor, shapes } from "./helpers.ts";
 
 registerExampleIsolation();
 
-/** Counter is in committed App.tsx — no save() / disk injection in this test. */
-test("default App: Counter signal ticks on canvas (fresh dist, pnpm dev path)", async ({ page }) => {
+/** Counter is in committed pages/canvas.tsx — no save() / disk injection in this test. */
+test("default canvas page: Counter signal ticks (fresh dist, pnpm dev path)", async ({ page }) => {
   await openEditor(page);
   const counterKey = "src/Counter.tsx#0";
   await expect.poll(async () => {
