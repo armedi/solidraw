@@ -57,6 +57,11 @@ export type Metrics = {
   pendingSaveFile: string | null;
   lastHotUpdateFiles: string[];
   lastBatchReasons: string[];
+  sceneStructuralRefresh?: boolean;
+  pendingStructuralRefreshTs?: number | null;
+  entryHotRefresh?: boolean;
+  entryOrderRefresh?: boolean;
+  pendingEntryLoadTs?: number | null;
 };
 
 export function metrics(page: Page): Promise<Metrics> {
@@ -82,6 +87,18 @@ export async function openEditor(page: Page) {
   return loads;
 }
 
+/** Full reload after HMR-heavy tests so canvas-sync / scene root are clean before toolbar flows. */
+export async function openEditorFresh(page: Page) {
+  await openEditor(page);
+  await page.reload();
+  await page.waitForFunction(() => {
+    const ed = (window as any).__solidrawEditor;
+    return ed && ed.getCurrentPageShapes().some((s: any) => s.meta?.solidrawKey);
+  });
+  await page.waitForTimeout(300);
+  await resetMetrics(page);
+}
+
 export async function expectNoReload(page: Page, loads: { count: number }) {
   expect(loads.count).toBe(1);
   expect(await page.evaluate(() => (window as any).__solidrawBootMarker)).toBe("alive");
@@ -94,8 +111,30 @@ function metricsForSettle(m: Metrics): Metrics {
     hmrBatchCount: 0,
     signalReconcileCount: 0,
     shapesUpdated: 0,
+    shapesCreated: 0,
+    shapesDeleted: 0,
     lastBatchReasons: [],
+    sceneStructuralRefresh: false,
+    pendingStructuralRefreshTs: null,
+    entryHotRefresh: false,
+    entryOrderRefresh: false,
+    pendingEntryLoadTs: null,
   };
+}
+
+/** No active canvas→source flush and no provisional toolbar shapes awaiting JSX meta. */
+export async function expectCanvasQuiescent(page: Page, timeout = 60_000) {
+  await expect
+    .poll(
+      () =>
+        page.evaluate(() => {
+          const flushing = (window as any).__solidrawCanvasSyncFlushing?.() ?? false;
+          const pending = (window as any).__solidrawPendingProvisionals?.() ?? 0;
+          return !flushing && pending === 0;
+        }),
+      { timeout },
+    )
+    .toBe(true);
 }
 
 /** Wait until every canvas shape is JSX-managed (no provisional toolbar shapes). */

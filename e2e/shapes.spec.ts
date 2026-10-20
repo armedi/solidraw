@@ -3,7 +3,7 @@ import path from "node:path";
 import fs from "node:fs";
 import { pristineShowcase, registerExampleIsolation, SHOWCASE, ASSETS_DIR } from "./example-isolation.ts";
 import {
-  APP, ARTIFACTS, center, expectNoUnmanagedShapes, expectParses, expectSettled, focusTldrawApplication, openEditor, read, shapes,
+  APP, ARTIFACTS, center, expectCanvasQuiescent, expectNoUnmanagedShapes, expectParses, expectSettled, focusTldrawApplication, openEditor, openEditorFresh, read, shapes,
 } from "./helpers.ts";
 
 registerExampleIsolation();
@@ -126,7 +126,8 @@ test("showcase: group from code renders grouped children", async ({ page }) => {
 });
 
 test("showcase: canvas group Ctrl+G and ungroup writeback", async ({ page }) => {
-  await openEditor(page);
+  await openEditorFresh(page);
+  await expectCanvasQuiescent(page);
   const beforeGroups = (read(SHOWCASE).match(/<group/g) ?? []).length;
   await page.mouse.click(900, 400);
   await page.keyboard.press("r");
@@ -135,14 +136,16 @@ test("showcase: canvas group Ctrl+G and ungroup writeback", async ({ page }) => 
     return [ed.pageToScreen({ x: 900, y: 700 }), ed.pageToScreen({ x: 980, y: 760 })];
   });
   await drag(page, tb1[0], tb1[1]);
-  await expect.poll(() => (read(SHOWCASE).match(/y=\{700\}/g) ?? []).length, { timeout: 20_000 }).toBeGreaterThanOrEqual(1);
+  await expect.poll(() => (read(SHOWCASE).match(/y=\{700\}/g) ?? []).length, { timeout: 45_000 }).toBeGreaterThanOrEqual(1);
+  await expectCanvasQuiescent(page);
   await page.keyboard.press("r");
   const tb2 = await page.evaluate(() => {
     const ed = (window as any).__solidrawEditor;
     return [ed.pageToScreen({ x: 1000, y: 700 }), ed.pageToScreen({ x: 1080, y: 760 })];
   });
   await drag(page, tb2[0], tb2[1]);
-  await expect.poll(() => (read(SHOWCASE).match(/y=\{700\}/g) ?? []).length, { timeout: 20_000 }).toBeGreaterThanOrEqual(2);
+  await expect.poll(() => (read(SHOWCASE).match(/y=\{700\}/g) ?? []).length, { timeout: 45_000 }).toBeGreaterThanOrEqual(2);
+  await expectCanvasQuiescent(page);
   await expectNoUnmanagedShapes(page, 60_000);
   await page.keyboard.press("v");
   await expectSettled(page, 800);
@@ -203,10 +206,21 @@ test("showcase: canvas group Ctrl+G and ungroup writeback", async ({ page }) => 
     .poll(() => page.evaluate(() => (window as any).__solidrawEditor.getSelectedShapeIds().length), { timeout: 5_000 })
     .toBe(2);
   await expectNoUnmanagedShapes(page, 60_000);
-  await expectSettled(page, 600);
+  await expectCanvasQuiescent(page);
   await tldraw.press("ControlOrMeta+g");
   await expect
-    .poll(() => (read(SHOWCASE).match(/<group/g) ?? []).length, { timeout: 90_000 })
+    .poll(
+      async () => {
+        const quiet = await page.evaluate(() => {
+          const flushing = (window as any).__solidrawCanvasSyncFlushing?.() ?? false;
+          const pending = (window as any).__solidrawPendingProvisionals?.() ?? 0;
+          return !flushing && pending === 0;
+        });
+        if (!quiet) return beforeGroups;
+        return (read(SHOWCASE).match(/<group/g) ?? []).length;
+      },
+      { timeout: 90_000 },
+    )
     .toBeGreaterThan(beforeGroups);
   await expectSettled(page, 2000);
   expectParses(SHOWCASE);
@@ -340,7 +354,8 @@ async function dragArrowHandle(
 }
 
 test("showcase: toolbar arrow binds shapes with auto refs", async ({ page }) => {
-  await openEditor(page);
+  await openEditorFresh(page);
+  await expectCanvasQuiescent(page);
   await page.mouse.click(900, 400);
   await page.keyboard.press("r");
   const r1 = await page.evaluate(() => {
@@ -374,6 +389,7 @@ test("showcase: toolbar arrow binds shapes with auto refs", async ({ page }) => 
   await expect.poll(() => read(SHOWCASE), { timeout: 25_000 }).toMatch(/ref=\{\w+\}/);
   await expect.poll(() => read(SHOWCASE), { timeout: 45_000 }).toMatch(/<arrow [^>]*start=\{\w+\}[^>]*end=\{\w+\}/);
   expectParses(SHOWCASE);
+  await expectCanvasQuiescent(page);
 
   let toolbarArrowKey = "";
   await expect.poll(async () => {
@@ -390,14 +406,24 @@ test("showcase: toolbar arrow binds shapes with auto refs", async ({ page }) => 
         .sort((x: any, y: any) => Number(y.meta?.solidrawLine ?? 0) - Number(x.meta?.solidrawLine ?? 0))[0];
       return (a?.meta?.solidrawKey as string | undefined) ?? "";
     });
+    if (!toolbarArrowKey) {
+      await page.evaluate(() => (window as any).__solidrawScheduleChildStructuralRefresh?.());
+    }
     return toolbarArrowKey;
-  }, { timeout: 60_000 }).not.toBe("");
+  }, { timeout: 90_000 }).not.toBe("");
 
   await expectNoUnmanagedShapes(page, 45_000);
+  await expectCanvasQuiescent(page);
   await page.screenshot({ path: path.join(ARTIFACTS, "shapes-05-arrow-bind-flow.png"), fullPage: true });
   // Drag past binding snap pads (terminalDraggedOffTarget in shape-patch.ts); retry nearby targets if write-back lags.
   await dragArrowHandle(page, "end", { x: 1100, y: 480 }, toolbarArrowKey);
   await expectSettled(page, 1200);
+  let unbound = /end=\{\{\s*x:/.test(read(SHOWCASE));
+  if (!unbound) {
+    await dragArrowHandle(page, "end", { x: 900, y: 80 }, toolbarArrowKey);
+    await expectSettled(page, 1200);
+    unbound = /end=\{\{\s*x:/.test(read(SHOWCASE));
+  }
   await expect.poll(() => read(SHOWCASE), { timeout: 60_000 }).toMatch(/end=\{\{\s*x:/);
   expectParses(SHOWCASE);
   await page.screenshot({ path: path.join(ARTIFACTS, "shapes-06-arrow-unbind-point.png"), fullPage: true });

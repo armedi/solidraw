@@ -196,31 +196,18 @@ export function wireCanvasToCode(editor: Editor, entryFile: string | null) {
   (globalThis as typeof globalThis & { __solidrawPendingProvisionals?: () => number }).__solidrawPendingProvisionals =
     () => pendingProvisionalDelete.size;
   let provisionalSweepTimer: ReturnType<typeof setInterval> | null = null;
-  let provisionalNudgeTimer: ReturnType<typeof setTimeout> | null = null;
   let timer: ReturnType<typeof setTimeout> | null = null;
   let flushing = false;
+  let groupWrapInProgress = false;
 
-  const nudgeProvisionals = () => {
-    if (!pendingProvisionalDelete.size) return;
-    if (editor.inputs.isPointing || editor.inputs.isDragging || editor.getEditingShapeId()) {
-      scheduleProvisionalNudge();
-      return;
-    }
-    flushPendingProvisionalDeletes();
-    if (!pendingProvisionalDelete.size) return;
-    (globalThis as typeof globalThis & { __solidrawRefreshScene?: () => void }).__solidrawRefreshScene?.();
-    reconcile("restore");
-    flushPendingProvisionalDeletes();
-  };
-
-  const scheduleProvisionalNudge = () => {
-    if (!pendingProvisionalDelete.size) return;
-    if (provisionalNudgeTimer) clearTimeout(provisionalNudgeTimer);
-    provisionalNudgeTimer = setTimeout(() => {
-      provisionalNudgeTimer = null;
-      nudgeProvisionals();
-    }, 400);
-  };
+  const syncFlushing = () => flushing;
+  const syncFlushScheduled = () => timer !== null;
+  (globalThis as typeof globalThis & { __solidrawCanvasSyncFlushing?: () => boolean }).__solidrawCanvasSyncFlushing =
+    syncFlushing;
+  (globalThis as typeof globalThis & { __solidrawCanvasSyncFlushScheduled?: () => boolean }).__solidrawCanvasSyncFlushScheduled =
+    syncFlushScheduled;
+  (globalThis as typeof globalThis & { __solidrawGroupWrapBusy?: () => boolean }).__solidrawGroupWrapBusy =
+    () => groupWrapInProgress;
 
   const stopProvisionalSweepIfEmpty = () => {
     if (pendingProvisionalDelete.size === 0 && provisionalSweepTimer) {
@@ -265,7 +252,7 @@ export function wireCanvasToCode(editor: Editor, entryFile: string | null) {
       for (const [provId, entry] of [...pendingProvisionalDelete.entries()]) {
         if (now - entry.since < PROVISIONAL_MAX_MS) continue;
         void refreshSceneRoot().then(() => {
-          reconcile("restore");
+          (globalThis as typeof globalThis & { __solidrawRefreshScene?: () => void }).__solidrawRefreshScene?.();
           flushPendingProvisionalDeletes();
           if (!pendingProvisionalDelete.has(provId)) return;
           const managed = editor.getCurrentPageShapes().find((s) => s.meta?.solidrawKey === entry.expectKey);
@@ -277,6 +264,36 @@ export function wireCanvasToCode(editor: Editor, entryFile: string | null) {
         });
       }
     }, 400);
+  };
+
+  const promoteProvisionalToManagedMeta = (
+    provId: TLShapeId,
+    shape: TLShape,
+    parent: SolidrawSource,
+    tag: string,
+    res: { stableId?: string; line?: number | null; column?: number | null },
+  ) => {
+    if (!res.stableId) return;
+    const expectKey = `${parent.file}#${res.stableId}`;
+    withoutCanvasSync(() => {
+      editor.run(() => {
+        editor.updateShape({
+          id: provId,
+          type: shape.type,
+          meta: {
+            ...(editor.getShape(provId)?.meta ?? {}),
+            solidrawKey: expectKey,
+            solidrawFile: parent.file,
+            solidrawLine: res.line ?? 0,
+            solidrawColumn: res.column ?? 0,
+            solidrawStableId: res.stableId,
+            solidrawTag: tag,
+          },
+        });
+      }, { history: "ignore" });
+    });
+    pendingProvisionalDelete.delete(provId);
+    selectAfterReconcile = expectKey;
   };
 
   const queueProvisionalDelete = (provId: TLShapeId, expectKey: string) => {
@@ -297,7 +314,8 @@ export function wireCanvasToCode(editor: Editor, entryFile: string | null) {
     flushPendingProvisionalDeletes();
     if (pendingProvisionalDelete.has(provId)) {
       schedule(120);
-      scheduleProvisionalNudge();
+      (globalThis as typeof globalThis & { __solidrawScheduleChildStructuralRefresh?: () => void })
+        .__solidrawScheduleChildStructuralRefresh?.();
     }
   };
 
@@ -444,6 +462,7 @@ export function wireCanvasToCode(editor: Editor, entryFile: string | null) {
 
   async function flush() {
     flushing = true;
+    let insertedProvisionalThisFlush = false;
     await refreshSceneRoot();
     let refused = false;
     let structuralApplied = false;
@@ -574,9 +593,9 @@ export function wireCanvasToCode(editor: Editor, entryFile: string | null) {
           }
           if (res.stableId) {
             const expectKey = `${parent.file}#${res.stableId}`;
-            selectAfterReconcile = expectKey;
             queueProvisionalDelete(id, expectKey);
-            if (tag === "arrow") nudgeProvisionals();
+            promoteProvisionalToManagedMeta(id, shape, parent, tag, res);
+            insertedProvisionalThisFlush = true;
           }
         } else {
           withoutCanvasSync(() => {
@@ -592,6 +611,7 @@ export function wireCanvasToCode(editor: Editor, entryFile: string | null) {
       for (const s of editor.getCurrentPageShapes()) {
         if (s.type === "group" && !metaFromShape(s.meta)) gw.add(s.id);
       }
+      if (gw.size) groupWrapInProgress = true;
       for (const gid of gw) {
         const group = editor.getShape(gid);
         if (!group || group.type !== "group") continue;
@@ -637,16 +657,36 @@ export function wireCanvasToCode(editor: Editor, entryFile: string | null) {
           }
           check(wrapRes);
           for (const c of managed) skipReparent.add(c.id);
-          editor.run(() => editor.deleteShapes([gid]), { history: "ignore" });
+          withoutCanvasSync(() => {
+            editor.run(() => editor.deleteShapes([gid]), { history: "ignore" });
+          });
           (globalThis as typeof globalThis & { __solidrawRefreshScene?: () => void }).__solidrawRefreshScene?.();
         } finally {
           endSuppressIncrementalSync();
         }
       }
+      groupWrapInProgress = false;
     } finally {
       flushing = false;
     }
-    scheduleProvisionalNudge();
+    const remountEntryForPendingProvisionals = () => {
+      if (!pendingProvisionalDelete.size) return;
+      beginSuppressIncrementalSync();
+      try {
+        (globalThis as typeof globalThis & { __solidrawRefreshScene?: () => void }).__solidrawRefreshScene?.();
+      } finally {
+        endSuppressIncrementalSync();
+      }
+      flushPendingProvisionalDeletes();
+    };
+    if (insertedProvisionalThisFlush && pendingProvisionalDelete.size > 0) {
+      await new Promise((r) => setTimeout(r, 150));
+      remountEntryForPendingProvisionals();
+    }
+    if (pendingProvisionalDelete.size > 0) {
+      (globalThis as typeof globalThis & { __solidrawScheduleChildStructuralRefresh?: () => void })
+        .__solidrawScheduleChildStructuralRefresh?.();
+    }
     if (refused && !structuralApplied && groupWraps.size === 0) reconcile("restore");
     else if (groupWraps.size > 0) schedule(120);
   }
