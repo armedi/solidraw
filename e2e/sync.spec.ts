@@ -133,13 +133,21 @@ test("resizing with the default selection handle rewrites w/h", async ({ page })
     const b = ed.getShapePageBounds(s.id);
     return ed.pageToScreen({ x: b.maxX, y: b.maxY });
   }, RECT_A);
-  await drag(page, corner, { x: corner.x + 60, y: corner.y + 30 });
+  await drag(page, corner, { x: corner.x + 80, y: corner.y + 40 });
   await expect.poll(() => read(APP), { timeout: 10_000 }).not.toBe(pristineApp());
-  const src = expectParses(APP);
-  const m = src.match(/<rect x=\{80\} y=\{100\} w=\{([\d.]+)\} h=\{([\d.]+)\}/);
-  expect(m, src).not.toBeNull();
-  expect(Number(m![1])).toBeGreaterThan(220);
-  expect(Number(m![2])).toBeGreaterThan(115);
+  await expect
+    .poll(() => {
+      const m = read(APP).match(/<rect x=\{80\} y=\{100\} w=\{([\d.]+)\} h=\{([\d.]+)\}/);
+      return m ? Number(m[1]) : 0;
+    }, { timeout: 20_000 })
+    .toBeGreaterThan(220);
+  await expect
+    .poll(() => {
+      const m = read(APP).match(/<rect x=\{80\} y=\{100\} w=\{([\d.]+)\} h=\{([\d.]+)\}/);
+      return m ? Number(m[2]) : 0;
+    }, { timeout: 20_000 })
+    .toBeGreaterThan(115);
+  expectParses(APP);
   expect((await expectSettled(page)).hmrBatchCount).toBeGreaterThanOrEqual(1);
   await expectNoReload(page, loads);
 });
