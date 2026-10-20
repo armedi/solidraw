@@ -13,7 +13,7 @@ import {
 import { commitSource, type BuildResult } from "./file-store.ts";
 import { resolveSceneRoot } from "./scene-root.ts";
 import { saveAssetFile } from "./save-asset.ts";
-import { createPageFile, deletePageFile, readPagesManifest, renamePageFile } from "./pages.ts";
+import { createPageFile, deletePageFile, readPagesManifest, renamePageModule } from "./pages.ts";
 
 type Req = Record<string, any>;
 export type ApiContext = {
@@ -129,10 +129,16 @@ export const api = {
   },
   renamePage(ctx: ApiContext, r: Req) {
     const pagesDir = ctx.pagesDir ?? "pages";
-    const out = renamePageFile(ctx.root, pagesDir, String(r.modulePath ?? ""), String(r.name ?? ""));
+    const modulePath = String(r.modulePath ?? "");
+    const out = renamePageModule(ctx.root, pagesDir, modulePath, String(r.name ?? ""), ctx.log);
     if (!out.ok) return out;
     ctx.onWrite?.(path.resolve(ctx.root, out.spec.modulePath));
-    return { ok: true as const, page: out.spec, previousModulePath: String(r.modulePath ?? "") };
+    return {
+      ok: true as const,
+      page: out.spec,
+      previousModulePath: out.previousModulePath ?? modulePath,
+      renamedFile: out.renamedFile,
+    };
   },
   deletePage(ctx: ApiContext, r: Req) {
     const pagesDir = ctx.pagesDir ?? "pages";

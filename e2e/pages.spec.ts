@@ -22,6 +22,7 @@ import {
   selectPageFromMenu,
   shapes,
   switchTldrawPage,
+  tldrawPageIdByName,
   tldrawPageNames,
 } from "./helpers.ts";
 import { registerExampleIsolation } from "./example-isolation.ts";
@@ -35,8 +36,8 @@ registerExampleIsolation();
 
 test("discovers pages in natural sort and switches scenes", async ({ page }) => {
   const loads = await openEditor(page);
-  expect(await tldrawPageNames(page)).toEqual(["canvas", "nested", "welcome"]);
-  await selectPageFromMenu(page, "welcome");
+  expect(await tldrawPageNames(page)).toEqual(["canvas", "nested", "Welcome Board"]);
+  await selectPageFromMenu(page, "Welcome Board");
   const all = await shapes(page);
   expect(Object.keys(all).some((k) => k.startsWith("pages/welcome.tsx#"))).toBe(true);
   await page.screenshot({ path: path.join(ARTIFACTS, "pages-01-welcome.png") });
@@ -44,7 +45,7 @@ test("discovers pages in natural sort and switches scenes", async ({ page }) => 
 });
 
 test("canvas drag on welcome page writes to pages/welcome.tsx", async ({ page }) => {
-  await openEditor(page, { pageName: "welcome" });
+  await openEditor(page, { pageName: "Welcome Board" });
   const before = read(WELCOME);
   const rectKey = "pages/welcome.tsx#0.1";
   const from = await center(page, rectKey);
@@ -61,7 +62,7 @@ test("switching pages keeps shape ids stable across remounts", async ({ page }) 
   const rectKey = "pages/canvas.tsx#0.0";
   const beforeId = (await shapes(page))[rectKey]?.id;
   expect(beforeId).toBeTruthy();
-  await selectPageFromMenu(page, "welcome");
+  await selectPageFromMenu(page, "Welcome Board");
   await selectPageFromMenu(page, "canvas");
   const afterId = (await shapes(page))[rectKey]?.id;
   expect(afterId).toBe(beforeId);
@@ -84,21 +85,47 @@ test("tldraw page menu: create page writes pages/<name>.tsx on disk", async ({ p
   rmSync(abs, { force: true });
 });
 
-test("tldraw page menu: rename page renames file; reload keeps same tldraw page id", async ({ page }) => {
-  const renamed = path.join(PAGES_DIR, "welcome-renamed.tsx");
-  rmSync(renamed, { force: true });
+test("export const name: shown in page menu and HMR updates tab label", async ({ page }) => {
   await openEditor(page);
-  await selectPageFromMenu(page, "welcome");
+  expect(await tldrawPageNames(page)).toContain("Welcome Board");
+  save(WELCOME, read(WELCOME).replace('export const name = "Welcome Board"', 'export const name = "Welcome Live"'));
+  await expect.poll(async () => (await tldrawPageNames(page)).includes("Welcome Live"), { timeout: 15_000 }).toBe(true);
+  await openPageMenu(page);
+  await page.screenshot({ path: path.join(ARTIFACTS, "pages-04-export-name-hmr.png") });
+});
+
+test("tldraw page menu: rename with export const name rewrites export; reload keeps page id", async ({ page }) => {
+  await openEditor(page);
+  await selectPageFromMenu(page, "Welcome Board");
   const idBefore = await currentTldrawPageId(page);
-  await renamePageFromMenu(page, "welcome", "welcome-renamed");
-  await expect.poll(() => existsSync(renamed), { timeout: 15_000 }).toBe(true);
-  expect(existsSync(WELCOME)).toBe(false);
+  await renamePageFromMenu(page, "Welcome Board", "Welcome Renamed");
+  await expect.poll(() => read(WELCOME).includes('export const name = "Welcome Renamed"'), { timeout: 15_000 }).toBe(true);
+  expect(existsSync(WELCOME)).toBe(true);
   await reloadEditor(page);
-  await selectPageFromMenu(page, "welcome-renamed");
+  await selectPageFromMenu(page, "Welcome Renamed");
   expect(await currentTldrawPageId(page)).toBe(idBefore);
-  const all = await shapes(page);
-  expect(Object.keys(all).some((k) => k.startsWith("pages/welcome-renamed.tsx#"))).toBe(true);
-  await page.screenshot({ path: path.join(ARTIFACTS, "pages-04-menu-rename-reload.png") });
+  await page.screenshot({ path: path.join(ARTIFACTS, "pages-05-menu-rename-export-reload.png") });
+});
+
+test("tldraw page menu: rename without export const name moves file on disk", async ({ page }) => {
+  const slugPage = path.join(PAGES_DIR, "slug-rename.tsx");
+  rmSync(slugPage, { force: true });
+  writeFileSync(
+    slugPage,
+    `/** @solidraw-page-id solidraw-e2e000000000055 */
+export default function SlugRename() {
+  return <frame name="slug-rename" w={400} h={280}><text x={24} y={40} text="Slug" /></frame>;
+}`,
+  );
+  const moved = path.join(PAGES_DIR, "slug-renamed.tsx");
+  rmSync(moved, { force: true });
+  await openEditor(page);
+  await expect.poll(async () => (await tldrawPageNames(page)).includes("slug-rename"), { timeout: 15_000 }).toBe(true);
+  await renamePageFromMenu(page, "slug-rename", "slug-renamed");
+  await expect.poll(() => existsSync(moved), { timeout: 15_000 }).toBe(true);
+  expect(existsSync(slugPage)).toBe(false);
+  rmSync(moved, { force: true });
+  await page.screenshot({ path: path.join(ARTIFACTS, "pages-06-menu-rename-file.png") });
 });
 
 test("tldraw page menu: delete page removes file on disk", async ({ page }) => {
@@ -114,7 +141,7 @@ export default function Extra() {
   await deletePageFromMenu(page, "e2e-extra");
   await expect.poll(() => !existsSync(EXTRA_PAGE), { timeout: 15_000 }).toBe(true);
   await expect.poll(async () => !(await tldrawPageNames(page)).includes("e2e-extra")).toBe(true);
-  await page.screenshot({ path: path.join(ARTIFACTS, "pages-05-menu-delete.png") });
+  await page.screenshot({ path: path.join(ARTIFACTS, "pages-07-menu-delete.png") });
 });
 
 test("filesystem: rename page file updates tldraw page live", async ({ page }) => {
@@ -135,10 +162,7 @@ export default function FsRename() {
   });
   renameSync(tmp, path.join(PAGES_DIR, "fs-renamed.tsx"));
   await expect.poll(async () => (await tldrawPageNames(page)).includes("fs-renamed"), { timeout: 15_000 }).toBe(true);
-  await expect.poll(async () => {
-    const ed = (window as any).__solidrawEditor;
-    return ed.getPages().find((p: { name: string }) => p.name === "fs-renamed")?.id;
-  }).toBe(idBefore);
+  await expect.poll(async () => tldrawPageIdByName(page, "fs-renamed")).toBe(idBefore);
   rmSync(path.join(PAGES_DIR, "fs-renamed.tsx"), { force: true });
 });
 
@@ -167,20 +191,17 @@ test("filesystem: rename folder page updates tldraw page live", async ({ page })
   });
   renameSync(NESTED_DIR, newDir);
   await expect.poll(async () => (await tldrawPageNames(page)).includes("nested-renamed"), { timeout: 15_000 }).toBe(true);
-  await expect.poll(async () => {
-    const ed = (window as any).__solidrawEditor;
-    return ed.getPages().find((p: { name: string }) => p.name === "nested-renamed")?.id;
-  }).toBe(idBefore);
+  await expect.poll(async () => tldrawPageIdByName(page, "nested-renamed")).toBe(idBefore);
   renameSync(newDir, NESTED_DIR);
 });
 
 test("HMR on canvas page does not disturb welcome page shapes", async ({ page }) => {
-  await openEditor(page, { pageName: "welcome" });
+  await openEditor(page, { pageName: "Welcome Board" });
   const welcomeBefore = ids(await shapes(page));
   await selectPageFromMenu(page, "canvas");
   save(APP, read(APP).replace('color="blue"', 'color="red"'));
   await page.waitForTimeout(1200);
-  await selectPageFromMenu(page, "welcome");
+  await selectPageFromMenu(page, "Welcome Board");
   const welcomeAfter = ids(await shapes(page));
   expect(welcomeAfter).toEqual(welcomeBefore);
 });

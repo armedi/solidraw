@@ -161,8 +161,11 @@ test("z-order at the page root reorders top-level JSX siblings", async ({ page }
   await app.focus();
   await app.press("[");
   await expect.poll(() => read(APP), { timeout: 10_000 }).not.toBe(TOP_LEVEL);
-  const src = expectParses(APP);
-  expect(src.indexOf("x={620}")).toBeLessThan(src.indexOf('name="Inner"'));
+  await expect.poll(() => {
+    const src = read(APP);
+    return src.indexOf("x={620}") < src.indexOf('name="Inner"');
+  }, { timeout: 10_000 }).toBe(true);
+  expectParses(APP);
   await expectSettled(page);
   await page.screenshot({ path: path.join(ARTIFACTS, "toplevel-05-reorder-root.png") });
   await expectNoReload(page, loads);

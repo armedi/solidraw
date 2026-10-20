@@ -67,14 +67,16 @@ export default defineConfig({
 
 Each tldraw **page** maps to one module under `pages/` at the project root (configurable with `pagesDir`, default `"pages"`):
 
-| On disk | tldraw page |
-|---------|-------------|
-| `pages/foo.tsx` or `pages/foo.jsx` | `foo` |
-| `pages/bar/index.tsx` (or `index.jsx`) | `bar` |
+| On disk | tldraw page tab label |
+|---------|------------------------|
+| `pages/foo.tsx` or `pages/foo.jsx` | `foo`, or `export const name` when set (see below) |
+| `pages/bar/index.tsx` (or `index.jsx`) | `bar`, or `export const name` when set |
 
-The module’s **default export** is the scene (same rules as before: frames, top-level shapes, refs). Other files inside a page folder are normal imports. Everything outside `pages/` is yours (`src/components/`, etc.).
+Optional **`export const name = "My Page"`** (string literal only) sets the tldraw tab title without renaming the file. Non-literal values are ignored for the label (the file/folder name is used instead). Renaming in the page menu rewrites that string when present; otherwise the file or folder is renamed on disk. Display names are not sanitized — only new file/folder names are.
 
-Pages are listed in **natural sort** by name. Each page module carries a stable **`@solidraw-page-id`** in a source comment (written automatically when missing). That id drives the tldraw page record across **renames, reloads, and dev restarts** — the file path is updated in page meta, not the page id. Creating, renaming, or deleting a page in tldraw’s page menu creates/renames/deletes the matching file; adding or removing files under `pages/` while `vite dev` runs updates the page list live.
+The module’s **default export** is the scene (same rules as before: frames, top-level shapes, refs). Other files inside a page folder are normal imports; non-`.tsx`/`.jsx` files in `pages/` (for example a future `_meta.json` for ordering) are ignored by discovery. Everything outside `pages/` is yours (`src/components/`, etc.).
+
+Pages are listed in **natural sort** by tab label (ordering metadata may come later). Each page module carries a stable **`@solidraw-page-id`** in a source comment (written automatically when missing). That id drives the tldraw page record across **renames, reloads, and dev restarts** — the file path is updated in page meta, not the page id. Creating, renaming, or deleting a page in tldraw’s page menu creates/renames/deletes the matching file (or updates `export const name`); adding or removing page modules while `vite dev` runs updates the page list live.
 
 See `examples/basic/pages/canvas.tsx`, `examples/basic/src/jsx.d.ts`, and `e2e/pages.spec.ts`.
 

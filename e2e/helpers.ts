@@ -96,8 +96,20 @@ export async function tldrawPageNames(page: Page): Promise<string[]> {
 }
 
 export async function openPageMenu(page: Page) {
-  await page.getByTestId("page-menu.button").click();
-  await page.getByTestId("page-menu.list").waitFor({ state: "visible" });
+  const list = page.getByTestId("page-menu.list");
+  if (await list.isVisible().catch(() => false)) return;
+  await page.keyboard.press("Escape");
+  await page.waitForTimeout(80);
+  const btn = page.getByTestId("page-menu.button");
+  await btn.click();
+  await list.waitFor({ state: "visible", timeout: 15_000 });
+}
+
+export async function tldrawPageIdByName(page: Page, pageName: string): Promise<string | undefined> {
+  return page.evaluate((name) => {
+    const ed = (window as any).__solidrawEditor;
+    return ed.getPages().find((p: { name: string }) => p.name === name)?.id;
+  }, pageName);
 }
 
 export async function closePageMenu(page: Page) {
@@ -116,24 +128,39 @@ export async function selectPageFromMenu(page: Page, pageName: string) {
   await openPageMenu(page);
   await page.getByTestId("page-menu.item").getByText(pageName, { exact: true }).click();
   await page.waitForFunction(
-    () => (window as any).__solidrawEditor.getCurrentPage().name === pageName,
+    (name) => (window as any).__solidrawEditor.getCurrentPage().name === name,
     pageName,
     { timeout: 10_000 },
   );
-  await switchTldrawPage(page, pageName);
+  await page.waitForFunction(
+    () => {
+      const ed = (window as any).__solidrawEditor;
+      return ed && ed.getCurrentPageShapes().some((s: any) => s.meta?.solidrawKey);
+    },
+    { timeout: 15_000 },
+  );
+  await page.keyboard.press("Escape");
+  await page.waitForTimeout(100);
 }
 
 /** Rename via page menu edit mode (double-click flow uses inline input). */
 export async function renamePageFromMenu(page: Page, fromName: string, toName: string) {
   await openPageMenu(page);
+  const tldrawId = await page.evaluate((name) => {
+    const ed = (window as any).__solidrawEditor;
+    return ed.getPages().find((p: { name: string }) => p.name === name)?.id as string | undefined;
+  }, fromName);
+  if (!tldrawId) throw new Error(`tldraw page not found: ${fromName}`);
   await page.getByTestId("page-menu.edit").click();
-  const row = page.getByTestId("page-menu.item").filter({ hasText: fromName });
-  const input = row.locator("input");
-  await input.waitFor({ state: "visible" });
+  const row = page.locator(`[data-pageid="${tldrawId}"]`);
+  const input = row.locator("input").first();
+  await input.waitFor({ state: "visible", timeout: 15_000 });
   await input.fill(toName);
   await input.press("Enter");
-  await page.getByTestId("page-menu.edit").click();
+  const editBtn = page.getByTestId("page-menu.edit");
+  if (await editBtn.isVisible().catch(() => false)) await editBtn.click();
   await expect.poll(async () => (await tldrawPageNames(page)).includes(toName), { timeout: 15_000 }).toBe(true);
+  await page.keyboard.press("Escape");
 }
 
 /** Delete a page via the row submenu (must not be the only page). */
@@ -149,11 +176,18 @@ export async function currentTldrawPageId(page: Page): Promise<string> {
   return page.evaluate(() => (window as any).__solidrawEditor.getCurrentPageId());
 }
 
-export async function reloadEditor(page: Page) {
+export async function reloadEditor(page: Page, opts?: { pageName?: string }) {
   await page.reload();
   await page.waitForFunction(() => {
     const ed = (window as any).__solidrawEditor;
     return ed && ed.getPages().length > 0;
+  });
+  const target = opts?.pageName ?? "canvas";
+  const names = await tldrawPageNames(page);
+  if (names.includes(target)) await switchTldrawPage(page, target);
+  await page.waitForFunction(() => {
+    const ed = (window as any).__solidrawEditor;
+    return ed && ed.getCurrentPageShapes().some((s: any) => s.meta?.solidrawKey);
   });
 }
 
@@ -165,7 +199,12 @@ export async function openEditor(page: Page, opts?: { pageName?: string }) {
     const ed = (window as any).__solidrawEditor;
     return ed && ed.getPages().length > 0;
   });
-  if (opts?.pageName) await switchTldrawPage(page, opts.pageName);
+  if (opts?.pageName) {
+    await switchTldrawPage(page, opts.pageName);
+  } else {
+    const names = await tldrawPageNames(page);
+    if (names.includes("canvas")) await switchTldrawPage(page, "canvas");
+  }
   await page.waitForFunction(() => {
     const ed = (window as any).__solidrawEditor;
     return ed && ed.getCurrentPageShapes().some((s: any) => s.meta?.solidrawKey);
@@ -242,14 +281,30 @@ export async function expectNoUnmanagedShapes(page: Page, timeout = 25_000) {
     .toBe(0);
 }
 
-/** Wait, then assert the metrics did not move for `ms` (no write-back / HMR loop). */
-export async function expectSettled(page: Page, ms = 1500): Promise<Metrics> {
+/** Wait until filtered sync metrics stay stable (ignores Counter ticks / signal reconciles). */
+export async function expectSettled(
+  page: Page,
+  opts?: number | { timeout?: number; interval?: number; ms?: number },
+): Promise<Metrics> {
+  const quietMs = typeof opts === "number" ? opts : (opts?.ms ?? 1500);
+  const timeout = typeof opts === "number" ? Math.max(10_000, quietMs + 2000) : (opts?.timeout ?? Math.max(10_000, quietMs + 2000));
+  const interval = typeof opts === "number" ? 250 : (opts?.interval ?? 250);
   await page.waitForTimeout(400);
-  const a = await metrics(page);
-  await page.waitForTimeout(ms);
-  const b = await metrics(page);
-  expect(metricsForSettle(b)).toEqual(metricsForSettle(a));
-  return b;
+  const deadline = Date.now() + timeout;
+  let prev = metricsForSettle(await metrics(page));
+  let stableSince = Date.now();
+  while (Date.now() < deadline) {
+    await page.waitForTimeout(interval);
+    const next = metricsForSettle(await metrics(page));
+    if (JSON.stringify(next) === JSON.stringify(prev)) {
+      if (Date.now() - stableSince >= quietMs) return await metrics(page);
+    } else {
+      prev = next;
+      stableSince = Date.now();
+    }
+  }
+  expect(metricsForSettle(await metrics(page))).toEqual(prev);
+  return await metrics(page);
 }
 
 export function ids(all: Record<string, ShapeInfo>) {

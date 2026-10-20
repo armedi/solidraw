@@ -1,4 +1,5 @@
 /** @solidraw-page-id solidraw-e2e000000000002 */
+export const name = "Welcome Board";
 /** Second file page — multi-page switching demos. */
 export default function WelcomePage() {
   return (

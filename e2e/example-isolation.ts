@@ -72,8 +72,27 @@ function restoreAssets(assets: AssetSnapshot[]) {
 
 export function restoreExampleSources() {
   const b = getBaseline();
-  for (const file of SOURCE_FILES) save(file, b.sources[file]);
+  for (const file of SOURCE_FILES) {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    save(file, b.sources[file]);
+  }
   restoreAssets(b.assets);
+  for (const name of ["Page-1.tsx", "e2e-extra.tsx", "fs-rename.tsx", "fs-renamed.tsx", "slug-rename.tsx", "slug-renamed.tsx"]) {
+    const p = path.join(EXAMPLE, "pages", name);
+    try {
+      fs.rmSync(p, { force: true });
+    } catch {
+      /* ignore */
+    }
+  }
+  for (const name of ["nested-renamed"]) {
+    const p = path.join(EXAMPLE, "pages", name);
+    try {
+      fs.rmSync(p, { recursive: true, force: true });
+    } catch {
+      /* ignore */
+    }
+  }
 }
 
 export async function settleOpenCanvas(page: Page) {

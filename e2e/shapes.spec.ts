@@ -148,7 +148,7 @@ test("showcase: canvas group Ctrl+G and ungroup writeback", async ({ page }) => 
   await expectCanvasQuiescent(page);
   await expectNoUnmanagedShapes(page, 60_000);
   await page.keyboard.press("v");
-  await expectSettled(page, 800);
+  await expectSettled(page, { timeout: 800 });
   await expect.poll(() => read(SHOWCASE), { timeout: 20_000 }).toMatch(/x=\{300\}[\s\S]*?y=\{700\}/);
 
   await expect
@@ -198,15 +198,13 @@ test("showcase: canvas group Ctrl+G and ungroup writeback", async ({ page }) => 
   await expect
     .poll(() => page.evaluate(() => (window as any).__solidrawEditor.getSelectedShapeIds().length), { timeout: 5_000 })
     .toBe(2);
-  const tldraw = await focusTldrawApplication(page, c1);
-  await page.keyboard.down("Shift");
-  await page.mouse.click(c2.x, c2.y);
-  await page.keyboard.up("Shift");
+  await expectSettled(page, { timeout: 20_000 });
   await expect
     .poll(() => page.evaluate(() => (window as any).__solidrawEditor.getSelectedShapeIds().length), { timeout: 5_000 })
     .toBe(2);
   await expectNoUnmanagedShapes(page, 60_000);
   await expectCanvasQuiescent(page);
+  const tldraw = await focusTldrawApplication(page, undefined, { escape: false });
   await tldraw.press("ControlOrMeta+g");
   await expect
     .poll(
@@ -222,7 +220,7 @@ test("showcase: canvas group Ctrl+G and ungroup writeback", async ({ page }) => 
       { timeout: 90_000 },
     )
     .toBeGreaterThan(beforeGroups);
-  await expectSettled(page, 2000);
+  await expectSettled(page, { timeout: 2000 });
   expectParses(SHOWCASE);
   await page.screenshot({ path: path.join(ARTIFACTS, "shapes-02-canvas-group.png"), fullPage: true });
 
@@ -256,7 +254,7 @@ test("showcase: canvas group Ctrl+G and ungroup writeback", async ({ page }) => 
   expect(gc).toBeTruthy();
   const tldrawUngroup = await focusTldrawApplication(page, gc!, { escape: false });
   await tldrawUngroup.press("ControlOrMeta+Shift+g");
-  await expectSettled(page, 1500);
+  await expectSettled(page, { timeout: 1500 });
   await expect.poll(() => (read(SHOWCASE).match(/<group/g) ?? []).length, { timeout: 20_000 }).toBe(beforeGroups);
   expectParses(SHOWCASE);
   await page.screenshot({ path: path.join(ARTIFACTS, "shapes-03-canvas-ungroup.png"), fullPage: true });

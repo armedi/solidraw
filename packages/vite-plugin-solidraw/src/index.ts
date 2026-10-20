@@ -90,6 +90,7 @@ export default function solidraw(options: SolidrawOptions = {}): Plugin[] {
   let pagesAbs = "";
   let pageEntries: string[] = [];
   let pagesRevision = 0;
+  let pagesManifestBumpTimer: ReturnType<typeof setTimeout> | null = null;
   let server: ViteDevServer | null = null;
   let revision = 0;
   const shownContent = new Map<string, string>();
@@ -123,6 +124,21 @@ export default function solidraw(options: SolidrawOptions = {}): Plugin[] {
       if (mod) server.moduleGraph.invalidateModule(mod);
       server.ws.send({ type: "custom", event: "solidraw:pages-changed", data: { revision: pagesRevision } });
     }
+  };
+
+  /** Coalesce rename/unlink+add watcher bursts so clients never sync a half-moved page list. */
+  const schedulePagesManifestBump = (immediate = false) => {
+    if (immediate) {
+      if (pagesManifestBumpTimer) clearTimeout(pagesManifestBumpTimer);
+      pagesManifestBumpTimer = null;
+      bumpPagesManifest();
+      return;
+    }
+    if (pagesManifestBumpTimer) clearTimeout(pagesManifestBumpTimer);
+    pagesManifestBumpTimer = setTimeout(() => {
+      pagesManifestBumpTimer = null;
+      bumpPagesManifest();
+    }, 80);
   };
 
   const seedFileSnapshot = (abs: string) => {
@@ -236,9 +252,10 @@ if (import.meta.hot) {
         if (!norm.startsWith(posix(pagesAbs) + "/") && norm !== posix(pagesAbs)) return;
         refreshPageEntries();
         warmPageModules();
-        bumpPagesManifest();
+        schedulePagesManifestBump();
       };
       s.watcher.on("add", onPagesFsChange);
+      s.watcher.on("change", onPagesFsChange);
       s.watcher.on("unlink", onPagesFsChange);
       s.watcher.on("addDir", onPagesFsChange);
       s.watcher.on("unlinkDir", onPagesFsChange);
@@ -247,7 +264,7 @@ if (import.meta.hot) {
         const norm = posix(written);
         if (norm.startsWith(posix(pagesAbs) + "/") || norm === posix(pagesAbs)) {
           refreshPageEntries();
-          bumpPagesManifest();
+          schedulePagesManifestBump(true);
         }
       };
 

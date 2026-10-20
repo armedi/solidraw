@@ -3,7 +3,7 @@ import Badge from "../src/Badge";
 import Counter from "../src/Counter";
 import Showcase from "../src/Showcase";
 
-/** Default canvas page (sync/hmr E2E) + shape gallery frame. */
+/** E2E baseline for pages/canvas.tsx — not loaded by the app. */
 export default function CanvasPage() {
   return (
     <>

@@ -8,6 +8,7 @@ import {
   deletePageFile,
   discoverPages,
   renamePageFile,
+  renamePageModule,
   sanitizePageName,
 } from "../src/server/pages.ts";
 
@@ -41,7 +42,23 @@ describe("discoverPages", () => {
 
     const found = discoverPages(dir, "pages");
     expect(found.map((p) => p.name)).toEqual(["nested", "page1", "page2", "page10"]);
-    expect(found.find((p) => p.name === "nested")!.tldrawIdKey).toBe("solidraw-d");
+    expect(found.find((p) => p.slug === "nested")!.tldrawIdKey).toBe("solidraw-d");
+  });
+
+  it("uses export const name for the tab label and ignores _meta.json", () => {
+    dir = mkdtempSync(path.join(tmpdir(), "solidraw-pages-named-"));
+    const pages = path.join(dir, "pages");
+    mkdirSync(pages);
+    writeFileSync(path.join(pages, "_meta.json"), '{"order":[]}');
+    writeFileSync(
+      path.join(pages, "z-last.tsx"),
+      '/** @solidraw-page-id solidraw-z */\nexport const name = "Alpha";\nexport default function P() { return null; }',
+    );
+    const found = discoverPages(dir, "pages");
+    expect(found).toHaveLength(1);
+    expect(found[0]!.name).toBe("Alpha");
+    expect(found[0]!.slug).toBe("z-last");
+    expect(found[0]!.nameFromExport).toBe(true);
   });
 
   it("assigns @solidraw-page-id when missing", () => {
@@ -81,9 +98,28 @@ describe("page CRUD on disk", () => {
     if (!renamed.ok) return;
     expect(renamed.spec.tldrawIdKey).toBe(idBefore);
     expect(renamed.spec.modulePath).toBe("pages/Renamed.tsx");
+    expect(renamed.spec.slug).toBe("Renamed");
 
     const del = deletePageFile(dir, "pages", renamed.spec.modulePath);
     expect(del.ok).toBe(true);
     expect(discoverPages(dir, "pages")).toHaveLength(0);
+  });
+
+  it("renamePageModule rewrites export const name without moving the file", () => {
+    dir = mkdtempSync(path.join(tmpdir(), "solidraw-pages-export-rename-"));
+    const pages = path.join(dir, "pages");
+    mkdirSync(pages);
+    writeFileSync(
+      path.join(pages, "keep.tsx"),
+      '/** @solidraw-page-id solidraw-keep */\nexport const name = "Old Title";\nexport default function P() { return null; }',
+    );
+    const out = renamePageModule(dir, "pages", "pages/keep.tsx", "New Title");
+    expect(out.ok).toBe(true);
+    if (!out.ok) return;
+    expect(out.renamedFile).toBe(false);
+    expect(out.spec.modulePath).toBe("pages/keep.tsx");
+    expect(out.spec.name).toBe("New Title");
+    const src = readFileSync(path.join(pages, "keep.tsx"), "utf8");
+    expect(src).toContain('export const name = "New Title"');
   });
 });

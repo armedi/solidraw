@@ -74,7 +74,7 @@ test("pointer draw on page area outside frame inserts scene-root JSX", async ({ 
   await openEditor(page);
   const drawOnPage = await page.evaluate(() => {
     const ed = (window as any).__solidrawEditor;
-    const frame = ed.getCurrentPageShapes().find((s: any) => s.meta?.solidrawKey === "src/App.tsx#0");
+    const frame = ed.getCurrentPageShapes().find((s: any) => s.meta?.solidrawKey === "pages/canvas.tsx#0");
     const fb = ed.getShapePageBounds(frame.id);
     const x = Math.round(fb.x + fb.w + 20);
     const y = Math.round(fb.y + 40);

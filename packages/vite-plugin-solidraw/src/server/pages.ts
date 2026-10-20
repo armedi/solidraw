@@ -1,22 +1,27 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { readPageDisplayNameFromSource, resolvePageDisplayName, setPageDisplayNameInSource } from "./page-display-name.ts";
 import { ensurePageIdOnDisk, mintPageId, readPageIdFromDisk, readPageIdFromSource, withPageIdComment } from "./page-id.ts";
 
 const posix = (p: string) => p.replace(/\\/g, "/");
 
 export type PageSpec = {
-  /** Display name (folder or file basename, no extension). */
+  /** tldraw page tab label (from `export const name` or file/folder slug). */
   name: string;
+  /** File or folder basename on disk (no extension). Not sanitized for display. */
+  slug: string;
   /** Project-root-relative module path (posix). */
   modulePath: string;
   /** Stable tldraw page id suffix passed to PageRecordType.createId (from `@solidraw-page-id` in source). */
   tldrawIdKey: string;
+  /** When true, canvas rename rewrites `export const name` instead of moving files. */
+  nameFromExport: boolean;
 };
 
 const INDEX_NAMES = ["index.tsx", "index.jsx"] as const;
 const PAGE_EXT = /\.(tsx|jsx)$/;
 
-/** Stable, filesystem-safe page name for UI and new files. */
+/** Stable, filesystem-safe slug for new page files/folders only (not display titles). */
 export function sanitizePageName(raw: string): string {
   let name = String(raw ?? "")
     .trim()
@@ -40,15 +45,25 @@ function indexInDir(dir: string): string | null {
   return null;
 }
 
-function specForAbsFile(root: string, pagesDir: string, absFile: string, name: string): PageSpec {
+function specForAbsFile(root: string, pagesDir: string, absFile: string, slug: string): PageSpec {
   const modulePath = posix(path.relative(root, absFile));
   const tldrawIdKey = readPageIdFromDisk(absFile);
-  return { name, modulePath, tldrawIdKey };
+  const source = readFileSync(absFile, "utf8");
+  const displayInfo = readPageDisplayNameFromSource(source);
+  const name = resolvePageDisplayName(source, slug);
+  return {
+    name,
+    slug,
+    modulePath,
+    tldrawIdKey,
+    nameFromExport: displayInfo.kind === "literal",
+  };
 }
 
 /**
  * Discover tldraw pages under `pagesDir` (relative to project root).
- * Order: locale-aware natural sort on `name`.
+ * Only .tsx/.jsx entries and folder index pages; other files (e.g. future _meta.json) are ignored.
+ * Order: locale-aware natural sort on display `name` (hook point for future `_meta.json` order).
  */
 export function discoverPages(root: string, pagesDir = "pages"): PageSpec[] {
   const absDir = path.resolve(root, pagesDir);
@@ -58,8 +73,8 @@ export function discoverPages(root: string, pagesDir = "pages"): PageSpec[] {
   for (const ent of readdirSync(absDir, { withFileTypes: true })) {
     if (ent.name.startsWith(".")) continue;
     if (ent.isFile() && isPageFile(ent.name)) {
-      const name = ent.name.replace(/\.(tsx|jsx)$/i, "");
-      specs.push(specForAbsFile(root, pagesDir, path.join(absDir, ent.name), name));
+      const slug = ent.name.replace(/\.(tsx|jsx)$/i, "");
+      specs.push(specForAbsFile(root, pagesDir, path.join(absDir, ent.name), slug));
       continue;
     }
     if (ent.isDirectory()) {
@@ -93,23 +108,28 @@ function toComponentName(name: string): string {
   return /^\d/.test(base) ? `P${base}` : base;
 }
 
-export function resolveUniquePageName(root: string, pagesDir: string, desired: string, excludeModulePath?: string): string {
-  const existing = new Set(discoverPages(root, pagesDir).map((p) => p.name));
+export function resolveUniqueFileSlug(root: string, pagesDir: string, desired: string, excludeModulePath?: string): string {
+  const existing = new Set(discoverPages(root, pagesDir).map((p) => p.slug));
   if (excludeModulePath) {
     const cur = discoverPages(root, pagesDir).find((p) => p.modulePath === excludeModulePath);
-    if (cur) existing.delete(cur.name);
+    if (cur) existing.delete(cur.slug);
   }
-  let name = sanitizePageName(desired);
-  if (!existing.has(name)) return name;
+  let slug = sanitizePageName(desired);
+  if (!existing.has(slug)) return slug;
   for (let i = 2; i < 1000; i++) {
-    const candidate = sanitizePageName(`${name}-${i}`);
+    const candidate = sanitizePageName(`${slug}-${i}`);
     if (!existing.has(candidate)) return candidate;
   }
-  return sanitizePageName(`${name}-${Date.now()}`);
+  return sanitizePageName(`${slug}-${Date.now()}`);
+}
+
+/** @deprecated Use resolveUniqueFileSlug — kept for tests. */
+export function resolveUniquePageName(root: string, pagesDir: string, desired: string, excludeModulePath?: string): string {
+  return resolveUniqueFileSlug(root, pagesDir, desired, excludeModulePath);
 }
 
 export function createPageFile(root: string, pagesDir: string, name: string): { ok: true; spec: PageSpec } | { ok: false; error: string } {
-  const safe = resolveUniquePageName(root, pagesDir, name);
+  const safe = resolveUniqueFileSlug(root, pagesDir, name);
   const absDir = path.resolve(root, pagesDir);
   mkdirSync(absDir, { recursive: true });
   const fileName = `${safe}.tsx`;
@@ -144,7 +164,7 @@ export function deletePageFile(root: string, pagesDir: string, modulePath: strin
   return { ok: true };
 }
 
-/** Rename page on disk (file or folder+index). Page id comment moves with the file. */
+/** Rename page file/folder on disk (when there is no literal `export const name`). */
 export function renamePageFile(
   root: string,
   pagesDir: string,
@@ -158,7 +178,7 @@ export function renamePageFile(
   const pageId = readPageIdFromSource(readFileSync(abs, "utf8"));
   if (!pageId) return { ok: false, error: "Page module missing @solidraw-page-id" };
 
-  const safe = resolveUniquePageName(root, pagesDir, newName, rel);
+  const safe = resolveUniqueFileSlug(root, pagesDir, newName, rel);
   const pagesAbs = path.resolve(root, pagesDir);
   const parentDir = path.dirname(abs);
   const isIndex = /[/\\]index\.(tsx|jsx)$/i.test(abs);
@@ -168,14 +188,57 @@ export function renamePageFile(
     if (existsSync(newDir)) return { ok: false, error: `Page folder already exists: ${safe}` };
     renameSync(parentDir, newDir);
     const newModule = posix(path.join(pagesDir, safe, path.basename(abs)));
-    return { ok: true, spec: { name: safe, modulePath: newModule, tldrawIdKey: pageId } };
+    return { ok: true, spec: specForAbsFile(root, pagesDir, path.join(newDir, path.basename(abs)), safe) };
   }
 
   const newFile = path.join(pagesAbs, `${safe}${path.extname(abs)}`);
   if (existsSync(newFile)) return { ok: false, error: `Page already exists: ${safe}` };
   renameSync(abs, newFile);
-  const newModule = posix(path.join(pagesDir, `${safe}${path.extname(abs)}`));
-  return { ok: true, spec: { name: safe, modulePath: newModule, tldrawIdKey: pageId } };
+  return { ok: true, spec: specForAbsFile(root, pagesDir, newFile, safe) };
+}
+
+export type RenamePageResult =
+  | { ok: true; spec: PageSpec; renamedFile: boolean; previousModulePath?: string }
+  | { ok: false; error: string; noOp?: boolean };
+
+/**
+ * Canvas rename: rewrite literal `export const name` in place, or move the page file/folder.
+ * Non-literal `export const name` is left unchanged (no-op + warning).
+ */
+export function renamePageModule(
+  root: string,
+  pagesDir: string,
+  modulePath: string,
+  newDisplayName: string,
+  log?: (msg: string) => void,
+): RenamePageResult {
+  const rel = posix(modulePath);
+  const abs = path.resolve(root, rel);
+  if (!existsSync(abs)) return { ok: false, error: "Page not found" };
+
+  const src = readFileSync(abs, "utf8");
+  const displayInfo = readPageDisplayNameFromSource(src);
+
+  if (displayInfo.kind === "literal") {
+    const patched = setPageDisplayNameInSource(src, newDisplayName);
+    if (!patched.ok) return { ok: false, error: patched.error };
+    writeFileSync(abs, patched.content, "utf8");
+    const slug =
+      discoverPages(root, pagesDir).find((p) => p.modulePath === rel)?.slug ??
+      (/index\.(tsx|jsx)$/i.test(rel)
+        ? path.basename(path.dirname(abs))
+        : path.basename(abs).replace(/\.(tsx|jsx)$/i, ""));
+    return { ok: true, spec: specForAbsFile(root, pagesDir, abs, slug), renamedFile: false, previousModulePath: rel };
+  }
+
+  if (displayInfo.kind === "non-literal") {
+    log?.(`[solidraw] Page ${rel} uses a non-literal export const name; canvas rename ignored (using file slug for the tab label).`);
+    return { ok: false, error: "Page name is defined by source code; canvas rename skipped", noOp: true };
+  }
+
+  const out = renamePageFile(root, pagesDir, modulePath, newDisplayName);
+  if (!out.ok) return out;
+  return { ok: true, spec: out.spec, renamedFile: true, previousModulePath: rel };
 }
 
 export function readPagesManifest(root: string, pagesDir: string) {

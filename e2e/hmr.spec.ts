@@ -8,14 +8,14 @@ import {
 registerExampleIsolation();
 
 const RECT_A = "pages/canvas.tsx#0.0";
-const TEXT = "pages/canvas.tsx#0.1";
+const TEXT = "pages/canvas.tsx#0.2";
 const BADGE_KEY = "src/Badge.tsx#0";
 const SHOWCASE_RECT = "src/Showcase.tsx#0.0";
 
 test("Badge.tsx prop edit: incremental HMR, no create/delete, same shape ids, no fallback", async ({ page }) => {
   const loads = await openEditor(page);
   const initialIds = ids(await shapes(page));
-  const next = pristineBadge().replace("x={420}", "x={470}").replace('color="green"', 'color="orange"');
+  const next = pristineBadge().replace(/x=\{[^}]+\}/, "x={470}").replace('color="green"', 'color="orange"');
   save(BADGE, next);
   await expect.poll(async () => (await shapes(page))[BADGE_KEY].x).toBe(470);
   const m = await expectSettled(page);
@@ -72,7 +72,6 @@ test("signal state in Counter.tsx survives an edit to Badge.tsx", async ({ page 
     return t.startsWith("Tick ") && Number(t.replace("Tick ", "")) >= 2;
   }, { timeout: 15_000 }).toBe(true);
   const tickBefore = (await shapes(page))[counterKey].text!;
-  await page.waitForTimeout(800);
   save(BADGE, pristineBadge().replace('color="green"', 'color="blue"'));
   await expect.poll(async () => (await shapes(page))[BADGE_KEY].color).toBe("blue");
   await page.waitForTimeout(800);
@@ -124,7 +123,7 @@ test("invalid save then valid saves: no loops, no reloads, no fallback", async (
   expect(m.fallbackRemountCount).toBe(0);
   expect(m.hmrBatchCount).toBe(m.signalReconcileCount);
 
-  save(APP, pristineApp().replace('text="Hello SoliDraw"', 'text="Recovered"'));
+  save(APP, pristineApp().replace('text="Hello SolidDraw"', 'text="Recovered"'));
   await expect.poll(async () => (await shapes(page))[TEXT].text).toBe("Recovered");
   await expect(page.getByTestId("scene-error")).toHaveCount(0);
   m = await expectSettled(page);

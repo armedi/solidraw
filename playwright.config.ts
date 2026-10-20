@@ -14,10 +14,11 @@ export default defineConfig({
     viewport: { width: 1400, height: 900 },
     headless: true,
   },
+  globalTeardown: "./e2e/global-teardown.ts",
   webServer: {
     command: `pnpm build && pnpm --filter @solidraw/example-basic exec vite --port ${PORT} --strictPort`,
     url: `http://localhost:${PORT}/`,
-    reuseExistingServer: !process.env.CI,
+    reuseExistingServer: false,
     stdout: "pipe",
     timeout: 120_000,
   },
