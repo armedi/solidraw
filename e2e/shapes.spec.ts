@@ -415,14 +415,17 @@ test("showcase: toolbar arrow binds shapes with auto refs", async ({ page }) => 
   await expectNoUnmanagedShapes(page, 45_000);
   await expectCanvasQuiescent(page);
   await page.screenshot({ path: path.join(ARTIFACTS, "shapes-05-arrow-bind-flow.png"), fullPage: true });
-  // Drag past binding snap pads (terminalDraggedOffTarget in shape-patch.ts); retry nearby targets if write-back lags.
-  await dragArrowHandle(page, "end", { x: 1100, y: 480 }, toolbarArrowKey);
-  await expectSettled(page, 1200);
-  let unbound = /end=\{\{\s*x:/.test(read(SHOWCASE));
-  if (!unbound) {
-    await dragArrowHandle(page, "end", { x: 900, y: 80 }, toolbarArrowKey);
-    await expectSettled(page, 1200);
-    unbound = /end=\{\{\s*x:/.test(read(SHOWCASE));
+  // Drag past binding snap pads (terminalDraggedOffTarget in shape-patch.ts). Targets inside the
+  // large Showcase frame can re-bind to frame0; fall back to empty page area left of the frame.
+  const unbindTargets = [
+    { x: 1100, y: 480 },
+    { x: 200, y: 320 },
+    { x: 2500, y: 450 },
+  ];
+  for (const toPage of unbindTargets) {
+    if (/end=\{\{\s*x:/.test(read(SHOWCASE))) break;
+    await dragArrowHandle(page, "end", toPage, toolbarArrowKey);
+    await expectSettled(page, 1500);
   }
   await expect.poll(() => read(SHOWCASE), { timeout: 60_000 }).toMatch(/end=\{\{\s*x:/);
   expectParses(SHOWCASE);
@@ -444,7 +447,7 @@ test("showcase: toolbar arrow binds shapes with auto refs", async ({ page }) => 
     const b = ed.getShapePageBounds(r.id);
     return { x: b.x + b.w / 2, y: b.y + b.h / 2 };
   });
-  await dragArrowHandle(page, "end", thirdCenter);
+  await dragArrowHandle(page, "end", thirdCenter, toolbarArrowKey);
   await expect.poll(() => read(SHOWCASE), { timeout: 25_000 }).toMatch(/<arrow [^>]*end=\{\w+\}/);
   expectParses(SHOWCASE);
   await page.screenshot({ path: path.join(ARTIFACTS, "shapes-07-arrow-rebind-third.png"), fullPage: true });
