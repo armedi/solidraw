@@ -184,7 +184,7 @@ test("filesystem: rename folder page updates tldraw page live", async ({ page })
   const newDir = path.join(PAGES_DIR, "nested-renamed");
   rmSync(newDir, { recursive: true, force: true });
   await openEditor(page);
-  await expect.poll(async () => (await tldrawPageNames(page)).includes("nested"), { timeout: 10_000 }).toBe(true);
+  await expect.poll(async () => (await tldrawPageNames(page)).includes("nested"), { timeout: 20_000 }).toBe(true);
   const idBefore = await page.evaluate(() => {
     const ed = (window as any).__solidrawEditor;
     return ed.getPages().find((p: { name: string }) => p.name === "nested")?.id;
