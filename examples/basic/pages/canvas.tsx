@@ -3,7 +3,6 @@ import Badge from "../src/Badge";
 import Counter from "../src/Counter";
 import Showcase from "../src/Showcase";
 
-/** E2E baseline for pages/canvas.tsx — not loaded by the app. */
 export default function CanvasPage() {
   return (
     <>
