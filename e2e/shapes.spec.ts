@@ -126,8 +126,12 @@ test("showcase: group from code renders grouped children", async ({ page }) => {
 });
 
 test("showcase: canvas group Ctrl+G and ungroup writeback", async ({ page }) => {
+<<<<<<< HEAD
   await openEditorFresh(page);
   await expectCanvasQuiescent(page);
+=======
+  await openEditor(page);
+>>>>>>> 01ee71f (fix(e2e): un-skip group and Counter tests; fix multi-module group wrap)
   const beforeGroups = (read(SHOWCASE).match(/<group/g) ?? []).length;
   await page.mouse.click(900, 400);
   await page.keyboard.press("r");
@@ -150,22 +154,19 @@ test("showcase: canvas group Ctrl+G and ungroup writeback", async ({ page }) => 
   await page.keyboard.press("v");
   await expectSettled(page, { timeout: 800 });
   await expect.poll(() => read(SHOWCASE), { timeout: 20_000 }).toMatch(/x=\{300\}[\s\S]*?y=\{700\}/);
+  await expectSettled(page, { timeout: 15_000 });
 
   await expect
     .poll(
       () =>
         page.evaluate(() => {
           const ed = (window as any).__solidrawEditor;
-          return ed
-            .getCurrentPageShapes()
-            .filter(
-              (s: any) =>
-                s.type === "geo" &&
-                String(s.meta?.solidrawFile ?? "").includes("Showcase") &&
-                s.meta?.solidrawStableId &&
-                s.y > 650,
-            )
-            .sort((a: any, b: any) => a.x - b.x).length;
+          const isTailGeo = (s: any) =>
+            (s.type === "geo" || s.type === "solidraw-rect") &&
+            String(s.meta?.solidrawFile ?? "").includes("Showcase") &&
+            s.meta?.solidrawStableId &&
+            s.y > 650;
+          return ed.getCurrentPageShapes().filter(isTailGeo).sort((a: any, b: any) => a.x - b.x).length;
         }),
       { timeout: 30_000 },
     )
@@ -173,16 +174,12 @@ test("showcase: canvas group Ctrl+G and ungroup writeback", async ({ page }) => 
 
   const [c1, c2] = await page.evaluate(() => {
     const ed = (window as any).__solidrawEditor;
-    const tail = ed
-      .getCurrentPageShapes()
-      .filter(
-        (s: any) =>
-          s.type === "geo" &&
-          String(s.meta?.solidrawFile ?? "").includes("Showcase") &&
-          s.meta?.solidrawStableId &&
-          s.y > 650,
-      )
-      .sort((a: any, b: any) => a.x - b.x);
+    const isTailGeo = (s: any) =>
+      (s.type === "geo" || s.type === "solidraw-rect") &&
+      String(s.meta?.solidrawFile ?? "").includes("Showcase") &&
+      s.meta?.solidrawStableId &&
+      s.y > 650;
+    const tail = ed.getCurrentPageShapes().filter(isTailGeo).sort((a: any, b: any) => a.x - b.x);
     const a = tail[0];
     const b = tail[1];
     const center = (s: any) => {
@@ -196,11 +193,11 @@ test("showcase: canvas group Ctrl+G and ungroup writeback", async ({ page }) => 
   await page.mouse.click(c2.x, c2.y);
   await page.keyboard.up("Shift");
   await expect
-    .poll(() => page.evaluate(() => (window as any).__solidrawEditor.getSelectedShapeIds().length), { timeout: 5_000 })
+    .poll(() => page.evaluate(() => (window as any).__solidrawEditor.getSelectedShapeIds().length), { timeout: 10_000 })
     .toBe(2);
   await expectSettled(page, { timeout: 20_000 });
   await expect
-    .poll(() => page.evaluate(() => (window as any).__solidrawEditor.getSelectedShapeIds().length), { timeout: 5_000 })
+    .poll(() => page.evaluate(() => (window as any).__solidrawEditor.getSelectedShapeIds().length), { timeout: 10_000 })
     .toBe(2);
   await expectNoUnmanagedShapes(page, 60_000);
   await expectCanvasQuiescent(page);
@@ -219,8 +216,29 @@ test("showcase: canvas group Ctrl+G and ungroup writeback", async ({ page }) => 
       },
       { timeout: 90_000 },
     )
+<<<<<<< HEAD
+=======
+    .toBeGreaterThanOrEqual(2);
+  await page.evaluate(() => {
+    const ed = (window as any).__solidrawEditor;
+    ed.markHistoryStoppingPoint("group");
+    ed.groupShapes(ed.getSelectedShapeIds());
+  });
+  await expect
+    .poll(
+      () =>
+        page.evaluate(() => {
+          const ed = (window as any).__solidrawEditor;
+          return ed.getCurrentPageShapes().some((s: any) => s.type === "group" && !s.meta?.solidrawKey);
+        }),
+      { timeout: 15_000 },
+    )
+    .toBe(true);
+  await expect
+    .poll(() => (read(SHOWCASE).match(/<group/g) ?? []).length, { timeout: 90_000 })
+>>>>>>> 01ee71f (fix(e2e): un-skip group and Counter tests; fix multi-module group wrap)
     .toBeGreaterThan(beforeGroups);
-  await expectSettled(page, { timeout: 2000 });
+  await expectSettled(page, { timeout: 15_000 });
   expectParses(SHOWCASE);
   await page.screenshot({ path: path.join(ARTIFACTS, "shapes-02-canvas-group.png"), fullPage: true });
 

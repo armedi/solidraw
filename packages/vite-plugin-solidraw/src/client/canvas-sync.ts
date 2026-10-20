@@ -30,12 +30,14 @@ import { shapeToPatchProps, tagForNewShape } from "./shape-patch.ts";
 export function metaFromShape(meta: Record<string, unknown> | undefined): (SolidrawSource & { key: string }) | undefined {
   const key = meta?.solidrawKey;
   if (typeof key !== "string" || !key) return undefined;
+  const fromKey = key.includes("#") ? key.slice(key.indexOf("#") + 1) : "";
+  const stableId = String(meta!.solidrawStableId ?? fromKey);
   return {
     key,
     file: String(meta!.solidrawFile ?? ""),
     line: Number(meta!.solidrawLine ?? 0),
     column: Number(meta!.solidrawColumn ?? 0),
-    stableId: String(meta!.solidrawStableId ?? ""),
+    stableId,
   };
 }
 
@@ -427,7 +429,7 @@ export function wireCanvasToCode(editor: Editor, entryFile: string | null) {
       schedule(0);
       return;
     }
-    if (src) {
+    if (src?.stableId) {
       deletes.set(shape.id, src);
       patches.delete(shape.id);
       schedule(0);
@@ -641,7 +643,28 @@ export function wireCanvasToCode(editor: Editor, entryFile: string | null) {
           schedule(120);
           continue;
         }
-        const parentSrc = nearestManagedParent(editor, managed[0]!, sceneRoot);
+        let parentSrc = nearestManagedParent(editor, managed[0]!, sceneRoot);
+        const childFile = String(managed[0]?.meta?.solidrawFile ?? "").replace(/^\/+/, "");
+        if (
+          childFile &&
+          (!parentSrc || parentSrc.file.replace(/^\/+/, "") !== childFile) &&
+          managed.every((s) => String(s.meta?.solidrawFile ?? "").replace(/^\/+/, "") === childFile)
+        ) {
+          const r = await resolveSceneRoot(childFile);
+          if (r.ok && r.line != null && r.column != null) {
+            const childSid = String(managed[0]?.meta?.solidrawStableId ?? "");
+            const parentSid = childSid.includes(".")
+              ? childSid.replace(/\.[^.]+$/, "")
+              : (r.stableId ?? "__root__");
+            parentSrc = {
+              key: `${childFile}#${parentSid}`,
+              file: childFile,
+              line: r.line,
+              column: r.column,
+              stableId: parentSid,
+            };
+          }
+        }
         if (!parentSrc) {
           groupWraps.add(gid);
           schedule(120);

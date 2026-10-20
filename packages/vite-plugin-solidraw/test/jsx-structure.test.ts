@@ -1,4 +1,8 @@
+import { readFileSync } from "node:fs";
+import path from "node:path";
 import { test } from "vitest";
+import { computeStructuralIds } from "../src/server/ids.ts";
+import { parseAst } from "../src/server/jsx-locator.ts";
 import {
   deleteJsxElement,
   insertJsxChild,
@@ -128,6 +132,26 @@ test("wrapJsxChildrenInGroup then unwrapJsxGroup by stableId", () => {
   const u = unwrapJsxGroup(r.content, r.line!, r.column!, r.stableId);
   if (!u.ok) throw new Error(u.error);
   if (u.content.includes("<group")) throw new Error("group should be removed");
+});
+
+test("wrapJsxChildrenInGroup on full showcase file with high stable ids", () => {
+  const showcasePath = path.resolve(import.meta.dirname, "../../../examples/basic/src/Showcase.tsx");
+  let src = readFileSync(showcasePath, "utf8");
+  src = src.replace(
+    "    </frame>",
+    "      <rect x={200} y={700} w={80} h={60} />\n      <rect x={300} y={700} w={80} h={60} />\n    </frame>",
+  );
+  const parsed = parseAst(src);
+  if (parsed.error) throw new Error(parsed.error);
+  const layoutTail = computeStructuralIds(parsed.ast as never)
+    .map((e) => e.id)
+    .filter((id) => /^0\.\d+$/.test(id))
+    .sort((a, b) => Number(a.split(".")[1]) - Number(b.split(".")[1]));
+  const keys = layoutTail.slice(-2);
+  if (keys.length !== 2) throw new Error(`expected two tail keys, got ${keys.join(",")}`);
+  const r = wrapJsxChildrenInGroup(src, 6, 4, keys, { x: 200, y: 700 }, "0");
+  if (!r.ok) throw new Error(r.error);
+  if ((r.content.match(/<group/g) ?? []).length < 2) throw new Error("expected new group in full showcase");
 });
 
 test("wrapJsxChildrenInGroup on showcase frame tail", () => {
