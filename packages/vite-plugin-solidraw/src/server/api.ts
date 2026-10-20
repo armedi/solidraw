@@ -13,7 +13,14 @@ import {
 import { commitSource, type BuildResult } from "./file-store.ts";
 import { resolveSceneRoot } from "./scene-root.ts";
 import { saveAssetFile } from "./save-asset.ts";
-import { createPageFile, deletePageFile, readPagesManifest, renamePageModule } from "./pages.ts";
+import {
+  createPageFile,
+  deletePageFile,
+  isPagesOrderLocked,
+  readPagesManifest,
+  renamePageModule,
+  reorderPagesBySlug,
+} from "./pages.ts";
 
 type Req = Record<string, any>;
 export type ApiContext = {
@@ -118,11 +125,24 @@ export const api = {
   },
   listPages(ctx: ApiContext) {
     const pagesDir = ctx.pagesDir ?? "pages";
-    return { ok: true as const, pages: readPagesManifest(ctx.root, pagesDir) };
+    return {
+      ok: true as const,
+      pages: readPagesManifest(ctx.root, pagesDir, ctx.log),
+      orderLocked: isPagesOrderLocked(ctx.root, pagesDir, ctx.log),
+    };
+  },
+  reorderPages(ctx: ApiContext, r: Req) {
+    const pagesDir = ctx.pagesDir ?? "pages";
+    const slugs = Array.isArray(r.slugs) ? r.slugs.map(String) : [];
+    const out = reorderPagesBySlug(ctx.root, pagesDir, slugs, ctx.log);
+    if (!out.ok) return out;
+    ctx.onWrite?.(path.resolve(ctx.root, out.metaPath));
+    return { ok: true as const };
   },
   createPage(ctx: ApiContext, r: Req) {
     const pagesDir = ctx.pagesDir ?? "pages";
-    const out = createPageFile(ctx.root, pagesDir, String(r.name ?? "page"));
+    const insertIndex = typeof r.insertIndex === "number" ? r.insertIndex : undefined;
+    const out = createPageFile(ctx.root, pagesDir, String(r.name ?? "page"), ctx.log, insertIndex);
     if (!out.ok) return out;
     ctx.onWrite?.(path.resolve(ctx.root, out.spec.modulePath));
     return { ok: true as const, page: out.spec };
@@ -143,7 +163,7 @@ export const api = {
   deletePage(ctx: ApiContext, r: Req) {
     const pagesDir = ctx.pagesDir ?? "pages";
     const mod = String(r.modulePath ?? "");
-    const out = deletePageFile(ctx.root, pagesDir, mod);
+    const out = deletePageFile(ctx.root, pagesDir, mod, ctx.log);
     if (!out.ok) return out;
     ctx.onWrite?.(path.resolve(ctx.root, mod));
     return { ok: true as const };

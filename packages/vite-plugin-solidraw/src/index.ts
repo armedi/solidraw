@@ -21,7 +21,8 @@ import { staticImportReachable } from "./server/static-import-graph.ts";
 import { computeStructuralIds } from "./server/ids.ts";
 import { layoutSlotFingerprint } from "./server/jsx-structure.ts";
 import { parseModule, tagLayoutElements } from "./server/source-tag.ts";
-import { discoverPages, seedPageEntries, type PageSpec } from "./server/pages.ts";
+import { patchMetaForSlugRename } from "./server/page-meta.ts";
+import { discoverPages, isPagesOrderLocked, seedPageEntries, type PageSpec } from "./server/pages.ts";
 
 export type SolidrawOptions = {
   /** Directory of tldraw pages (root-relative). Default `pages`. */
@@ -77,8 +78,8 @@ function readBody(req: IncomingMessage): Promise<string> {
   });
 }
 
-function pagesManifestCode(pages: PageSpec[], revision: number) {
-  return `export const pagesRevision = ${revision};\nexport const pages = ${JSON.stringify(pages, null, 2)};\n`;
+function pagesManifestCode(pages: PageSpec[], revision: number, orderLocked: boolean) {
+  return `export const pagesRevision = ${revision};\nexport const pagesOrderLocked = ${orderLocked};\nexport const pages = ${JSON.stringify(pages, null, 2)};\n`;
 }
 
 export default function solidraw(options: SolidrawOptions = {}): Plugin[] {
@@ -90,6 +91,7 @@ export default function solidraw(options: SolidrawOptions = {}): Plugin[] {
   let pagesAbs = "";
   let pageEntries: string[] = [];
   let pagesRevision = 0;
+  let lastKnownPageSlugs: string[] = [];
   let pagesManifestBumpTimer: ReturnType<typeof setTimeout> | null = null;
   let server: ViteDevServer | null = null;
   let revision = 0;
@@ -189,13 +191,17 @@ export default function solidraw(options: SolidrawOptions = {}): Plugin[] {
         return readFileSync(path.join(dist, "ui-font.css"), "utf8");
       }
       if (id === PAGES_ID) {
-        return pagesManifestCode(discoverPages(root, pagesDir), pagesRevision);
+        return pagesManifestCode(
+          discoverPages(root, pagesDir),
+          pagesRevision,
+          isPagesOrderLocked(root, pagesDir),
+        );
       }
       if (id !== ENTRY_ID) return null;
       return `
 import ${JSON.stringify(UI_FONT_CSS_PATH)};
 import { mountSolidraw } from ${JSON.stringify(posix(clientFile))};
-import { pages } from ${JSON.stringify(PAGES_PUBLIC)};
+import { pages, pagesOrderLocked } from ${JSON.stringify(PAGES_PUBLIC)};
 
 function pageUrl(modulePath) {
   return modulePath.startsWith("/") ? modulePath : "/" + modulePath;
@@ -205,6 +211,7 @@ mountSolidraw(document.getElementById("solidraw-root"), {
   apiBase: ${JSON.stringify(API_PREFIX.slice(0, -1))},
   hot: import.meta.hot,
   pages,
+  pagesOrderLocked,
   loadPageModule: (modulePath, t) => import(/* @vite-ignore */ pageUrl(modulePath) + (t ? "?t=" + t : "")),
 });
 
@@ -235,6 +242,7 @@ if (import.meta.hot) {
       const ctx: ApiContext = { root, log, pagesDir };
 
       refreshPageEntries();
+      lastKnownPageSlugs = discoverPages(root, pagesDir, log).map((p) => p.slug);
       seedPageEntries(root, pagesDir, seedFileSnapshot);
 
       const warmPageModules = () => {
@@ -250,7 +258,15 @@ if (import.meta.hot) {
       const onPagesFsChange = (file: string) => {
         const norm = posix(file);
         if (!norm.startsWith(posix(pagesAbs) + "/") && norm !== posix(pagesAbs)) return;
+        const prevSlugs = lastKnownPageSlugs;
         refreshPageEntries();
+        const nextSlugs = discoverPages(root, pagesDir, log).map((p) => p.slug);
+        const removed = prevSlugs.filter((s) => !nextSlugs.includes(s));
+        const added = nextSlugs.filter((s) => !prevSlugs.includes(s));
+        if (removed.length === 1 && added.length === 1) {
+          patchMetaForSlugRename(root, pagesDir, removed[0]!, added[0]!, log);
+        }
+        lastKnownPageSlugs = nextSlugs;
         warmPageModules();
         schedulePagesManifestBump();
       };
@@ -401,3 +417,4 @@ if (import.meta.hot) {
 }
 
 export { solidraw };
+export type { PagesMeta } from "./pages-meta-types.ts";

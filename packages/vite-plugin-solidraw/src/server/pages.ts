@@ -1,6 +1,16 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { readPageDisplayNameFromSource, resolvePageDisplayName, setPageDisplayNameInSource } from "./page-display-name.ts";
+import {
+  applyPageOrder,
+  META_JS,
+  META_TS,
+  patchMetaForSlugCreate,
+  patchMetaForSlugDelete,
+  patchMetaForSlugRename,
+  readPagesMetaFromDisk,
+  writePageOrderToMeta,
+} from "./page-meta.ts";
 import { ensurePageIdOnDisk, mintPageId, readPageIdFromDisk, readPageIdFromSource, withPageIdComment } from "./page-id.ts";
 
 const posix = (p: string) => p.replace(/\\/g, "/");
@@ -60,18 +70,14 @@ function specForAbsFile(root: string, pagesDir: string, absFile: string, slug: s
   };
 }
 
-/**
- * Discover tldraw pages under `pagesDir` (relative to project root).
- * Only .tsx/.jsx entries and folder index pages; other files (e.g. future _meta.json) are ignored.
- * Order: locale-aware natural sort on display `name` (hook point for future `_meta.json` order).
- */
-export function discoverPages(root: string, pagesDir = "pages"): PageSpec[] {
+function discoverPageEntries(root: string, pagesDir: string): PageSpec[] {
   const absDir = path.resolve(root, pagesDir);
   if (!existsSync(absDir) || !statSync(absDir).isDirectory()) return [];
 
   const specs: PageSpec[] = [];
   for (const ent of readdirSync(absDir, { withFileTypes: true })) {
     if (ent.name.startsWith(".")) continue;
+    if (ent.name === META_TS || ent.name === META_JS) continue;
     if (ent.isFile() && isPageFile(ent.name)) {
       const slug = ent.name.replace(/\.(tsx|jsx)$/i, "");
       specs.push(specForAbsFile(root, pagesDir, path.join(absDir, ent.name), slug));
@@ -83,9 +89,39 @@ export function discoverPages(root: string, pagesDir = "pages"): PageSpec[] {
       specs.push(specForAbsFile(root, pagesDir, path.join(absDir, ent.name, idx), ent.name));
     }
   }
-
-  specs.sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: "base" }));
   return specs;
+}
+
+/**
+ * Discover tldraw pages under `pagesDir` (relative to project root).
+ * Only .tsx/.jsx entries and folder index pages; `_meta.ts` / `_meta.js` are not pages.
+ * Order from `pages/_meta` when present (static string[]), else natural sort by slug.
+ */
+export function discoverPages(root: string, pagesDir = "pages", log?: (msg: string) => void): PageSpec[] {
+  const pagesAbs = path.resolve(root, pagesDir);
+  const entries = discoverPageEntries(root, pagesDir);
+  const meta = readPagesMetaFromDisk(pagesAbs, log);
+  if (meta.kind === "non-literal") {
+    log?.("[solidraw] pages/_meta order is not a static string array; canvas page reorder is locked.");
+    return applyPageOrder(entries, undefined, log);
+  }
+  if (meta.kind === "literal") return applyPageOrder(entries, meta.order, log);
+  return applyPageOrder(entries, undefined, log);
+}
+
+export function isPagesOrderLocked(root: string, pagesDir: string, log?: (msg: string) => void): boolean {
+  return readPagesMetaFromDisk(path.resolve(root, pagesDir), log).kind === "non-literal";
+}
+
+export function reorderPagesBySlug(
+  root: string,
+  pagesDir: string,
+  slugs: string[],
+  log?: (msg: string) => void,
+): { ok: true; metaPath: string } | { ok: false; error: string; locked?: boolean } {
+  const out = writePageOrderToMeta(root, pagesDir, slugs, log);
+  if (!out.ok) return out;
+  return { ok: true, metaPath: out.metaPath };
 }
 
 export function defaultPageComponentSource(pageName: string, pageId: string): string {
@@ -128,7 +164,13 @@ export function resolveUniquePageName(root: string, pagesDir: string, desired: s
   return resolveUniqueFileSlug(root, pagesDir, desired, excludeModulePath);
 }
 
-export function createPageFile(root: string, pagesDir: string, name: string): { ok: true; spec: PageSpec } | { ok: false; error: string } {
+export function createPageFile(
+  root: string,
+  pagesDir: string,
+  name: string,
+  log?: (msg: string) => void,
+  insertIndex?: number,
+): { ok: true; spec: PageSpec } | { ok: false; error: string } {
   const safe = resolveUniqueFileSlug(root, pagesDir, name);
   const absDir = path.resolve(root, pagesDir);
   mkdirSync(absDir, { recursive: true });
@@ -137,10 +179,16 @@ export function createPageFile(root: string, pagesDir: string, name: string): { 
   if (existsSync(absFile)) return { ok: false, error: `Page file already exists: ${fileName}` };
   const pageId = mintPageId();
   writeFileSync(absFile, defaultPageComponentSource(safe, pageId), "utf8");
+  patchMetaForSlugCreate(root, pagesDir, safe, log, insertIndex);
   return { ok: true, spec: specForAbsFile(root, pagesDir, absFile, safe) };
 }
 
-export function deletePageFile(root: string, pagesDir: string, modulePath: string): { ok: true } | { ok: false; error: string } {
+export function deletePageFile(
+  root: string,
+  pagesDir: string,
+  modulePath: string,
+  log?: (msg: string) => void,
+): { ok: true } | { ok: false; error: string } {
   const rel = posix(modulePath);
   const abs = path.resolve(root, rel);
   const pagesAbs = posix(path.resolve(root, pagesDir));
@@ -151,7 +199,9 @@ export function deletePageFile(root: string, pagesDir: string, modulePath: strin
   if (!existsSync(abs)) return { ok: false, error: "Page file not found" };
   const st = statSync(abs);
   if (!st.isFile() || !PAGE_EXT.test(abs)) return { ok: false, error: "Not a page entry file" };
+  const slug = discoverPageEntries(root, pagesDir).find((p) => p.modulePath === rel)?.slug;
   rmSync(abs);
+  if (slug) patchMetaForSlugDelete(root, pagesDir, slug, log);
   const parent = path.dirname(abs);
   const parentRel = posix(path.relative(root, parent));
   if (parentRel !== pagesDir && parentRel.startsWith(pagesDir + "/")) {
@@ -170,6 +220,7 @@ export function renamePageFile(
   pagesDir: string,
   modulePath: string,
   newName: string,
+  log?: (msg: string) => void,
 ): { ok: true; spec: PageSpec } | { ok: false; error: string } {
   const rel = posix(modulePath);
   const abs = path.resolve(root, rel);
@@ -178,6 +229,7 @@ export function renamePageFile(
   const pageId = readPageIdFromSource(readFileSync(abs, "utf8"));
   if (!pageId) return { ok: false, error: "Page module missing @solidraw-page-id" };
 
+  const oldSlug = discoverPageEntries(root, pagesDir).find((p) => p.modulePath === rel)?.slug;
   const safe = resolveUniqueFileSlug(root, pagesDir, newName, rel);
   const pagesAbs = path.resolve(root, pagesDir);
   const parentDir = path.dirname(abs);
@@ -188,12 +240,14 @@ export function renamePageFile(
     if (existsSync(newDir)) return { ok: false, error: `Page folder already exists: ${safe}` };
     renameSync(parentDir, newDir);
     const newModule = posix(path.join(pagesDir, safe, path.basename(abs)));
+    if (oldSlug && oldSlug !== safe) patchMetaForSlugRename(root, pagesDir, oldSlug, safe, log);
     return { ok: true, spec: specForAbsFile(root, pagesDir, path.join(newDir, path.basename(abs)), safe) };
   }
 
   const newFile = path.join(pagesAbs, `${safe}${path.extname(abs)}`);
   if (existsSync(newFile)) return { ok: false, error: `Page already exists: ${safe}` };
   renameSync(abs, newFile);
+  if (oldSlug && oldSlug !== safe) patchMetaForSlugRename(root, pagesDir, oldSlug, safe, log);
   return { ok: true, spec: specForAbsFile(root, pagesDir, newFile, safe) };
 }
 
@@ -236,13 +290,13 @@ export function renamePageModule(
     return { ok: false, error: "Page name is defined by source code; canvas rename skipped", noOp: true };
   }
 
-  const out = renamePageFile(root, pagesDir, modulePath, newDisplayName);
+  const out = renamePageFile(root, pagesDir, modulePath, newDisplayName, log);
   if (!out.ok) return out;
   return { ok: true, spec: out.spec, renamedFile: true, previousModulePath: rel };
 }
 
-export function readPagesManifest(root: string, pagesDir: string) {
-  return discoverPages(root, pagesDir);
+export function readPagesManifest(root: string, pagesDir: string, log?: (msg: string) => void) {
+  return discoverPages(root, pagesDir, log);
 }
 
 export function seedPageEntries(root: string, pagesDir: string, seed: (abs: string) => void) {

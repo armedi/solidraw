@@ -1,7 +1,13 @@
-import { PageRecordType, type Editor, type TLPage, type TLPageId } from "tldraw";
+import {
+  PageRecordType,
+  type Editor,
+  type TLPage,
+  type TLPageId,
+} from "tldraw";
+import { getIndexAbove, getIndexBelow, type IndexKey } from "@tldraw/editor";
 import type { PageSpec } from "../server/pages.ts";
 
-export type SolidrawPageSpec = Pick<PageSpec, "name" | "modulePath" | "tldrawIdKey">;
+export type SolidrawPageSpec = Pick<PageSpec, "name" | "slug" | "modulePath" | "tldrawIdKey">;
 
 function pageId(spec: SolidrawPageSpec): TLPageId {
   return PageRecordType.createId(spec.tldrawIdKey) as TLPageId;
@@ -17,6 +23,11 @@ function metaPageId(page: TLPage): string | undefined {
   return typeof m === "string" ? m : undefined;
 }
 
+function metaPageSlug(page: TLPage): string | undefined {
+  const m = page.meta?.solidrawPageSlug;
+  return typeof m === "string" ? m : undefined;
+}
+
 function findExistingPage(editor: Editor, spec: SolidrawPageSpec): TLPage | undefined {
   const byTldrawId = editor.getPage(pageId(spec));
   if (byTldrawId) return byTldrawId;
@@ -29,34 +40,89 @@ function findExistingPage(editor: Editor, spec: SolidrawPageSpec): TLPage | unde
   return undefined;
 }
 
+function pageMetaForSpec(spec: SolidrawPageSpec) {
+  return {
+    solidrawModulePath: spec.modulePath,
+    solidrawPageId: spec.tldrawIdKey,
+    solidrawPageSlug: spec.slug,
+  };
+}
+
+/** Reassign tldraw page indices to match manifest slug order (without firing user reorder write-back). */
+export function reorderTldrawPagesToMatchManifest(editor: Editor, manifest: SolidrawPageSpec[]) {
+  const pages = editor.getPages();
+  if (pages.length === 0) return;
+
+  let below: IndexKey | undefined;
+  for (const spec of manifest) {
+    const existing = findExistingPage(editor, spec);
+    if (!existing) continue;
+    let index: IndexKey;
+    if (below === undefined) {
+      index = getIndexBelow(pages[0]!.index);
+    } else {
+      index = getIndexAbove(below);
+    }
+    if (existing.index !== index) {
+      editor.updatePage({ id: existing.id, index });
+    }
+    below = index;
+  }
+}
+
+/** Slug order from current tldraw tab order (pages with filesystem backing only). */
+export function slugOrderFromEditorPages(editor: Editor): string[] {
+  const slugs: string[] = [];
+  for (const p of editor.getPages()) {
+    const slug = metaPageSlug(p);
+    if (slug) slugs.push(slug);
+  }
+  return slugs;
+}
+
+function manifestSlugOrder(manifest: SolidrawPageSpec[]): string[] {
+  return manifest.map((p) => p.slug);
+}
+
+function slugOrdersEqual(a: string[], b: string[]): boolean {
+  return a.length === b.length && a.every((s, i) => s === b[i]);
+}
+
 /** Align tldraw document pages with the filesystem manifest (stable ids from `@solidraw-page-id`). */
 export function syncTldrawPagesFromManifest(editor: Editor, manifest: SolidrawPageSpec[], opts?: { selectModulePath?: string }) {
   const wantByPath = new Map(manifest.map((p) => [p.modulePath, p]));
   const wantById = new Map(manifest.map((p) => [p.tldrawIdKey, p]));
 
+  syncingFromRemote = true;
+  try {
   editor.run(() => {
     for (const spec of manifest) {
       const id = pageId(spec);
       const existing = findExistingPage(editor, spec);
+      const meta = pageMetaForSpec(spec);
       if (!existing) {
         editor.createPage({
           id,
           name: spec.name,
-          meta: { solidrawModulePath: spec.modulePath, solidrawPageId: spec.tldrawIdKey },
+          meta,
         });
         continue;
       }
       if (existing.id !== id) {
         editor.updatePage({
           id: existing.id,
-          meta: { ...existing.meta, solidrawPageId: spec.tldrawIdKey, solidrawModulePath: spec.modulePath },
+          meta: { ...existing.meta, ...meta },
         });
       } else {
         if (existing.name !== spec.name) editor.updatePage({ id: existing.id, name: spec.name });
-        if (metaModulePath(existing) !== spec.modulePath || metaPageId(existing) !== spec.tldrawIdKey) {
+        if (
+          metaModulePath(existing) !== spec.modulePath ||
+          metaPageId(existing) !== spec.tldrawIdKey ||
+          metaPageSlug(existing) !== spec.slug
+        ) {
           editor.updatePage({
             id: existing.id,
-            meta: { ...existing.meta, solidrawModulePath: spec.modulePath, solidrawPageId: spec.tldrawIdKey },
+            meta: { ...existing.meta, ...meta },
           });
         }
       }
@@ -71,6 +137,8 @@ export function syncTldrawPagesFromManifest(editor: Editor, manifest: SolidrawPa
       else if (manifest.length > 0) editor.deletePage(p.id);
     }
 
+    reorderTldrawPagesToMatchManifest(editor, manifest);
+
     const defaultPage = manifest[0];
     if (defaultPage) {
       const target =
@@ -80,6 +148,9 @@ export function syncTldrawPagesFromManifest(editor: Editor, manifest: SolidrawPa
       editor.setCurrentPage(existing?.id ?? pageId(target));
     }
   });
+  } finally {
+    syncingFromRemote = false;
+  }
 }
 
 export function modulePathForCurrentPage(editor: Editor): string | null {
@@ -101,18 +172,26 @@ export function currentPageSpec(editor: Editor, manifest: SolidrawPageSpec[]): S
 }
 
 export type PageMutationHandlers = {
-  onUserCreatePage: (name: string) => Promise<{ ok: boolean; page?: SolidrawPageSpec; error?: string }>;
+  onUserCreatePage: (name: string, insertIndex?: number) => Promise<{ ok: boolean; page?: SolidrawPageSpec; error?: string }>;
   onUserRenamePage: (modulePath: string, name: string) => Promise<{ ok: boolean; page?: SolidrawPageSpec; error?: string }>;
   onUserDeletePage: (modulePath: string) => Promise<{ ok: boolean; error?: string }>;
+  onUserReorderPages: (slugs: string[]) => Promise<{ ok: boolean; locked?: boolean; error?: string }>;
 };
 
 let syncingFromRemote = false;
 
-export function wirePageFilesystemSync(editor: Editor, handlers: PageMutationHandlers & { resyncFromServer: () => Promise<void> }) {
+export function wirePageFilesystemSync(
+  editor: Editor,
+  handlers: PageMutationHandlers & {
+    resyncFromServer: () => Promise<void>;
+    orderLocked: () => boolean;
+  },
+) {
   editor.sideEffects.registerAfterCreateHandler("page", (page, source) => {
     if (source !== "user" || syncingFromRemote) return;
     if (metaModulePath(page)) return;
-    void handlers.onUserCreatePage(page.name).then(async (res) => {
+    const insertIndex = editor.getPages().findIndex((p) => p.id === page.id);
+    void handlers.onUserCreatePage(page.name, insertIndex >= 0 ? insertIndex : undefined).then(async (res) => {
       if (!res.ok) {
         runRemotePageSync(editor, () => editor.deletePage(page.id));
         return;
@@ -124,11 +203,33 @@ export function wirePageFilesystemSync(editor: Editor, handlers: PageMutationHan
   editor.sideEffects.registerAfterChangeHandler("page", (prev, next, source) => {
     if (source !== "user" || syncingFromRemote) return;
     const mod = metaModulePath(next);
-    if (!mod || prev.name === next.name) return;
-    void handlers.onUserRenamePage(mod, next.name).then(async (res) => {
-      if (res.ok) await handlers.resyncFromServer();
-      else runRemotePageSync(editor, () => editor.updatePage({ id: next.id, name: prev.name }));
-    });
+
+    if (mod && prev.name !== next.name) {
+      void handlers.onUserRenamePage(mod, next.name).then(async (res) => {
+        if (res.ok) await handlers.resyncFromServer();
+        else runRemotePageSync(editor, () => editor.updatePage({ id: next.id, name: prev.name }));
+      });
+      return;
+    }
+
+    if (prev.index !== next.index && mod) {
+      if (handlers.orderLocked()) {
+        console.warn("[solidraw] pages/_meta order is not a static string array; canvas page reorder is locked.");
+        runRemotePageSync(editor, () => editor.updatePage({ id: next.id, index: prev.index }));
+        return;
+      }
+      const slugs = slugOrderFromEditorPages(editor);
+      if (slugs.length === 0) return;
+      void handlers.onUserReorderPages(slugs).then(async (res) => {
+        if (res.ok) await handlers.resyncFromServer();
+        else if (res.locked) {
+          console.warn("[solidraw] pages/_meta order is not a static string array; canvas page reorder is locked.");
+          runRemotePageSync(editor, () => editor.updatePage({ id: next.id, index: prev.index }));
+        } else {
+          runRemotePageSync(editor, () => editor.updatePage({ id: next.id, index: prev.index }));
+        }
+      });
+    }
   });
 
   editor.sideEffects.registerAfterDeleteHandler("page", (page, source) => {
@@ -147,6 +248,8 @@ export function runRemotePageSync(editor: Editor, fn: () => void) {
     syncingFromRemote = false;
   }
 }
+
+export { slugOrdersEqual, manifestSlugOrder };
 
 export async function apiPost<T>(apiBase: string, method: string, body: Record<string, unknown>): Promise<T> {
   const res = await fetch(`${apiBase}/${method}`, {

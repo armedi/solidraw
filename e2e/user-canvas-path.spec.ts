@@ -11,6 +11,11 @@ import {
   ids,
   openEditor,
   read,
+<<<<<<< HEAD
+=======
+  reloadEditor,
+  save,
+>>>>>>> e2e138b (feat(pages): optional _meta.ts ordering with canvas write-back)
   shapes,
 } from "./helpers.ts";
 
@@ -48,13 +53,9 @@ test("pointer draw: rect stays after release, writes JSX, survives reload", asyn
   await expectSettled(page);
   await page.screenshot({ path: path.join(ARTIFACTS, "user-path-01-after-draw.png"), fullPage: true });
 
-  await page.reload();
-  await page.waitForFunction(() => {
-    const ed = (window as any).__solidrawEditor;
-    return ed && ed.getCurrentPageShapes().some((s: any) => s.meta?.solidrawKey);
-  });
+  await reloadEditor(page, { pageName: "canvas" });
   expect(read(APP)).toBe(srcAfterDraw);
-  expect((await shapes(page))[createdKey!]).toBeTruthy();
+  await expect.poll(async () => (await shapes(page))[createdKey!], { timeout: 20_000 }).toBeTruthy();
   expect(loads.count).toBe(2);
   await page.screenshot({ path: path.join(ARTIFACTS, "user-path-02-after-reload.png"), fullPage: true });
 });

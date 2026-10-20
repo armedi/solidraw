@@ -13,9 +13,11 @@ import {
   expectParses,
   expectSettled,
   ids,
+  movePageDownInMenu,
   openEditor,
   openPageMenu,
   read,
+  readMetaOrder,
   reloadEditor,
   renamePageFromMenu,
   save,
@@ -27,6 +29,7 @@ import {
 } from "./helpers.ts";
 import { registerExampleIsolation } from "./example-isolation.ts";
 
+const META = path.join(PAGES_DIR, "_meta.ts");
 const WELCOME = path.join(PAGES_DIR, "welcome.tsx");
 const NESTED_DIR = path.join(PAGES_DIR, "nested");
 const NESTED_INDEX = path.join(NESTED_DIR, "index.tsx");
@@ -36,7 +39,7 @@ registerExampleIsolation();
 
 test("discovers pages in natural sort and switches scenes", async ({ page }) => {
   const loads = await openEditor(page);
-  expect(await tldrawPageNames(page)).toEqual(["canvas", "nested", "Welcome Board"]);
+  expect(await tldrawPageNames(page)).toEqual(["Welcome Board", "canvas", "nested"]);
   await selectPageFromMenu(page, "Welcome Board");
   const all = await shapes(page);
   expect(Object.keys(all).some((k) => k.startsWith("pages/welcome.tsx#"))).toBe(true);
@@ -210,4 +213,43 @@ test("nested folder page renders shared component", async ({ page }) => {
   await openEditor(page, { pageName: "nested" });
   const all = await shapes(page);
   expect(Object.keys(all)).toEqual(expect.arrayContaining(["pages/nested/index.tsx#0", "src/Badge.tsx#0"]));
+});
+
+test("page menu reorder writes pages/_meta.ts and reload keeps order", async ({ page }) => {
+  await openEditor(page);
+  expect(readMetaOrder(META)).toEqual(["welcome", "canvas", "nested"]);
+  await movePageDownInMenu(page, "Welcome Board");
+  await expect.poll(() => readMetaOrder(META), { timeout: 15_000 }).toEqual(["canvas", "welcome", "nested"]);
+  expect(await tldrawPageNames(page)).toEqual(["canvas", "Welcome Board", "nested"]);
+  await reloadEditor(page);
+  expect(await tldrawPageNames(page)).toEqual(["canvas", "Welcome Board", "nested"]);
+  await page.screenshot({ path: path.join(ARTIFACTS, "pages-08-meta-reorder-reload.png") });
+});
+
+test("editing pages/_meta.ts reorders tabs live", async ({ page }) => {
+  await openEditor(page);
+  save(META, read(META).replace('"welcome", "canvas", "nested"', '"nested", "canvas", "welcome"'));
+  await expect.poll(async () => (await tldrawPageNames(page))[0], { timeout: 15_000 }).toBe("nested");
+});
+
+test("delete page removes slug from _meta order", async ({ page }) => {
+  writeFileSync(
+    EXTRA_PAGE,
+    `/** @solidraw-page-id solidraw-e2e000000000066 */
+export default function Extra() {
+  return <frame name="e2e-extra" w={400} h={300}><text x={20} y={40} text="Extra" /></frame>;
+}`,
+  );
+  save(
+    META,
+    read(META).replace(
+      /order:\s*\[[^\]]*\]/,
+      'order: [\n    "welcome",\n    "canvas",\n    "nested",\n    "e2e-extra",\n  ]',
+    ),
+  );
+  await openEditor(page);
+  await expect.poll(async () => (await tldrawPageNames(page)).includes("e2e-extra"), { timeout: 15_000 }).toBe(true);
+  expect(readMetaOrder(META)).toContain("e2e-extra");
+  await deletePageFromMenu(page, "e2e-extra");
+  await expect.poll(() => readMetaOrder(META).includes("e2e-extra"), { timeout: 15_000 }).toBe(false);
 });

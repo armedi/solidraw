@@ -163,6 +163,23 @@ export async function renamePageFromMenu(page: Page, fromName: string, toName: s
   await page.keyboard.press("Escape");
 }
 
+/** Move a page one step down via the row submenu. */
+export async function movePageDownInMenu(page: Page, pageName: string) {
+  await openPageMenu(page);
+  const row = page.getByTestId("page-menu.item").filter({ hasText: pageName, exact: false });
+  await row.locator(".tlui-page_menu__item__submenu button").first().click();
+  await page.getByRole("menuitem", { name: /move down/i }).click();
+  await page.waitForTimeout(900);
+  await page.keyboard.press("Escape");
+}
+
+export function readMetaOrder(metaFile: string): string[] {
+  const src = read(metaFile);
+  const match = src.match(/order:\s*\[([\s\S]*?)\]/);
+  if (!match) return [];
+  return [...match[1]!.matchAll(/"([^"]+)"/g)].map((m) => m[1]!);
+}
+
 /** Delete a page via the row submenu (must not be the only page). */
 export async function deletePageFromMenu(page: Page, pageName: string) {
   await openPageMenu(page);

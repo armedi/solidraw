@@ -45,6 +45,8 @@ export type SolidrawClientOptions = {
   hot?: HotContext;
   /** Filesystem page manifest (from the Vite plugin). */
   pages?: SolidrawPageSpec[];
+  /** When true, `pages/_meta` order is not a static string array — canvas reorder is locked. */
+  pagesOrderLocked?: boolean;
   /** Dynamic import of a page module by root-relative path. */
   loadPageModule?: (modulePath: string, cacheBust?: number) => Promise<{ default?: () => unknown }>;
   /** @deprecated Single-entry mode; use `pages` instead. */
@@ -74,6 +76,7 @@ export function DesignSurface({ options }: { options: SolidrawClientOptions }) {
   const [editor, setEd] = useState<Editor | null>(null);
   const [sceneError, setSceneError] = useState<string | null>(null);
   const pagesRef = useRef<SolidrawPageSpec[]>(options.pages ?? []);
+  const orderLockedRef = useRef(!!options.pagesOrderLocked);
   const editorRef = useRef<Editor | null>(null);
   const sceneBootedRef = useRef(false);
   const apiBase = options.apiBase ?? "/__solidraw/api";
@@ -114,9 +117,10 @@ export function DesignSurface({ options }: { options: SolidrawClientOptions }) {
   const refreshPagesFromServer = useCallback(async () => {
     const ed = editorRef.current;
     if (!ed || !options.pages) return;
-    const json = await apiPost<{ ok: boolean; pages?: SolidrawPageSpec[] }>(apiBase, "listPages", {});
+    const json = await apiPost<{ ok: boolean; pages?: SolidrawPageSpec[]; orderLocked?: boolean }>(apiBase, "listPages", {});
     if (!json.ok || !json.pages) return;
     pagesRef.current = json.pages;
+    orderLockedRef.current = !!json.orderLocked;
     const keep = modulePathForCurrentPage(ed);
     runRemotePageSync(ed, () => syncTldrawPagesFromManifest(ed, json.pages!, { selectModulePath: keep ?? undefined }));
     const spec = currentPageSpec(ed, json.pages);
@@ -414,9 +418,11 @@ export function DesignSurface({ options }: { options: SolidrawClientOptions }) {
           if (options.pages) {
             wirePageFilesystemSync(ed, {
               resyncFromServer: refreshPagesFromServer,
-              onUserCreatePage: async (name) => {
+              orderLocked: () => orderLockedRef.current,
+              onUserCreatePage: async (name, insertIndex) => {
                 const json = await apiPost<{ ok: boolean; page?: SolidrawPageSpec; error?: string }>(apiBase, "createPage", {
                   name,
+                  insertIndex,
                 });
                 return json.ok && json.page ? { ok: true, page: json.page } : { ok: false, error: json.error };
               },
@@ -430,6 +436,12 @@ export function DesignSurface({ options }: { options: SolidrawClientOptions }) {
               onUserDeletePage: async (modulePath) => {
                 const json = await apiPost<{ ok: boolean; error?: string }>(apiBase, "deletePage", { modulePath });
                 return json.ok ? { ok: true } : { ok: false, error: json.error };
+              },
+              onUserReorderPages: async (slugs) => {
+                const json = await apiPost<{ ok: boolean; locked?: boolean; error?: string }>(apiBase, "reorderPages", {
+                  slugs,
+                });
+                return json.ok ? { ok: true } : { ok: false, locked: json.locked, error: json.error };
               },
             });
           }

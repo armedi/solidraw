@@ -45,11 +45,14 @@ describe("discoverPages", () => {
     expect(found.find((p) => p.slug === "nested")!.tldrawIdKey).toBe("solidraw-d");
   });
 
-  it("uses export const name for the tab label and ignores _meta.json", () => {
+  it("uses export const name for the tab label and ignores _meta.ts as a page", () => {
     dir = mkdtempSync(path.join(tmpdir(), "solidraw-pages-named-"));
     const pages = path.join(dir, "pages");
     mkdirSync(pages);
-    writeFileSync(path.join(pages, "_meta.json"), '{"order":[]}');
+    writeFileSync(
+      path.join(pages, "_meta.ts"),
+      'export default { order: ["z-last"] } satisfies import("vite-plugin-solidraw").PagesMeta;',
+    );
     writeFileSync(
       path.join(pages, "z-last.tsx"),
       '/** @solidraw-page-id solidraw-z */\nexport const name = "Alpha";\nexport default function P() { return null; }',
@@ -59,6 +62,23 @@ describe("discoverPages", () => {
     expect(found[0]!.name).toBe("Alpha");
     expect(found[0]!.slug).toBe("z-last");
     expect(found[0]!.nameFromExport).toBe(true);
+    expect(found.map((p) => p.slug)).toEqual(["z-last"]);
+  });
+
+  it("orders pages from _meta.ts when present", () => {
+    dir = mkdtempSync(path.join(tmpdir(), "solidraw-pages-meta-order-"));
+    const pages = path.join(dir, "pages");
+    mkdirSync(pages);
+    writeFileSync(path.join(pages, "_meta.ts"), 'export default { order: ["b", "a"] };');
+    writeFileSync(
+      path.join(pages, "a.tsx"),
+      "/** @solidraw-page-id id-a */\nexport default function P() { return null; }",
+    );
+    writeFileSync(
+      path.join(pages, "b.tsx"),
+      "/** @solidraw-page-id id-b */\nexport default function P() { return null; }",
+    );
+    expect(discoverPages(dir, "pages").map((p) => p.slug)).toEqual(["b", "a"]);
   });
 
   it("assigns @solidraw-page-id when missing", () => {
