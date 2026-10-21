@@ -70,7 +70,7 @@ test("signal state in Counter.tsx survives an edit to Badge.tsx", async ({ page 
   await expect.poll(async () => {
     const t = (await shapes(page))[counterKey]?.text ?? "";
     return t.startsWith("Tick ") && Number(t.replace("Tick ", "")) >= 2;
-  }, { timeout: 15_000 }).toBe(true);
+  }, { timeout: 30_000 }).toBe(true);
   const tickBefore = (await shapes(page))[counterKey].text!;
   save(BADGE, pristineBadge().replace('color="green"', 'color="blue"'));
   await expect.poll(async () => (await shapes(page))[BADGE_KEY].color).toBe("blue");

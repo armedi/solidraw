@@ -209,8 +209,15 @@ test("showcase: canvas group Ctrl+G and ungroup writeback", async ({ page }) => 
   await focusTldrawApplication(page, undefined, { escape: false });
   await page.keyboard.press("ControlOrMeta+KeyG");
   await expect
-    .poll(() => (read(SHOWCASE).match(/<group/g) ?? []).length, { timeout: 90_000 })
-    .toBeGreaterThan(beforeGroups);
+    .poll(
+      async () => {
+        const busy = await page.evaluate(() => (window as any).__solidrawGroupWrapBusy?.() ?? false);
+        const groups = (read(SHOWCASE).match(/<group/g) ?? []).length;
+        return !busy && groups > beforeGroups;
+      },
+      { timeout: 90_000 },
+    )
+    .toBe(true);
   await expectCanvasQuiescent(page, 90_000);
   await expectSettled(page, { timeout: 15_000 });
   expectParses(SHOWCASE);

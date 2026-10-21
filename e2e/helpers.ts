@@ -250,6 +250,12 @@ export async function openEditor(page: Page, opts?: { pageName?: string }) {
       { timeout: 45_000 },
     )
     .toBeGreaterThan(0);
+  const pageName = opts?.pageName ?? "canvas";
+  if (pageName === "canvas") {
+    await expect
+      .poll(async () => (await shapes(page))["pages/canvas.tsx#0.0"], { timeout: 45_000 })
+      .toBeTruthy();
+  }
   await page.evaluate(() => ((window as any).__solidrawBootMarker = "alive"));
   await page.waitForTimeout(300);
   await resetMetrics(page);
@@ -389,11 +395,12 @@ export async function focusTldrawApplication(
   return page.getByRole("application", { name: "tldraw" });
 }
 
-export function center(page: Page, key: string): Promise<{ x: number; y: number }> {
+export async function center(page: Page, key: string): Promise<{ x: number; y: number }> {
+  await expect.poll(async () => (await shapes(page))[key], { timeout: 45_000 }).toBeTruthy();
   return page.evaluate((k) => {
     const ed = (window as any).__solidrawEditor;
     const s = ed.getCurrentPageShapes().find((s: any) => s.meta?.solidrawKey === k);
-    const b = ed.getShapePageBounds(s.id);
+    const b = ed.getShapePageBounds(s!.id);
     return ed.pageToScreen({ x: b.x + b.w / 2, y: b.y + b.h / 2 });
   }, key);
 }
