@@ -1,6 +1,6 @@
 import { expect, type Page } from "@playwright/test";
 import { parse } from "@babel/parser";
-import { readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -10,7 +10,9 @@ export const APP = path.join(EXAMPLE, "pages/canvas.tsx");
 export const PAGES_DIR = path.join(EXAMPLE, "pages");
 export const BADGE = path.join(EXAMPLE, "src/Badge.tsx");
 export const COUNTER = path.join(EXAMPLE, "src/Counter.tsx");
-export const ARTIFACTS = process.env.SOLIDRAW_ARTIFACTS ?? "/opt/cursor/artifacts";
+const defaultArtifacts = path.join(path.dirname(fileURLToPath(import.meta.url)), "../.e2e-artifacts");
+export const ARTIFACTS = process.env.SOLIDRAW_ARTIFACTS ?? defaultArtifacts;
+mkdirSync(ARTIFACTS, { recursive: true });
 
 export type ShapeInfo = { id: string; type: string; x: number; y: number; w?: number; h?: number; text?: string; color?: string };
 
