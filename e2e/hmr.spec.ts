@@ -123,7 +123,7 @@ test("invalid save then valid saves: no loops, no reloads, no fallback", async (
   expect(m.fallbackRemountCount).toBe(0);
   expect(m.hmrBatchCount).toBe(m.signalReconcileCount);
 
-  save(APP, pristineApp().replace('text="Hello SolidDraw"', 'text="Recovered"'));
+  save(APP, pristineApp().replace('text="Hello SoliDraw"', 'text="Recovered"'));
   await expect.poll(async () => (await shapes(page))[TEXT].text).toBe("Recovered");
   await expect(page.getByTestId("scene-error")).toHaveCount(0);
   m = await expectSettled(page);

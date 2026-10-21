@@ -9,7 +9,7 @@ test("reorder permutes layout slot hashes but not slot set for basic App", () =>
   const frameLine = frameLineIdx + 1;
   const frameCol = lines[frameLineIdx]!.indexOf("<frame") + 1;
   const before = layoutSlotFingerprint(app);
-  const r = reorderJsxChildrenByKeys(app, frameLine, frameCol, ["0.1", "0.0"], "0");
+  const r = reorderJsxChildrenByKeys(app, frameLine, frameCol, ["0.1", "0.2", "0.0"], "0");
   if (!r.ok) throw new Error(r.error);
   const after = layoutSlotFingerprint(r.content);
   expect(after.slots).not.toBe(before.slots);

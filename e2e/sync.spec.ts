@@ -55,7 +55,7 @@ test("sequential on-disk edits (with an invalid intermediate save) reconcile in 
   await page.screenshot({ path: path.join(ARTIFACTS, "ui-03-invalid-intermediate-save.png") });
 
   // Edit 4: valid again, with a text change.
-  src = src.replace('text="Hello SolidDraw"', 'text="Edited on disk"');
+  src = src.replace('text="Hello SoliDraw"', 'text="Edited on disk"');
   save(APP, src);
   await expect.poll(async () => (await shapes(page))[TEXT].text).toBe("Edited on disk");
   await expect(page.getByTestId("scene-error")).toHaveCount(0);
@@ -248,7 +248,8 @@ test("z-order via the default context menu and shortcut reorders JSX siblings", 
   // The three literal layout children of the frame in App.tsx, by their original shape id.
   const lines: Record<string, string> = {
     [before[RECT_A].id]: '<rect x={80} y={100} w={200} h={110} color="blue" fill="semi" />',
-    [before[TEXT].id]: '<text x={222.26} y={322.9} text="Hello SolidDraw" />',
+    [before[RECT_B].id]: "<rect x={360} y={180} w={160} h={120} />",
+    [before[TEXT].id]: '<text x={100} y={280} text="Hello SoliDraw" />',
   };
   const canvasOrder = () => page.evaluate((ids) => {
     const ed = (window as any).__solidrawEditor;
