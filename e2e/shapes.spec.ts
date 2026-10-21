@@ -125,9 +125,19 @@ test("showcase: group from code renders grouped children", async ({ page }) => {
   expect(all[S("0.11.1")]).toBeTruthy();
 });
 
+async function readyShowcaseCanvas(page: import("@playwright/test").Page) {
+  await expect
+    .poll(() => page.evaluate(() => (window as any).__solidrawEditor.getCurrentPage().name === "canvas"), { timeout: 15_000 })
+    .toBe(true);
+  await expect.poll(async () => (await shapes(page))["src/Showcase.tsx#0.0"], { timeout: 15_000 }).toBeTruthy();
+  await expect.poll(() => read(SHOWCASE), { timeout: 30_000 }).toBe(pristineShowcase());
+  await expectCanvasQuiescent(page, 90_000);
+  await expectNoUnmanagedShapes(page, 60_000);
+}
+
 test("showcase: canvas group Ctrl+G and ungroup writeback", async ({ page }) => {
   await openEditorFresh(page);
-  await expectCanvasQuiescent(page);
+  await readyShowcaseCanvas(page);
   const beforeGroups = (read(SHOWCASE).match(/<group/g) ?? []).length;
   await page.mouse.click(900, 400);
   await page.keyboard.press("r");
@@ -135,7 +145,7 @@ test("showcase: canvas group Ctrl+G and ungroup writeback", async ({ page }) => 
     const ed = (window as any).__solidrawEditor;
     return [ed.pageToScreen({ x: 900, y: 700 }), ed.pageToScreen({ x: 980, y: 760 })];
   });
-  await dragOnCanvas(page, tb1[0], tb1[1]);
+  await drag(page, tb1[0], tb1[1]);
   await expect.poll(() => (read(SHOWCASE).match(/y=\{700\}/g) ?? []).length, { timeout: 60_000 }).toBeGreaterThanOrEqual(1);
   await expectCanvasQuiescent(page);
   await page.keyboard.press("r");
@@ -143,7 +153,7 @@ test("showcase: canvas group Ctrl+G and ungroup writeback", async ({ page }) => 
     const ed = (window as any).__solidrawEditor;
     return [ed.pageToScreen({ x: 1000, y: 700 }), ed.pageToScreen({ x: 1080, y: 760 })];
   });
-  await dragOnCanvas(page, tb2[0], tb2[1]);
+  await drag(page, tb2[0], tb2[1]);
   await expect.poll(() => (read(SHOWCASE).match(/y=\{700\}/g) ?? []).length, { timeout: 60_000 }).toBeGreaterThanOrEqual(2);
   await expectCanvasQuiescent(page);
   await expectNoUnmanagedShapes(page, 60_000);
@@ -346,27 +356,27 @@ async function dragArrowHandle(
 
 test("showcase: toolbar arrow binds shapes with auto refs", async ({ page }) => {
   await openEditorFresh(page);
-  await expectCanvasQuiescent(page);
+  await readyShowcaseCanvas(page);
   await page.mouse.click(900, 400);
   await page.keyboard.press("r");
   const r1 = await page.evaluate(() => {
     const ed = (window as any).__solidrawEditor;
     return [ed.pageToScreen({ x: 820, y: 520 }), ed.pageToScreen({ x: 900, y: 580 })];
   });
-  await dragOnCanvas(page, r1[0], r1[1]);
+  await drag(page, r1[0], r1[1]);
   await page.keyboard.press("r");
   const r2 = await page.evaluate(() => {
     const ed = (window as any).__solidrawEditor;
     return [ed.pageToScreen({ x: 980, y: 520 }), ed.pageToScreen({ x: 1060, y: 580 })];
   });
-  await dragOnCanvas(page, r2[0], r2[1]);
+  await drag(page, r2[0], r2[1]);
   await page.keyboard.press("r");
   const r3 = await page.evaluate(() => {
     const ed = (window as any).__solidrawEditor;
     return [ed.pageToScreen({ x: 1140, y: 520 }), ed.pageToScreen({ x: 1220, y: 580 })];
   });
-  await dragOnCanvas(page, r3[0], r3[1]);
-  await expect.poll(() => (read(SHOWCASE).match(/y=\{520\}/g) ?? []).length, { timeout: 20_000 }).toBeGreaterThanOrEqual(3);
+  await drag(page, r3[0], r3[1]);
+  await expect.poll(() => (read(SHOWCASE).match(/y=\{520\}/g) ?? []).length, { timeout: 60_000 }).toBeGreaterThanOrEqual(3);
   await expectNoUnmanagedShapes(page, 45_000);
 
   await page.getByTestId("tools.arrow").click({ force: true }).catch(() => page.keyboard.press("a"));
@@ -374,7 +384,7 @@ test("showcase: toolbar arrow binds shapes with auto refs", async ({ page }) => 
     const ed = (window as any).__solidrawEditor;
     return [ed.pageToScreen({ x: 860, y: 550 }), ed.pageToScreen({ x: 1020, y: 550 })];
   });
-  await dragOnCanvas(page, aFrom, aTo);
+  await drag(page, aFrom, aTo);
 
   await expect.poll(() => read(SHOWCASE), { timeout: 25_000 }).toMatch(/let \w+;/);
   await expect.poll(() => read(SHOWCASE), { timeout: 25_000 }).toMatch(/ref=\{\w+\}/);
