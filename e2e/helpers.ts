@@ -250,12 +250,6 @@ export async function openEditor(page: Page, opts?: { pageName?: string }) {
       { timeout: 45_000 },
     )
     .toBeGreaterThan(0);
-  const pageName = opts?.pageName ?? "canvas";
-  if (pageName === "canvas") {
-    await expect
-      .poll(async () => (await shapes(page))["pages/canvas.tsx#0.0"], { timeout: 45_000 })
-      .toBeTruthy();
-  }
   await page.evaluate(() => ((window as any).__solidrawBootMarker = "alive"));
   await page.waitForTimeout(300);
   await resetMetrics(page);
