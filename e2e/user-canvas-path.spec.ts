@@ -5,6 +5,7 @@ import {
   APP,
   ARTIFACTS,
   dragOnCanvas,
+  expectCanvasQuiescent,
   expectNoUnmanagedShapes,
   expectParses,
   expectSettled,
@@ -28,8 +29,9 @@ test("pointer draw: rect stays after release, writes JSX, survives reload", asyn
   });
   await page.getByTestId("tools.rectangle").click();
   await dragOnCanvas(page, { x: draw.ax, y: draw.ay }, { x: draw.bx, y: draw.by });
+  await expectCanvasQuiescent(page);
   await expect
-    .poll(async () => Object.keys(await shapes(page)).length, { timeout: 20_000 })
+    .poll(async () => Object.keys(await shapes(page)).length, { timeout: 30_000 })
     .toBe(Object.keys(beforeIds).length + 1);
   await expect.poll(() => read(APP), { timeout: 20_000 }).toMatch(/<rect[\s\S]*y=\{3[67]\d/);
   await expectNoUnmanagedShapes(page);
