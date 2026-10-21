@@ -217,7 +217,7 @@ export function wireCanvasToCode(editor: Editor, entryFile: string | null) {
   (globalThis as typeof globalThis & { __solidrawCanvasSyncFlushScheduled?: () => boolean }).__solidrawCanvasSyncFlushScheduled =
     syncFlushScheduled;
   (globalThis as typeof globalThis & { __solidrawGroupWrapBusy?: () => boolean }).__solidrawGroupWrapBusy =
-    () => groupWrapInProgress;
+    () => groupWrapInProgress || groupWraps.size > 0;
 
   const normFile = (f: string) => f.replace(/^\/+/, "");
   const markCanvasWrite = (file: string) => {

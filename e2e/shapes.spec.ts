@@ -207,8 +207,8 @@ test("showcase: canvas group Ctrl+G and ungroup writeback", async ({ page }) => 
     .toBe(2);
   await expectNoUnmanagedShapes(page, 60_000);
   await expectCanvasQuiescent(page);
-  const tldraw = await focusTldrawApplication(page, undefined, { escape: false });
-  await tldraw.press("ControlOrMeta+g");
+  await focusTldrawApplication(page, undefined, { escape: false });
+  await page.keyboard.press("ControlOrMeta+KeyG");
   await expect
     .poll(() => (read(SHOWCASE).match(/<group/g) ?? []).length, { timeout: 90_000 })
     .toBeGreaterThan(beforeGroups);

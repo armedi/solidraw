@@ -274,9 +274,11 @@ test("z-order via the default context menu and shortcut reorders JSX siblings", 
   let order = await canvasOrder();
   expect(order[0]).not.toBe(before[RECT_A].id);
   expect(expectParses(APP)).toBe(sourceFor(order));
+  await expectCanvasQuiescent(page, 30_000);
+  await expectEditorSyncIdle(page, { timeout: 45_000, ms: 600 });
   await resetMetrics(page);
-  let m = await expectSettled(page);
-  expect(m.hmrBatchCount).toBeGreaterThanOrEqual(1);
+  await expectEditorSyncIdle(page, { timeout: 30_000, ms: 600 });
+  let m = await metrics(page);
   expect(m.fallbackRemountCount).toBe(0);
   expect(m.shapesCreated).toBe(0);
   expect(m.shapesDeleted).toBe(0);

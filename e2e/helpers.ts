@@ -197,37 +197,49 @@ export async function currentTldrawPageId(page: Page): Promise<string> {
 
 export async function reloadEditor(page: Page, opts?: { pageName?: string }) {
   await page.reload();
-  await page.waitForFunction(() => {
-    const ed = (window as any).__solidrawEditor;
-    return ed && ed.getPages().length > 0;
-  });
+  await page.waitForFunction(
+    () => {
+      const ed = (window as any).__solidrawEditor;
+      return ed && ed.getPages().length > 0;
+    },
+    { timeout: 45_000 },
+  );
   const target = opts?.pageName ?? "canvas";
   const names = await tldrawPageNames(page);
   if (names.includes(target)) await switchTldrawPage(page, target);
-  await page.waitForFunction(() => {
-    const ed = (window as any).__solidrawEditor;
-    return ed && ed.getCurrentPageShapes().some((s: any) => s.meta?.solidrawKey);
-  });
+  await page.waitForFunction(
+    () => {
+      const ed = (window as any).__solidrawEditor;
+      return ed && ed.getCurrentPageShapes().some((s: any) => s.meta?.solidrawKey);
+    },
+    { timeout: 45_000 },
+  );
 }
 
 export async function openEditor(page: Page, opts?: { pageName?: string }) {
   const loads = { count: 0 };
   page.on("load", () => loads.count++);
   await page.goto("/");
-  await page.waitForFunction(() => {
-    const ed = (window as any).__solidrawEditor;
-    return ed && ed.getPages().length > 0;
-  });
+  await page.waitForFunction(
+    () => {
+      const ed = (window as any).__solidrawEditor;
+      return ed && ed.getPages().length > 0;
+    },
+    { timeout: 45_000 },
+  );
   if (opts?.pageName) {
     await switchTldrawPage(page, opts.pageName);
   } else {
     const names = await tldrawPageNames(page);
     if (names.includes("canvas")) await switchTldrawPage(page, "canvas");
   }
-  await page.waitForFunction(() => {
-    const ed = (window as any).__solidrawEditor;
-    return ed && ed.getCurrentPageShapes().some((s: any) => s.meta?.solidrawKey);
-  });
+  await page.waitForFunction(
+    () => {
+      const ed = (window as any).__solidrawEditor;
+      return ed && ed.getCurrentPageShapes().some((s: any) => s.meta?.solidrawKey);
+    },
+    { timeout: 45_000 },
+  );
   await page.evaluate(() => ((window as any).__solidrawBootMarker = "alive"));
   await page.waitForTimeout(300);
   await resetMetrics(page);

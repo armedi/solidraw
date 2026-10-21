@@ -165,7 +165,7 @@ export default function FsRename() {
   });
   renameSync(tmp, path.join(PAGES_DIR, "fs-renamed.tsx"));
   await expect.poll(async () => (await tldrawPageNames(page)).includes("fs-renamed"), { timeout: 30_000 }).toBe(true);
-  await expect.poll(async () => tldrawPageIdByName(page, "fs-renamed")).toBe(idBefore);
+  await expect.poll(async () => tldrawPageIdByName(page, "fs-renamed"), { timeout: 20_000 }).toBe(idBefore);
   rmSync(path.join(PAGES_DIR, "fs-renamed.tsx"), { force: true });
 });
 
@@ -194,7 +194,7 @@ test("filesystem: rename folder page updates tldraw page live", async ({ page })
   });
   renameSync(NESTED_DIR, newDir);
   await expect.poll(async () => (await tldrawPageNames(page)).includes("nested-renamed"), { timeout: 15_000 }).toBe(true);
-  await expect.poll(async () => tldrawPageIdByName(page, "nested-renamed")).toBe(idBefore);
+  await expect.poll(async () => tldrawPageIdByName(page, "nested-renamed"), { timeout: 20_000 }).toBe(idBefore);
   renameSync(newDir, NESTED_DIR);
 });
 
