@@ -120,9 +120,8 @@ test("showcase: arrow keeps ref bindings on nudge", async ({ page }) => {
 test("showcase: group from code renders grouped children", async ({ page }) => {
   await openEditor(page);
   expect(read(SHOWCASE)).toContain("<group");
-  const all = await shapes(page);
-  expect(all[S("0.11.0")]).toBeTruthy();
-  expect(all[S("0.11.1")]).toBeTruthy();
+  await expect.poll(async () => (await shapes(page))[S("0.11.0")], { timeout: 30_000 }).toBeTruthy();
+  await expect.poll(async () => (await shapes(page))[S("0.11.1")], { timeout: 30_000 }).toBeTruthy();
 });
 
 async function readyShowcaseCanvas(page: import("@playwright/test").Page) {

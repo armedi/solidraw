@@ -126,6 +126,7 @@ test("a real mouse drag on the canvas rewrites x/y in the source", async ({ page
 
 test("resizing with the default selection handle rewrites w/h", async ({ page }) => {
   const loads = await openEditor(page);
+  await expect.poll(async () => (await shapes(page))[RECT_A], { timeout: 30_000 }).toBeTruthy();
   const c = await center(page, RECT_A);
   await page.mouse.click(c.x, c.y);
   const corner = await page.evaluate((key) => {
@@ -134,8 +135,8 @@ test("resizing with the default selection handle rewrites w/h", async ({ page })
     const b = ed.getShapePageBounds(s.id);
     return ed.pageToScreen({ x: b.maxX, y: b.maxY });
   }, RECT_A);
-  const pristineW = Number(pristineApp().match(/w=\{200\}/) ? 200 : 200);
-  const pristineH = Number(pristineApp().match(/h=\{110\}/) ? 110 : 110);
+  const pristineW = 200;
+  const pristineH = 110;
   await drag(page, corner, { x: corner.x + 80, y: corner.y + 40 });
   await expect.poll(() => read(APP), { timeout: 30_000 }).not.toBe(pristineApp());
   await expectCanvasQuiescent(page, 30_000);

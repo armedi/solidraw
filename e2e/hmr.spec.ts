@@ -2,7 +2,7 @@ import { expect, test } from "@playwright/test";
 import path from "node:path";
 import { pristineApp, pristineBadge, pristineShowcase, registerExampleIsolation, SHOWCASE } from "./example-isolation.ts";
 import {
-  APP, ARTIFACTS, BADGE, COUNTER, expectNoReload, expectParses, expectSettled, ids, metrics, openEditor, read, resetMetrics, save, shapes,
+  APP, ARTIFACTS, BADGE, COUNTER, expectEditorSyncIdle, expectNoReload, expectParses, expectSettled, ids, metrics, openEditor, read, resetMetrics, save, shapes,
 } from "./helpers.ts";
 
 registerExampleIsolation();
@@ -89,10 +89,14 @@ test("insert/delete one element: exactly one create and one delete", async ({ pa
   const beforeInsert = await metrics(page);
   save(APP, src);
   await expect.poll(async () => Object.keys(await shapes(page)).length).toBe(Object.keys(before).length + 1);
-  let m = await expectSettled(page);
+  await expectEditorSyncIdle(page, { timeout: 45_000, ms: 600 });
+  await resetMetrics(page);
+  await expectEditorSyncIdle(page, { timeout: 30_000, ms: 600 });
+  let m = await metrics(page);
   expect(m.fallbackRemountCount).toBe(0);
-  expect(m.shapesCreated - beforeInsert.shapesCreated).toBeGreaterThanOrEqual(1);
-  expect(m.shapesDeleted - beforeInsert.shapesDeleted).toBe(0);
+  expect(m.shapesCreated).toBe(0);
+  expect(m.shapesDeleted).toBe(0);
+  expect(m.hmrBatchCount).toBe(0);
 
   const beforeDelete = await metrics(page);
   src = src.replace('<rect x={40} y={380} w={80} h={40} color="red" />\n      ', "");

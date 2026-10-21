@@ -240,6 +240,17 @@ export async function openEditor(page: Page, opts?: { pageName?: string }) {
     },
     { timeout: 45_000 },
   );
+  await expect
+    .poll(
+      () =>
+        page.evaluate(() => {
+          const ed = (window as any).__solidrawEditor;
+          return ed.getCurrentPageShapes().filter((s: any) => s.meta?.solidrawKey).length;
+        }),
+      { timeout: 45_000 },
+    )
+    .toBeGreaterThan(0);
+  await expectCanvasQuiescent(page, 45_000).catch(() => undefined);
   await page.evaluate(() => ((window as any).__solidrawBootMarker = "alive"));
   await page.waitForTimeout(300);
   await resetMetrics(page);
