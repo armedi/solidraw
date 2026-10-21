@@ -233,13 +233,9 @@ export async function openEditor(page: Page, opts?: { pageName?: string }) {
 }
 
 /** Full reload after HMR-heavy tests so canvas-sync / scene root are clean before toolbar flows. */
-export async function openEditorFresh(page: Page) {
-  await openEditor(page);
-  await page.reload();
-  await page.waitForFunction(() => {
-    const ed = (window as any).__solidrawEditor;
-    return ed && ed.getCurrentPageShapes().some((s: any) => s.meta?.solidrawKey);
-  });
+export async function openEditorFresh(page: Page, opts?: { pageName?: string }) {
+  await openEditor(page, opts);
+  await reloadEditor(page, { pageName: opts?.pageName ?? "canvas" });
   await page.waitForTimeout(300);
   await resetMetrics(page);
 }
