@@ -30,12 +30,14 @@ import { shapeToPatchProps, tagForNewShape } from "./shape-patch.ts";
 export function metaFromShape(meta: Record<string, unknown> | undefined): (SolidrawSource & { key: string }) | undefined {
   const key = meta?.solidrawKey;
   if (typeof key !== "string" || !key) return undefined;
+  const fromKey = key.includes("#") ? key.slice(key.indexOf("#") + 1) : "";
+  const stableId = String(meta!.solidrawStableId ?? fromKey);
   return {
     key,
     file: String(meta!.solidrawFile ?? ""),
     line: Number(meta!.solidrawLine ?? 0),
     column: Number(meta!.solidrawColumn ?? 0),
-    stableId: String(meta!.solidrawStableId ?? ""),
+    stableId,
   };
 }
 
@@ -166,14 +168,22 @@ export function clearCanvasOrderSnapshot() {
   clearOrderSnapshotHook?.();
 }
 
+let activeEntryFile: string | null = null;
+
+export function setCanvasSyncEntryFile(entryFile: string | null) {
+  activeEntryFile = entryFile?.replace(/^\//, "") ?? null;
+}
+
 export function wireCanvasToCode(editor: Editor, entryFile: string | null) {
+  setCanvasSyncEntryFile(entryFile);
   let sceneRoot: SolidrawSource | null = null;
   const refreshSceneRoot = async () => {
-    if (!entryFile) {
+    const relFile = activeEntryFile;
+    if (!relFile) {
       sceneRoot = null;
       return;
     }
-    const rel = entryFile.replace(/^\//, "");
+    const rel = relFile.replace(/^\//, "");
     const r = await resolveSceneRoot(rel);
     if (r.ok && r.line != null && r.column != null) {
       sceneRoot = { file: rel, line: r.line, column: r.column, stableId: r.stableId ?? "__root__" };
@@ -207,7 +217,22 @@ export function wireCanvasToCode(editor: Editor, entryFile: string | null) {
   (globalThis as typeof globalThis & { __solidrawCanvasSyncFlushScheduled?: () => boolean }).__solidrawCanvasSyncFlushScheduled =
     syncFlushScheduled;
   (globalThis as typeof globalThis & { __solidrawGroupWrapBusy?: () => boolean }).__solidrawGroupWrapBusy =
-    () => groupWrapInProgress;
+    () => groupWrapInProgress || groupWraps.size > 0;
+
+  const normFile = (f: string) => f.replace(/^\/+/, "");
+  const markCanvasWrite = (file: string) => {
+    (
+      globalThis as typeof globalThis & { __solidrawLastCanvasWrite?: { file: string; ts: number } }
+    ).__solidrawLastCanvasWrite = { file: normFile(file), ts: Date.now() };
+  };
+  (
+    globalThis as typeof globalThis & { __solidrawShouldSkipChildStructuralRefresh?: (f: string) => boolean }
+  ).__solidrawShouldSkipChildStructuralRefresh = (file) => {
+    const w = (globalThis as typeof globalThis & { __solidrawLastCanvasWrite?: { file: string; ts: number } })
+      .__solidrawLastCanvasWrite;
+    if (!w) return false;
+    return normFile(file) === w.file && Date.now() - w.ts < 2500;
+  };
 
   const stopProvisionalSweepIfEmpty = () => {
     if (pendingProvisionalDelete.size === 0 && provisionalSweepTimer) {
@@ -312,11 +337,7 @@ export function wireCanvasToCode(editor: Editor, entryFile: string | null) {
     }
     ensureProvisionalSweep();
     flushPendingProvisionalDeletes();
-    if (pendingProvisionalDelete.has(provId)) {
-      schedule(120);
-      (globalThis as typeof globalThis & { __solidrawScheduleChildStructuralRefresh?: () => void })
-        .__solidrawScheduleChildStructuralRefresh?.();
-    }
+    if (pendingProvisionalDelete.has(provId)) schedule(120);
   };
 
   const schedule = (ms = 60) => {
@@ -419,7 +440,7 @@ export function wireCanvasToCode(editor: Editor, entryFile: string | null) {
       schedule(0);
       return;
     }
-    if (src) {
+    if (src?.stableId) {
       deletes.set(shape.id, src);
       patches.delete(shape.id);
       schedule(0);
@@ -476,7 +497,11 @@ export function wireCanvasToCode(editor: Editor, entryFile: string | null) {
     try {
       const uw = [...pendingUnwrap.entries()];
       pendingUnwrap.clear();
-      for (const [, src] of uw) check(await unwrapJsxGroup(src));
+      for (const [, src] of uw) {
+        const r = await unwrapJsxGroup(src);
+        check(r);
+        if (r.ok) markCanvasWrite(src.file);
+      }
 
       const flushArrowBindings = async (entries: Iterable<TLShapeId | { id: TLShapeId; source: SolidrawSource }>) => {
         for (const entry of entries) {
@@ -524,7 +549,9 @@ export function wireCanvasToCode(editor: Editor, entryFile: string | null) {
         if (parentShape?.type === "group" && !metaFromShape(parentShape.meta)) continue;
         const parentSrc = managedParentSource(editor, String(shape.parentId), sceneRoot);
         if (parentSrc) {
-          check(await moveJsxToParent(source, parentSrc));
+          const mr = await moveJsxToParent(source, parentSrc);
+          check(mr);
+          if (mr.ok) markCanvasWrite(source.file);
           reparentedThisFlush.add(id);
         } else refused = true;
       }
@@ -542,12 +569,20 @@ export function wireCanvasToCode(editor: Editor, entryFile: string | null) {
         const changed: PatchProps = {};
         for (const [k, v] of Object.entries(now)) if (original[k] !== v) changed[k] = v;
         const filtered = filterPatchProps(shape, changed);
-        if (Object.keys(filtered).length) check(await patchJsx(source, filtered));
+        if (Object.keys(filtered).length) {
+          const r = await patchJsx(source, filtered);
+          check(r);
+          if (r.ok) markCanvasWrite(source.file);
+        }
       }
 
       const ds = [...deletes.values()];
       deletes.clear();
-      for (const src of ds) check(await deleteJsxElement(src));
+      for (const src of ds) {
+        const r = await deleteJsxElement(src);
+        check(r);
+        if (r.ok) markCanvasWrite(src.file);
+      }
 
       const rs = [...reorderParents];
       reorderParents.clear();
@@ -556,7 +591,9 @@ export function wireCanvasToCode(editor: Editor, entryFile: string | null) {
         if (!psrc) continue;
         const keys = siblingKeys(editor, parentId, psrc.file);
         if (keys.join("|") === orderSnapshot.get(parentId) || keys.length < 2) continue;
-        check(await reorderJsxChildren(psrc, keys));
+        const r = await reorderJsxChildren(psrc, keys);
+        check(r);
+        if (r.ok) markCanvasWrite(psrc.file);
       }
       orderSnapshot.clear();
 
@@ -588,6 +625,7 @@ export function wireCanvasToCode(editor: Editor, entryFile: string | null) {
         const res = await insertJsxChild(parent, tag, props);
         check(res);
         if (res.ok && res.written !== false) {
+          markCanvasWrite(parent.file);
           if (tag === "arrow" && res.line != null && res.column != null && res.stableId) {
             await flushArrowBindings([{ id, source: { file: parent.file, line: res.line, column: res.column, stableId: res.stableId } }]);
           }
@@ -633,7 +671,28 @@ export function wireCanvasToCode(editor: Editor, entryFile: string | null) {
           schedule(120);
           continue;
         }
-        const parentSrc = nearestManagedParent(editor, managed[0]!, sceneRoot);
+        let parentSrc = nearestManagedParent(editor, managed[0]!, sceneRoot);
+        const childFile = String(managed[0]?.meta?.solidrawFile ?? "").replace(/^\/+/, "");
+        if (
+          childFile &&
+          (!parentSrc || parentSrc.file.replace(/^\/+/, "") !== childFile) &&
+          managed.every((s) => String(s.meta?.solidrawFile ?? "").replace(/^\/+/, "") === childFile)
+        ) {
+          const r = await resolveSceneRoot(childFile);
+          if (r.ok && r.line != null && r.column != null) {
+            const childSid = String(managed[0]?.meta?.solidrawStableId ?? "");
+            const parentSid = childSid.includes(".")
+              ? childSid.replace(/\.[^.]+$/, "")
+              : (r.stableId ?? "__root__");
+            parentSrc = {
+              key: `${childFile}#${parentSid}`,
+              file: childFile,
+              line: r.line,
+              column: r.column,
+              stableId: parentSid,
+            };
+          }
+        }
         if (!parentSrc) {
           groupWraps.add(gid);
           schedule(120);
@@ -649,6 +708,7 @@ export function wireCanvasToCode(editor: Editor, entryFile: string | null) {
         beginSuppressIncrementalSync();
         try {
           const wrapRes = await wrapJsxChildrenInGroup(parentSrc, orderedKeys, groupProps);
+          if (wrapRes.ok) markCanvasWrite(parentSrc.file);
           if (!wrapRes.ok) {
             groupWraps.add(gid);
             schedule(120);
@@ -683,10 +743,7 @@ export function wireCanvasToCode(editor: Editor, entryFile: string | null) {
       await new Promise((r) => setTimeout(r, 150));
       remountEntryForPendingProvisionals();
     }
-    if (pendingProvisionalDelete.size > 0) {
-      (globalThis as typeof globalThis & { __solidrawScheduleChildStructuralRefresh?: () => void })
-        .__solidrawScheduleChildStructuralRefresh?.();
-    }
+    if (pendingProvisionalDelete.size > 0) schedule(150);
     if (refused && !structuralApplied && groupWraps.size === 0) reconcile("restore");
     else if (groupWraps.size > 0) schedule(120);
   }

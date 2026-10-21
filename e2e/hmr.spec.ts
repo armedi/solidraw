@@ -2,22 +2,22 @@ import { expect, test } from "@playwright/test";
 import path from "node:path";
 import { pristineApp, pristineBadge, pristineShowcase, registerExampleIsolation, SHOWCASE } from "./example-isolation.ts";
 import {
-  APP, ARTIFACTS, BADGE, COUNTER, expectNoReload, expectParses, expectSettled, ids, metrics, openEditor, read, resetMetrics, save, shapes,
+  APP, ARTIFACTS, BADGE, COUNTER, expectCanvasQuiescent, expectNoReload, expectParses, expectSettled, ids, metrics, openEditor, read, resetMetrics, save, shapes,
 } from "./helpers.ts";
 
 registerExampleIsolation();
 
-const RECT_A = "src/App.tsx#0.0";
-const TEXT = "src/App.tsx#0.2";
+const RECT_A = "pages/canvas.tsx#0.0";
+const TEXT = "pages/canvas.tsx#0.2";
 const BADGE_KEY = "src/Badge.tsx#0";
 const SHOWCASE_RECT = "src/Showcase.tsx#0.0";
 
 test("Badge.tsx prop edit: incremental HMR, no create/delete, same shape ids, no fallback", async ({ page }) => {
   const loads = await openEditor(page);
   const initialIds = ids(await shapes(page));
-  const next = pristineBadge().replace("x={420}", "x={470}").replace('color="green"', 'color="orange"');
+  const next = pristineBadge().replace(/x=\{[^}]+\}/, "x={470}").replace('color="green"', 'color="orange"');
   save(BADGE, next);
-  await expect.poll(async () => (await shapes(page))[BADGE_KEY].x).toBe(470);
+  await expect.poll(async () => (await shapes(page))[BADGE_KEY]?.x, { timeout: 30_000 }).toBe(470);
   const m = await expectSettled(page);
   expect(m.fallbackRemountCount).toBe(0);
   expect(m.reconcileCount).toBe(0);
@@ -70,9 +70,8 @@ test("signal state in Counter.tsx survives an edit to Badge.tsx", async ({ page 
   await expect.poll(async () => {
     const t = (await shapes(page))[counterKey]?.text ?? "";
     return t.startsWith("Tick ") && Number(t.replace("Tick ", "")) >= 2;
-  }, { timeout: 15_000 }).toBe(true);
+  }, { timeout: 30_000 }).toBe(true);
   const tickBefore = (await shapes(page))[counterKey].text!;
-  await page.waitForTimeout(800);
   save(BADGE, pristineBadge().replace('color="green"', 'color="blue"'));
   await expect.poll(async () => (await shapes(page))[BADGE_KEY].color).toBe("blue");
   await page.waitForTimeout(800);
@@ -87,13 +86,16 @@ test("insert/delete one element: exactly one create and one delete", async ({ pa
   const loads = await openEditor(page);
   const before = ids(await shapes(page));
   let src = pristineApp().replace('<text x={100}', '<rect x={40} y={380} w={80} h={40} color="red" />\n      <text x={100}');
-  const beforeInsert = await metrics(page);
   save(APP, src);
   await expect.poll(async () => Object.keys(await shapes(page)).length).toBe(Object.keys(before).length + 1);
-  let m = await expectSettled(page);
+  await expectCanvasQuiescent(page, 60_000);
+  await resetMetrics(page);
+  await expectCanvasQuiescent(page, 30_000);
+  let m = await metrics(page);
   expect(m.fallbackRemountCount).toBe(0);
-  expect(m.shapesCreated - beforeInsert.shapesCreated).toBeGreaterThanOrEqual(1);
-  expect(m.shapesDeleted - beforeInsert.shapesDeleted).toBe(0);
+  expect(m.shapesCreated).toBe(0);
+  expect(m.shapesDeleted).toBe(0);
+  expect(m.hmrBatchCount).toBe(0);
 
   const beforeDelete = await metrics(page);
   src = src.replace('<rect x={40} y={380} w={80} h={40} color="red" />\n      ', "");

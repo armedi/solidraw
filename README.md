@@ -59,11 +59,36 @@ import { defineConfig } from "vite";
 import solidraw from "vite-plugin-solidraw";
 
 export default defineConfig({
-  plugins: [solidraw({ entry: "src/App.tsx" })],
+  plugins: [solidraw()],
 });
 ```
 
-See `examples/basic/src/jsx.d.ts` for full typings and `examples/basic/src/App.tsx` for a shape gallery.
+### Pages (`pages/`)
+
+Each tldraw **page** maps to one module under `pages/` at the project root (configurable with `pagesDir`, default `"pages"`):
+
+| On disk | tldraw page tab label |
+|---------|------------------------|
+| `pages/foo.tsx` or `pages/foo.jsx` | `foo`, or `export const name` when set (see below) |
+| `pages/bar/index.tsx` (or `index.jsx`) | `bar`, or `export const name` when set |
+
+Optional **`export const name = "My Page"`** (string literal only) sets the tldraw tab title without renaming the file. Non-literal values are ignored for the label (the file/folder name is used instead). Renaming in the page menu rewrites that string when present; otherwise the file or folder is renamed on disk. Display names are not sanitized — only new file/folder names are.
+
+The module’s **default export** is the scene (same rules as before: frames, top-level shapes, refs). Other files inside a page folder are normal imports. Optional **`pages/_meta.ts`** (or `_meta.js`; if both exist, `.ts` wins with a dev warning) can declare page order:
+
+```ts
+import type { PagesMeta } from "vite-plugin-solidraw";
+
+export default {
+  order: ["welcome", "canvas", "nested"],
+} satisfies PagesMeta;
+```
+
+Entries are **slugs** (file/folder names), not display titles from `export const name`. Listed pages appear first in that order; unlisted pages are appended in natural sort. Unknown entries are ignored (dev warning). `_meta.*` is never treated as a page. The order is read from the AST (static string array on the default export, optionally wrapped in `satisfies` / `as`); edits hot-reload the page tabs without a full reload. Reordering in tldraw’s page menu rewrites the `order` array in place (recast, preserving formatting); the file is created on first reorder. Create/rename/delete from the canvas or filesystem keeps `order` in sync. Non-static `order` values fall back to natural sort and **lock** canvas reorder (same idea as computed shape props).
+
+Each page module carries a stable **`@solidraw-page-id`** in a source comment (written automatically when missing). That id drives the tldraw page record across **renames, reloads, and dev restarts** — the file path is updated in page meta, not the page id. Creating, renaming, or deleting a page in tldraw’s page menu creates/renames/deletes the matching file (or updates `export const name`); adding or removing page modules while `vite dev` runs updates the page list live.
+
+See `examples/basic/pages/canvas.tsx`, `examples/basic/src/jsx.d.ts`, and `e2e/pages.spec.ts`.
 
 ## This repository
 
@@ -84,7 +109,7 @@ pnpm typecheck
 
 Only **literal** props can be changed from the canvas; computed props are refused and the canvas snaps back.
 
-E2E tests edit `examples/basic/src/*.tsx` on disk and restore them after each test; screenshots go to `$SOLIDRAW_ARTIFACTS` (default `/opt/cursor/artifacts`).
+E2E tests edit `examples/basic/pages/*.tsx` and `examples/basic/src/*.tsx` on disk and restore them after each test; screenshots go to `$SOLIDRAW_ARTIFACTS` (default `/opt/cursor/artifacts`).
 
 ## How it works
 

@@ -17,13 +17,16 @@ import type { Plugin, ViteDevServer } from "vite";
 import solid from "vite-plugin-solid";
 import { api, type ApiContext, type ApiMethod } from "./server/api.ts";
 import { changeAffectsOpenedScene } from "./server/scene-import-graph.ts";
+import { staticImportReachable } from "./server/static-import-graph.ts";
 import { computeStructuralIds } from "./server/ids.ts";
 import { layoutSlotFingerprint } from "./server/jsx-structure.ts";
 import { parseModule, tagLayoutElements } from "./server/source-tag.ts";
+import { patchMetaForSlugRename } from "./server/page-meta.ts";
+import { discoverPages, isPagesOrderLocked, seedPageEntries, type PageSpec } from "./server/pages.ts";
 
 export type SolidrawOptions = {
-  /** Scene entry, relative to the Vite root. Its default export is rendered. Default `src/App.tsx`. */
-  entry?: string;
+  /** Directory of tldraw pages (root-relative). Default `pages`. */
+  pagesDir?: string;
   /** Serve the SoliDraw editor at `/` (default true). */
   serveEditor?: boolean;
 };
@@ -31,8 +34,8 @@ export type SolidrawOptions = {
 const RENDERER_ID = "vite-plugin-solidraw/renderer";
 const ENTRY_URL = "/@solidraw/entry";
 const ENTRY_ID = "\0solidraw-entry";
-const SCENE_ID = "\0solidraw-scene";
-const SCENE_PUBLIC = "@solidraw/scene";
+const PAGES_PUBLIC = "@solidraw/pages";
+const PAGES_ID = "\0solidraw-pages";
 const API_PREFIX = "/__solidraw/api/";
 const UI_FONT_CSS_PATH = "/__solidraw/ui-font.css";
 const UI_FONT_CSS_ID = "\0solidraw-ui-font.css";
@@ -47,7 +50,6 @@ const posix = (p: string) => p.replace(/\\/g, "/");
 const hash = (s: string) => createHash("sha1").update(s).digest("hex");
 
 function distDir(): string {
-  // dist/index.js → dist/
   return path.dirname(fileURLToPath(import.meta.url));
 }
 
@@ -76,15 +78,23 @@ function readBody(req: IncomingMessage): Promise<string> {
   });
 }
 
+function pagesManifestCode(pages: PageSpec[], revision: number, orderLocked: boolean) {
+  return `export const pagesRevision = ${revision};\nexport const pagesOrderLocked = ${orderLocked};\nexport const pages = ${JSON.stringify(pages, null, 2)};\n`;
+}
+
 export default function solidraw(options: SolidrawOptions = {}): Plugin[] {
   const dist = distDir();
   const rendererFile = path.join(dist, "renderer.js");
   const clientFile = path.join(dist, "client.js");
   let root = process.cwd();
-  let entryAbs = "";
+  let pagesDir = "pages";
+  let pagesAbs = "";
+  let pageEntries: string[] = [];
+  let pagesRevision = 0;
+  let lastKnownPageSlugs: string[] = [];
+  let pagesManifestBumpTimer: ReturnType<typeof setTimeout> | null = null;
   let server: ViteDevServer | null = null;
   let revision = 0;
-  /** Content last shown on the canvas per file (dedupes duplicate watcher events). */
   const shownContent = new Map<string, string>();
   const erroredFiles = new Set<string>();
   const layoutSnapshot = new Map<string, { count: number; slots: string; slotSet: string }>();
@@ -105,6 +115,46 @@ export default function solidraw(options: SolidrawOptions = {}): Plugin[] {
       file.startsWith(posix(root) + "/");
   };
 
+  const refreshPageEntries = () => {
+    pageEntries = discoverPages(root, pagesDir).map((p) => posix(path.resolve(root, p.modulePath)));
+  };
+
+  const bumpPagesManifest = () => {
+    pagesRevision++;
+    if (server) {
+      const mod = server.moduleGraph.getModuleById(PAGES_ID);
+      if (mod) server.moduleGraph.invalidateModule(mod);
+      server.ws.send({ type: "custom", event: "solidraw:pages-changed", data: { revision: pagesRevision } });
+    }
+  };
+
+  /** Coalesce rename/unlink+add watcher bursts so clients never sync a half-moved page list. */
+  const schedulePagesManifestBump = (immediate = false) => {
+    if (immediate) {
+      if (pagesManifestBumpTimer) clearTimeout(pagesManifestBumpTimer);
+      pagesManifestBumpTimer = null;
+      bumpPagesManifest();
+      return;
+    }
+    if (pagesManifestBumpTimer) clearTimeout(pagesManifestBumpTimer);
+    pagesManifestBumpTimer = setTimeout(() => {
+      pagesManifestBumpTimer = null;
+      bumpPagesManifest();
+    }, 80);
+  };
+
+  const seedFileSnapshot = (abs: string) => {
+    try {
+      const content = readFileSync(abs, "utf8");
+      parseModule(content);
+      const file = posix(abs);
+      shownContent.set(file, hash(content));
+      layoutSnapshot.set(file, layoutFingerprint(content));
+    } catch {
+      /* unparseable on disk */
+    }
+  };
+
   const core: Plugin = {
     name: "solidraw",
     enforce: "pre",
@@ -123,14 +173,16 @@ export default function solidraw(options: SolidrawOptions = {}): Plugin[] {
     },
     configResolved(config) {
       root = config.root;
-      entryAbs = posix(path.resolve(root, options.entry ?? "src/App.tsx"));
+      pagesDir = options.pagesDir ?? "pages";
+      pagesAbs = path.resolve(root, pagesDir);
+      refreshPageEntries();
       const allow = config.server.fs.allow as string[];
       if (!allow.includes(dist)) allow.push(dist);
     },
     resolveId(id) {
       if (id === RENDERER_ID) return rendererFile;
       if (id === ENTRY_URL || id === "@solidraw/entry") return ENTRY_ID;
-      if (id === SCENE_PUBLIC) return SCENE_ID;
+      if (id === PAGES_PUBLIC) return PAGES_ID;
       if (id === UI_FONT_CSS_PATH) return UI_FONT_CSS_ID;
       return null;
     },
@@ -138,28 +190,39 @@ export default function solidraw(options: SolidrawOptions = {}): Plugin[] {
       if (id === UI_FONT_CSS_ID) {
         return readFileSync(path.join(dist, "ui-font.css"), "utf8");
       }
-      const rel = posix(path.relative(root, entryAbs));
-      const sceneUrl = rel.startsWith("..") ? `/@fs${entryAbs}` : `/${rel}`;
-      if (id === SCENE_ID) {
-        return `export { default } from ${JSON.stringify(sceneUrl)};\n`;
+      if (id === PAGES_ID) {
+        return pagesManifestCode(
+          discoverPages(root, pagesDir),
+          pagesRevision,
+          isPagesOrderLocked(root, pagesDir),
+        );
       }
       if (id !== ENTRY_ID) return null;
       return `
 import ${JSON.stringify(UI_FONT_CSS_PATH)};
 import { mountSolidraw } from ${JSON.stringify(posix(clientFile))};
-import Scene from ${JSON.stringify(sceneUrl)};
-const SCENE_URL = ${JSON.stringify(sceneUrl)};
+import { pages, pagesOrderLocked } from ${JSON.stringify(PAGES_PUBLIC)};
+
+function pageUrl(modulePath) {
+  return modulePath.startsWith("/") ? modulePath : "/" + modulePath;
+}
+
 mountSolidraw(document.getElementById("solidraw-root"), {
   apiBase: ${JSON.stringify(API_PREFIX.slice(0, -1))},
   hot: import.meta.hot,
-  getScene: () => Scene,
-  sceneModuleUrl: SCENE_URL,
-  loadScene: (t) => import(/* @vite-ignore */ t ? SCENE_URL + "?t=" + t : SCENE_URL),
+  pages,
+  pagesOrderLocked,
+  loadPageModule: (modulePath, t) => import(/* @vite-ignore */ pageUrl(modulePath) + (t ? "?t=" + t : "")),
 });
+
 if (import.meta.hot) {
-  import.meta.hot.accept(SCENE_URL, (mod) => {
-    if (!mod) globalThis.__solidrawHmrInvalidate?.();
-  });
+  import.meta.hot.accept(${JSON.stringify(PAGES_PUBLIC)}, () => {});
+  for (const p of pages) {
+    const url = pageUrl(p.modulePath);
+    import.meta.hot.accept(url, (mod) => {
+      if (!mod) globalThis.__solidrawHmrInvalidate?.();
+    });
+  }
 }
 `;
     },
@@ -170,26 +233,56 @@ if (import.meta.hot) {
       try {
         return tagLayoutElements(code, rel);
       } catch {
-        return null; // let the Solid compiler report the syntax error
+        return null;
       }
     },
     configureServer(s) {
       server = s;
       const log = (msg: string) => s.config.logger.warn(msg);
-      const ctx: ApiContext = { root, log };
+      const ctx: ApiContext = { root, log, pagesDir };
 
-      const seedFileSnapshot = (abs: string) => {
-        try {
-          const content = readFileSync(abs, "utf8");
-          parseModule(content);
-          const file = posix(abs);
-          shownContent.set(file, hash(content));
-          layoutSnapshot.set(file, layoutFingerprint(content));
-        } catch {
-          /* unparseable on disk */
+      refreshPageEntries();
+      lastKnownPageSlugs = discoverPages(root, pagesDir, log).map((p) => p.slug);
+      seedPageEntries(root, pagesDir, seedFileSnapshot);
+
+      const warmPageModules = () => {
+        for (const p of discoverPages(root, pagesDir)) {
+          const url = `/${p.modulePath}`;
+          void s.transformRequest(url).catch(() => undefined);
         }
       };
-      seedFileSnapshot(entryAbs);
+      warmPageModules();
+
+      s.watcher.add(pagesAbs);
+
+      const onPagesFsChange = (file: string) => {
+        const norm = posix(file);
+        if (!norm.startsWith(posix(pagesAbs) + "/") && norm !== posix(pagesAbs)) return;
+        const prevSlugs = lastKnownPageSlugs;
+        refreshPageEntries();
+        const nextSlugs = discoverPages(root, pagesDir, log).map((p) => p.slug);
+        const removed = prevSlugs.filter((s) => !nextSlugs.includes(s));
+        const added = nextSlugs.filter((s) => !prevSlugs.includes(s));
+        if (removed.length === 1 && added.length === 1) {
+          patchMetaForSlugRename(root, pagesDir, removed[0]!, added[0]!, log);
+        }
+        lastKnownPageSlugs = nextSlugs;
+        warmPageModules();
+        schedulePagesManifestBump();
+      };
+      s.watcher.on("add", onPagesFsChange);
+      s.watcher.on("change", onPagesFsChange);
+      s.watcher.on("unlink", onPagesFsChange);
+      s.watcher.on("addDir", onPagesFsChange);
+      s.watcher.on("unlinkDir", onPagesFsChange);
+
+      ctx.onWrite = (written) => {
+        const norm = posix(written);
+        if (norm.startsWith(posix(pagesAbs) + "/") || norm === posix(pagesAbs)) {
+          refreshPageEntries();
+          schedulePagesManifestBump(true);
+        }
+      };
 
       const uiFontCssFile = path.join(dist, "ui-font.css");
       const uiFontDir = path.join(dist, "ui-font");
@@ -216,8 +309,23 @@ if (import.meta.hot) {
           return;
         }
         if (url.startsWith(API_PREFIX) && req.method === "POST") {
-          const method = url.slice(API_PREFIX.length).split("?")[0] as ApiMethod;
-          const fn = api[method] as ((c: ApiContext, r: unknown) => Promise<unknown>) | undefined;
+          const method = url.slice(API_PREFIX.length).split("?")[0] as ApiMethod | "sceneImportReachable";
+          if (method === "sceneImportReachable") {
+            res.setHeader("content-type", "application/json");
+            try {
+              ctx.root = root;
+              const body = JSON.parse((await readBody(req)) || "{}");
+              const entry = posix(path.resolve(root, String(body.entry ?? "").replace(/^\/+/, "")));
+              const file = posix(path.resolve(root, String(body.file ?? "").replace(/^\/+/, "")));
+              const reachable = changeAffectsOpenedScene(s, root, entry, file);
+              res.end(JSON.stringify({ ok: true, reachable }));
+            } catch (e) {
+              res.statusCode = 500;
+              res.end(JSON.stringify({ ok: false, error: e instanceof Error ? e.message : String(e) }));
+            }
+            return;
+          }
+          const fn = api[method as ApiMethod] as ((c: ApiContext, r: unknown) => Promise<unknown>) | undefined;
           res.setHeader("content-type", "application/json");
           if (!fn) {
             res.statusCode = 404;
@@ -226,6 +334,7 @@ if (import.meta.hot) {
           }
           try {
             ctx.root = root;
+            ctx.pagesDir = pagesDir;
             const body = JSON.parse((await readBody(req)) || "{}");
             res.end(JSON.stringify(await fn(ctx, body)));
           } catch (e) {
@@ -246,11 +355,16 @@ if (import.meta.hot) {
     async handleHotUpdate(hmr) {
       const file = posix(hmr.file);
       if (!server || !isUserSource(file)) return;
-      if (!changeAffectsOpenedScene(server, root, entryAbs, file)) return;
+      refreshPageEntries();
+      const affectsAnyPage = pageEntries.some(
+        (entry) =>
+          changeAffectsOpenedScene(server!, root, entry, file) ||
+          staticImportReachable(entry, file, root),
+      );
+      if (!affectsAnyPage) return;
       const rel = posix(path.relative(root, file));
       const content = await hmr.read();
 
-      // Unparseable intermediate state: keep the last good canvas, no reload.
       try {
         parseModule(content);
       } catch (e) {
@@ -265,21 +379,18 @@ if (import.meta.hot) {
       if (erroredFiles.delete(file)) {
         server.ws.send({ type: "custom", event: "solidraw:scene-error-cleared", data: { file: rel } });
       }
-      // Duplicate watcher events (or a revert to what is already shown): skip HMR.
       if (shownContent.get(file) === hash(content)) return [];
       shownContent.set(file, hash(content));
 
-      const entryRel = posix(path.relative(root, entryAbs));
       const layout = layoutFingerprint(content);
       const prevLayout = layoutSnapshot.get(file);
       layoutSnapshot.set(file, layout);
-      const entryHotRefresh =
-        rel === entryRel && !!prevLayout && layout.count !== prevLayout.count;
+
+      const pageEntryRels = new Set(pageEntries.map((e) => posix(path.relative(root, e))));
+      const isPageEntry = pageEntryRels.has(rel);
+      const entryHotRefresh = isPageEntry && !!prevLayout && layout.count !== prevLayout.count;
       const entryOrderRefresh =
-        rel === entryRel &&
-        !!prevLayout &&
-        layout.count === prevLayout.count &&
-        layout.slots !== prevLayout.slots &&
+        isPageEntry && !!prevLayout && layout.count === prevLayout.count && layout.slots !== prevLayout.slots &&
         layout.slotSet === prevLayout.slotSet;
       const sceneStructuralRefresh = !!prevLayout && layout.count !== prevLayout.count;
 
@@ -290,7 +401,6 @@ if (import.meta.hot) {
         event: "solidraw:scene-changed",
         data: { revision, ts, file: rel, entryHotRefresh, entryOrderRefresh, sceneStructuralRefresh },
       });
-      // Parse/dedupe handled here; still return modules so solid-refresh can run.
       return hmr.modules;
     },
   };
@@ -307,3 +417,4 @@ if (import.meta.hot) {
 }
 
 export { solidraw };
+export type { PagesMeta } from "./pages-meta-types.ts";

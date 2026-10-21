@@ -1,9 +1,10 @@
-import Badge from "./Badge";
-import Counter from "./Counter";
-import Showcase from "./Showcase";
+/** @solidraw-page-id solidraw-e2e000000000001 */
+import Badge from "../src/Badge";
+import Counter from "../src/Counter";
+import Showcase from "../src/Showcase";
 
-/** Example Solid scene: default canvas (sync/hmr tests) + full shape gallery frame. */
-export default function App() {
+/** E2E baseline for pages/canvas.tsx — not loaded by the app. */
+export default function CanvasPage() {
   return (
     <>
       <frame name="Canvas" w={640} h={480}>

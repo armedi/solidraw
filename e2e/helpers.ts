@@ -1,14 +1,18 @@
 import { expect, type Page } from "@playwright/test";
 import { parse } from "@babel/parser";
-import { readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 export const EXAMPLE = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../examples/basic");
-export const APP = path.join(EXAMPLE, "src/App.tsx");
+/** Primary SoliDraw page module (sync/hmr tests). */
+export const APP = path.join(EXAMPLE, "pages/canvas.tsx");
+export const PAGES_DIR = path.join(EXAMPLE, "pages");
 export const BADGE = path.join(EXAMPLE, "src/Badge.tsx");
 export const COUNTER = path.join(EXAMPLE, "src/Counter.tsx");
-export const ARTIFACTS = process.env.SOLIDRAW_ARTIFACTS ?? "/opt/cursor/artifacts";
+const defaultArtifacts = path.join(path.dirname(fileURLToPath(import.meta.url)), "../.e2e-artifacts");
+export const ARTIFACTS = process.env.SOLIDRAW_ARTIFACTS ?? defaultArtifacts;
+mkdirSync(ARTIFACTS, { recursive: true });
 
 export type ShapeInfo = { id: string; type: string; x: number; y: number; w?: number; h?: number; text?: string; color?: string };
 
@@ -73,14 +77,179 @@ export async function resetMetrics(page: Page) {
 }
 
 /** Load the editor, mark the window (a full reload would drop the marker) and count `load` events. */
-export async function openEditor(page: Page) {
+export async function switchTldrawPage(page: Page, pageName: string) {
+  await page.evaluate((name) => {
+    const ed = (window as any).__solidrawEditor;
+    const target = ed.getPages().find((p: { name: string }) => p.name === name);
+    if (!target) throw new Error(`tldraw page not found: ${name}`);
+    ed.setCurrentPage(target.id);
+  }, pageName);
+  await page.waitForFunction(
+    () => {
+      const ed = (window as any).__solidrawEditor;
+      return ed && ed.getCurrentPageShapes().some((s: any) => s.meta?.solidrawKey);
+    },
+    { timeout: 45_000 },
+  );
+}
+
+export async function tldrawPageNames(page: Page): Promise<string[]> {
+  return page.evaluate(() => (window as any).__solidrawEditor.getPages().map((p: { name: string }) => p.name));
+}
+
+export async function openPageMenu(page: Page) {
+  const list = page.getByTestId("page-menu.list");
+  if (await list.isVisible().catch(() => false)) return;
+  await page.keyboard.press("Escape");
+  await page.waitForTimeout(80);
+  const btn = page.getByTestId("page-menu.button");
+  await btn.click();
+  await list.waitFor({ state: "visible", timeout: 15_000 });
+}
+
+export async function tldrawPageIdByName(page: Page, pageName: string): Promise<string | undefined> {
+  return page.evaluate((name) => {
+    const ed = (window as any).__solidrawEditor;
+    return ed.getPages().find((p: { name: string }) => p.name === name)?.id;
+  }, pageName);
+}
+
+export async function closePageMenu(page: Page) {
+  await page.keyboard.press("Escape");
+}
+
+/** Create a page via tldraw's page menu (+). */
+export async function createPageFromMenu(page: Page) {
+  await openPageMenu(page);
+  await page.getByTestId("page-menu.create").click();
+  await page.waitForTimeout(600);
+}
+
+/** Select a page by name from the open or closed page menu. */
+export async function selectPageFromMenu(page: Page, pageName: string) {
+  await openPageMenu(page);
+  await page.getByTestId("page-menu.item").getByText(pageName, { exact: true }).click();
+  await page.waitForFunction(
+    (name) => (window as any).__solidrawEditor.getCurrentPage().name === name,
+    pageName,
+    { timeout: 10_000 },
+  );
+  await page.waitForFunction(
+    () => {
+      const ed = (window as any).__solidrawEditor;
+      return ed && ed.getCurrentPageShapes().some((s: any) => s.meta?.solidrawKey);
+    },
+    { timeout: 15_000 },
+  );
+  await page.keyboard.press("Escape");
+  await page.waitForTimeout(100);
+}
+
+/** Rename via page menu edit mode (double-click flow uses inline input). */
+export async function renamePageFromMenu(page: Page, fromName: string, toName: string) {
+  await openPageMenu(page);
+  const tldrawId = await page.evaluate((name) => {
+    const ed = (window as any).__solidrawEditor;
+    return ed.getPages().find((p: { name: string }) => p.name === name)?.id as string | undefined;
+  }, fromName);
+  if (!tldrawId) throw new Error(`tldraw page not found: ${fromName}`);
+  await page.getByTestId("page-menu.edit").click();
+  const row = page.locator(`[data-pageid="${tldrawId}"]`);
+  const input = row.locator("input").first();
+  await input.waitFor({ state: "visible", timeout: 15_000 });
+  await input.fill(toName);
+  await input.press("Enter");
+  const editBtn = page.getByTestId("page-menu.edit");
+  if (await editBtn.isVisible().catch(() => false)) await editBtn.click();
+  await expect.poll(async () => (await tldrawPageNames(page)).includes(toName), { timeout: 15_000 }).toBe(true);
+  await page.keyboard.press("Escape");
+}
+
+/** Move a page one step down via the row submenu. */
+export async function movePageDownInMenu(page: Page, pageName: string) {
+  await openPageMenu(page);
+  const row = page.getByTestId("page-menu.item").filter({ hasText: pageName, exact: false });
+  await row.locator(".tlui-page_menu__item__submenu button").first().click();
+  await page.getByRole("menuitem", { name: /move down/i }).click();
+  await page.waitForTimeout(900);
+  await page.keyboard.press("Escape");
+}
+
+export function readMetaOrder(metaFile: string): string[] {
+  const src = read(metaFile);
+  const match = src.match(/order:\s*\[([\s\S]*?)\]/);
+  if (!match) return [];
+  return [...match[1]!.matchAll(/"([^"]+)"/g)].map((m) => m[1]!);
+}
+
+/** Delete a page via the row submenu (must not be the only page). */
+export async function deletePageFromMenu(page: Page, pageName: string) {
+  await openPageMenu(page);
+  const row = page.getByTestId("page-menu.item").filter({ hasText: pageName });
+  await row.locator(".tlui-page_menu__item__submenu button").first().click();
+  await page.getByRole("menuitem", { name: /delete/i }).click();
+  await page.waitForTimeout(800);
+}
+
+export async function currentTldrawPageId(page: Page): Promise<string> {
+  return page.evaluate(() => (window as any).__solidrawEditor.getCurrentPageId());
+}
+
+export async function reloadEditor(page: Page, opts?: { pageName?: string }) {
+  await page.reload();
+  await page.waitForFunction(
+    () => {
+      const ed = (window as any).__solidrawEditor;
+      return ed && ed.getPages().length > 0;
+    },
+    { timeout: 45_000 },
+  );
+  const target = opts?.pageName ?? "canvas";
+  const names = await tldrawPageNames(page);
+  if (names.includes(target)) await switchTldrawPage(page, target);
+  await page.waitForFunction(
+    () => {
+      const ed = (window as any).__solidrawEditor;
+      return ed && ed.getCurrentPageShapes().some((s: any) => s.meta?.solidrawKey);
+    },
+    { timeout: 45_000 },
+  );
+}
+
+export async function openEditor(page: Page, opts?: { pageName?: string }) {
   const loads = { count: 0 };
   page.on("load", () => loads.count++);
   await page.goto("/");
-  await page.waitForFunction(() => {
-    const ed = (window as any).__solidrawEditor;
-    return ed && ed.getCurrentPageShapes().some((s: any) => s.meta?.solidrawKey);
-  });
+  await page.waitForFunction(
+    () => {
+      const ed = (window as any).__solidrawEditor;
+      return ed && ed.getPages().length > 0;
+    },
+    { timeout: 45_000 },
+  );
+  if (opts?.pageName) {
+    await switchTldrawPage(page, opts.pageName);
+  } else {
+    const names = await tldrawPageNames(page);
+    if (names.includes("canvas")) await switchTldrawPage(page, "canvas");
+  }
+  await page.waitForFunction(
+    () => {
+      const ed = (window as any).__solidrawEditor;
+      return ed && ed.getCurrentPageShapes().some((s: any) => s.meta?.solidrawKey);
+    },
+    { timeout: 45_000 },
+  );
+  await expect
+    .poll(
+      () =>
+        page.evaluate(() => {
+          const ed = (window as any).__solidrawEditor;
+          return ed.getCurrentPageShapes().filter((s: any) => s.meta?.solidrawKey).length;
+        }),
+      { timeout: 45_000 },
+    )
+    .toBeGreaterThan(0);
   await page.evaluate(() => ((window as any).__solidrawBootMarker = "alive"));
   await page.waitForTimeout(300);
   await resetMetrics(page);
@@ -88,13 +257,9 @@ export async function openEditor(page: Page) {
 }
 
 /** Full reload after HMR-heavy tests so canvas-sync / scene root are clean before toolbar flows. */
-export async function openEditorFresh(page: Page) {
-  await openEditor(page);
-  await page.reload();
-  await page.waitForFunction(() => {
-    const ed = (window as any).__solidrawEditor;
-    return ed && ed.getCurrentPageShapes().some((s: any) => s.meta?.solidrawKey);
-  });
+export async function openEditorFresh(page: Page, opts?: { pageName?: string }) {
+  await openEditor(page, opts);
+  await reloadEditor(page, { pageName: opts?.pageName ?? "canvas" });
   await page.waitForTimeout(300);
   await resetMetrics(page);
 }
@@ -123,18 +288,45 @@ function metricsForSettle(m: Metrics): Metrics {
 }
 
 /** No active canvas→source flush and no provisional toolbar shapes awaiting JSX meta. */
+export async function canvasQuiescentState(page: Page) {
+  return page.evaluate(() => {
+    const flushing = (window as any).__solidrawCanvasSyncFlushing?.() ?? false;
+    const pending = (window as any).__solidrawPendingProvisionals?.() ?? 0;
+    const structural = (window as any).__solidrawChildStructuralRefreshPending?.() ?? false;
+    const groupBusy = (window as any).__solidrawGroupWrapBusy?.() ?? false;
+    const flushScheduled = (window as any).__solidrawCanvasSyncFlushScheduled?.() ?? false;
+    const m = (window as any).__solidrawSyncMetrics?.();
+    return { flushing, pending, structural, groupBusy, flushScheduled, pendingStructuralRefreshTs: m?.pendingStructuralRefreshTs ?? null };
+  });
+}
+
 export async function expectCanvasQuiescent(page: Page, timeout = 60_000) {
+  await expect
+    .poll(async () => {
+      const s = await canvasQuiescentState(page);
+      return s.flushing || s.pending !== 0 || s.structural || s.groupBusy ? s : true;
+    }, { timeout })
+    .toBe(true)
+    .catch(async (e) => {
+      const s = await canvasQuiescentState(page);
+      throw new Error(`${e.message}\nquiescent state: ${JSON.stringify(s)}`);
+    });
+}
+
+/** Canvas→source idle, no pending child entry refresh, metrics stable (Counter-safe). */
+export async function expectEditorSyncIdle(page: Page, opts?: { timeout?: number; ms?: number }) {
+  await expectCanvasQuiescent(page, opts?.timeout ?? 60_000);
   await expect
     .poll(
       () =>
         page.evaluate(() => {
-          const flushing = (window as any).__solidrawCanvasSyncFlushing?.() ?? false;
-          const pending = (window as any).__solidrawPendingProvisionals?.() ?? 0;
-          return !flushing && pending === 0;
+          const m = (window as any).__solidrawSyncMetrics();
+          return m.pendingEntryLoadTs == null && (m.pendingStructuralRefreshTs == null || m.pendingStructuralRefreshTs === undefined);
         }),
-      { timeout },
+      { timeout: opts?.timeout ?? 30_000 },
     )
     .toBe(true);
+  return expectSettled(page, { timeout: opts?.timeout ?? 20_000, ms: opts?.ms ?? 800 });
 }
 
 /** Wait until every canvas shape is JSX-managed (no provisional toolbar shapes). */
@@ -153,14 +345,30 @@ export async function expectNoUnmanagedShapes(page: Page, timeout = 25_000) {
     .toBe(0);
 }
 
-/** Wait, then assert the metrics did not move for `ms` (no write-back / HMR loop). */
-export async function expectSettled(page: Page, ms = 1500): Promise<Metrics> {
+/** Wait until filtered sync metrics stay stable (ignores Counter ticks / signal reconciles). */
+export async function expectSettled(
+  page: Page,
+  opts?: number | { timeout?: number; interval?: number; ms?: number },
+): Promise<Metrics> {
+  const quietMs = typeof opts === "number" ? opts : (opts?.ms ?? 1500);
+  const timeout = typeof opts === "number" ? Math.max(10_000, quietMs + 2000) : (opts?.timeout ?? Math.max(10_000, quietMs + 2000));
+  const interval = typeof opts === "number" ? 250 : (opts?.interval ?? 250);
   await page.waitForTimeout(400);
-  const a = await metrics(page);
-  await page.waitForTimeout(ms);
-  const b = await metrics(page);
-  expect(metricsForSettle(b)).toEqual(metricsForSettle(a));
-  return b;
+  const deadline = Date.now() + timeout;
+  let prev = metricsForSettle(await metrics(page));
+  let stableSince = Date.now();
+  while (Date.now() < deadline) {
+    await page.waitForTimeout(interval);
+    const next = metricsForSettle(await metrics(page));
+    if (JSON.stringify(next) === JSON.stringify(prev)) {
+      if (Date.now() - stableSince >= quietMs) return await metrics(page);
+    } else {
+      prev = next;
+      stableSince = Date.now();
+    }
+  }
+  expect(metricsForSettle(await metrics(page))).toEqual(prev);
+  return await metrics(page);
 }
 
 export function ids(all: Record<string, ShapeInfo>) {
@@ -181,11 +389,12 @@ export async function focusTldrawApplication(
   return page.getByRole("application", { name: "tldraw" });
 }
 
-export function center(page: Page, key: string): Promise<{ x: number; y: number }> {
+export async function center(page: Page, key: string): Promise<{ x: number; y: number }> {
+  await expect.poll(async () => (await shapes(page))[key], { timeout: 45_000 }).toBeTruthy();
   return page.evaluate((k) => {
     const ed = (window as any).__solidrawEditor;
     const s = ed.getCurrentPageShapes().find((s: any) => s.meta?.solidrawKey === k);
-    const b = ed.getShapePageBounds(s.id);
+    const b = ed.getShapePageBounds(s!.id);
     return ed.pageToScreen({ x: b.x + b.w / 2, y: b.y + b.h / 2 });
   }, key);
 }

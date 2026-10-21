@@ -452,6 +452,28 @@ function readNumericJsxAttr(opening, name: string): number {
   return 0;
 }
 
+function findLayoutParentPathForChildKeys(ast, orderedChildStableIds: string[]) {
+  let found: ReturnType<typeof findJsxByLocator> = null;
+  recast.types.visit(ast, {
+    visitJSXElement(path) {
+      const children = jsxElementChildren(path);
+      const layoutKids = children.filter(
+        (c) =>
+          t.isJSXElement(c) &&
+          t.isJSXIdentifier(c.openingElement.name) &&
+          LAYOUT_TAGS.has(c.openingElement.name.name),
+      );
+      const byKey = new Map(layoutKids.map((c) => [elementStableKey(c.openingElement), c]));
+      if (orderedChildStableIds.every((k) => byKey.has(k))) {
+        found = path;
+        return false;
+      }
+      this.traverse(path);
+    },
+  });
+  return found;
+}
+
 /**
  * Wrap direct layout siblings in a `<group>` (canvas Ctrl+G). Children keep their
  * relative positions; `groupProps` supplies the group origin.
@@ -468,10 +490,13 @@ export function wrapJsxChildrenInGroup(
   if (parsed.error) return { ok: false, error: parsed.error };
   if (orderedChildStableIds.length < 1) return { ok: false, error: "No children to wrap" };
 
-  const parentPath = findJsxByLocator(parsed.ast, parentLine, parentColumn, parentStableId);
-  if (!parentPath) return { ok: false, error: "Parent JSX not found" };
-
-  const children = jsxElementChildren(parentPath);
+  let parentPath = findJsxByLocator(parsed.ast, parentLine, parentColumn, parentStableId);
+  let children = parentPath ? jsxElementChildren(parentPath) : null;
+  if (!parentPath || !children) {
+    parentPath = findLayoutParentPathForChildKeys(parsed.ast, orderedChildStableIds);
+    if (!parentPath) return { ok: false, error: "Parent JSX not found" };
+    children = jsxElementChildren(parentPath);
+  }
   if (hasComputedChildren(children)) {
     return { ok: false, error: "Parent children are computed — group wrap locked", locked: true };
   }
@@ -483,9 +508,25 @@ export function wrapJsxChildrenInGroup(
       LAYOUT_TAGS.has(c.openingElement.name.name),
   );
   const byKey = new Map(layoutKids.map((c) => [elementStableKey(c.openingElement), c]));
-  const picked = orderedChildStableIds.map((k) => byKey.get(k)).filter(Boolean);
+  let picked = orderedChildStableIds.map((k) => byKey.get(k)).filter(Boolean);
   if (picked.length !== orderedChildStableIds.length) {
-    return { ok: false, error: "Group children not found under parent" };
+    parentPath = findLayoutParentPathForChildKeys(parsed.ast, orderedChildStableIds);
+    if (!parentPath) return { ok: false, error: "Group children not found under parent" };
+    children = jsxElementChildren(parentPath);
+    if (hasComputedChildren(children)) {
+      return { ok: false, error: "Parent children are computed — group wrap locked", locked: true };
+    }
+    const layoutKids2 = children.filter(
+      (c) =>
+        t.isJSXElement(c) &&
+        t.isJSXIdentifier(c.openingElement.name) &&
+        LAYOUT_TAGS.has(c.openingElement.name.name),
+    );
+    const byKey2 = new Map(layoutKids2.map((c) => [elementStableKey(c.openingElement), c]));
+    picked = orderedChildStableIds.map((k) => byKey2.get(k)).filter(Boolean);
+    if (picked.length !== orderedChildStableIds.length) {
+      return { ok: false, error: "Group children not found under parent" };
+    }
   }
 
   picked.sort((a, b) => children.indexOf(a) - children.indexOf(b));

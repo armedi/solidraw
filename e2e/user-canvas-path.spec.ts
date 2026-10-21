@@ -5,12 +5,14 @@ import {
   APP,
   ARTIFACTS,
   dragOnCanvas,
+  expectEditorSyncIdle,
   expectNoUnmanagedShapes,
   expectParses,
   expectSettled,
   ids,
   openEditor,
   read,
+  reloadEditor,
   shapes,
 } from "./helpers.ts";
 
@@ -18,6 +20,7 @@ registerExampleIsolation();
 
 test("pointer draw: rect stays after release, writes JSX, survives reload", async ({ page }) => {
   const loads = await openEditor(page);
+  await expectEditorSyncIdle(page);
   const beforeIds = ids(await shapes(page));
   const draw = await page.evaluate(() => {
     const ed = (window as any).__solidrawEditor;
@@ -28,7 +31,7 @@ test("pointer draw: rect stays after release, writes JSX, survives reload", asyn
   await page.getByTestId("tools.rectangle").click();
   await dragOnCanvas(page, { x: draw.ax, y: draw.ay }, { x: draw.bx, y: draw.by });
   await expect
-    .poll(async () => Object.keys(await shapes(page)).length, { timeout: 20_000 })
+    .poll(async () => Object.keys(await shapes(page)).length, { timeout: 30_000 })
     .toBe(Object.keys(beforeIds).length + 1);
   await expect.poll(() => read(APP), { timeout: 20_000 }).toMatch(/<rect[\s\S]*y=\{3[67]\d/);
   await expectNoUnmanagedShapes(page);
@@ -48,13 +51,9 @@ test("pointer draw: rect stays after release, writes JSX, survives reload", asyn
   await expectSettled(page);
   await page.screenshot({ path: path.join(ARTIFACTS, "user-path-01-after-draw.png"), fullPage: true });
 
-  await page.reload();
-  await page.waitForFunction(() => {
-    const ed = (window as any).__solidrawEditor;
-    return ed && ed.getCurrentPageShapes().some((s: any) => s.meta?.solidrawKey);
-  });
+  await reloadEditor(page, { pageName: "canvas" });
   expect(read(APP)).toBe(srcAfterDraw);
-  expect((await shapes(page))[createdKey!]).toBeTruthy();
+  await expect.poll(async () => (await shapes(page))[createdKey!], { timeout: 20_000 }).toBeTruthy();
   expect(loads.count).toBe(2);
   await page.screenshot({ path: path.join(ARTIFACTS, "user-path-02-after-reload.png"), fullPage: true });
 });
@@ -74,7 +73,7 @@ test("pointer draw on page area outside frame inserts scene-root JSX", async ({ 
   await openEditor(page);
   const drawOnPage = await page.evaluate(() => {
     const ed = (window as any).__solidrawEditor;
-    const frame = ed.getCurrentPageShapes().find((s: any) => s.meta?.solidrawKey === "src/App.tsx#0");
+    const frame = ed.getCurrentPageShapes().find((s: any) => s.meta?.solidrawKey === "pages/canvas.tsx#0");
     const fb = ed.getShapePageBounds(frame.id);
     const x = Math.round(fb.x + fb.w + 20);
     const y = Math.round(fb.y + 40);

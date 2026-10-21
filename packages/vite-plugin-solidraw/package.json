@@ -26,6 +26,7 @@
     "vite": "^6.0.0"
   },
   "dependencies": {
+    "@tldraw/editor": "3.15.6",
     "@babel/parser": "7.28.4",
     "@babel/types": "7.28.4",
     "magic-string": "^0.30.17",

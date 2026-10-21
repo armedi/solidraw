@@ -2,12 +2,16 @@ import { test, type Page } from "@playwright/test";
 import { execSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import { APP, BADGE, COUNTER, EXAMPLE, read, save } from "./helpers.ts";
+import { APP, BADGE, COUNTER, EXAMPLE, expectEditorSyncIdle, read, save } from "./helpers.ts";
 
 const REPO = path.resolve(EXAMPLE, "../..");
+const FIXTURE_PAGES = path.resolve(REPO, "e2e/fixtures/basic-pages");
 const SHOWCASE = path.join(EXAMPLE, "src/Showcase.tsx");
 const ASSETS_DIR = path.join(EXAMPLE, "public/solidraw-assets");
-const SOURCE_FILES = [APP, BADGE, COUNTER, SHOWCASE] as const;
+const WELCOME_PAGE = path.join(EXAMPLE, "pages/welcome.tsx");
+const NESTED_PAGE = path.join(EXAMPLE, "pages/nested/index.tsx");
+const META_PAGE = path.join(EXAMPLE, "pages/_meta.ts");
+const SOURCE_FILES = [APP, WELCOME_PAGE, NESTED_PAGE, META_PAGE, BADGE, COUNTER, SHOWCASE] as const;
 
 type AssetSnapshot = { name: string; data: Buffer };
 type Baseline = { sources: Record<string, string>; assets: AssetSnapshot[] };
@@ -16,9 +20,16 @@ function gitPath(absFile: string): string {
   return path.relative(REPO, absFile).split(path.sep).join("/");
 }
 
-/** Committed file content — not whatever a prior test left on disk. */
 function readGitSource(absFile: string): string {
-  return execSync(`git show HEAD:${gitPath(absFile)}`, { encoding: "utf8", cwd: REPO });
+  try {
+    return execSync(`git show HEAD:${gitPath(absFile)}`, { encoding: "utf8", cwd: REPO });
+  } catch {
+    return read(absFile);
+  }
+}
+
+function fixturePage(name: "canvas.tsx" | "welcome.tsx" | "nested/index.tsx"): string {
+  return read(path.join(FIXTURE_PAGES, name));
 }
 
 function captureAssetsFromGit(): AssetSnapshot[] {
@@ -32,10 +43,24 @@ function captureAssetsFromGit(): AssetSnapshot[] {
   }));
 }
 
-const baseline: Baseline = {
-  sources: Object.fromEntries(SOURCE_FILES.map((f) => [f, readGitSource(f)])),
-  assets: captureAssetsFromGit(),
-};
+let baseline: Baseline | null = null;
+
+function getBaseline(): Baseline {
+  if (baseline) return baseline;
+  baseline = {
+    sources: {
+      [APP]: fixturePage("canvas.tsx").replace(/\.\.\/\.\.\/\.\.\/examples\/basic\//g, "../"),
+      [WELCOME_PAGE]: fixturePage("welcome.tsx"),
+      [NESTED_PAGE]: fixturePage("nested/index.tsx").replace(/\.\.\/\.\.\/\.\.\/\.\.\/examples\/basic\//g, "../../"),
+      [META_PAGE]: read(path.join(FIXTURE_PAGES, "_meta.ts")),
+      [BADGE]: readGitSource(BADGE),
+      [COUNTER]: readGitSource(COUNTER),
+      [SHOWCASE]: readGitSource(SHOWCASE),
+    },
+    assets: captureAssetsFromGit(),
+  };
+  return baseline;
+}
 
 function restoreAssets(assets: AssetSnapshot[]) {
   const keep = new Set(assets.map((a) => a.name));
@@ -48,13 +73,40 @@ function restoreAssets(assets: AssetSnapshot[]) {
 }
 
 export function restoreExampleSources() {
-  for (const file of SOURCE_FILES) save(file, baseline.sources[file]);
-  restoreAssets(baseline.assets);
+  const b = getBaseline();
+  for (const file of SOURCE_FILES) {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    save(file, b.sources[file]);
+  }
+  restoreAssets(b.assets);
+  for (const name of ["Page-1.tsx", "e2e-extra.tsx", "fs-rename.tsx", "fs-renamed.tsx", "slug-rename.tsx", "slug-renamed.tsx"]) {
+    const p = path.join(EXAMPLE, "pages", name);
+    try {
+      fs.rmSync(p, { force: true });
+    } catch {
+      /* ignore */
+    }
+  }
+  for (const name of ["nested-renamed"]) {
+    const p = path.join(EXAMPLE, "pages", name);
+    try {
+      fs.rmSync(p, { recursive: true, force: true });
+    } catch {
+      /* ignore */
+    }
+  }
 }
 
 export async function settleOpenCanvas(page: Page) {
   if (!page.url().includes("localhost")) return;
   try {
+    const hasEditor = await page.evaluate(() => !!(window as any).__solidrawEditor).catch(() => false);
+    if (!hasEditor) return;
+    await page.evaluate(() => {
+      const ed = (window as any).__solidrawEditor;
+      const canvas = ed.getPages().find((p: { name: string }) => p.name === "canvas");
+      if (canvas) ed.setCurrentPage(canvas.id);
+    });
     await page.waitForFunction(
       () => {
         const ed = (window as any).__solidrawEditor;
@@ -62,32 +114,44 @@ export async function settleOpenCanvas(page: Page) {
       },
       { timeout: 15_000 },
     );
-    await page.waitForTimeout(1200);
+    await expectEditorSyncIdle(page, { timeout: 45_000, ms: 600 }).catch(() => undefined);
   } catch {
     /* page not on editor */
   }
 }
 
+/** Leave the editor so in-flight canvas→source flushes cannot overwrite restored files. */
+async function detachEditor(page: Page) {
+  if (!page.url().includes("localhost")) return;
+  try {
+    await page.goto("about:blank");
+  } catch {
+    /* navigation interrupted */
+  }
+}
+
 export function registerExampleIsolation() {
   test.beforeAll(() => restoreExampleSources());
-  test.beforeEach(() => restoreExampleSources());
-  test.afterEach(async ({ page }) => {
+  test.beforeEach(() => {
     restoreExampleSources();
-    await settleOpenCanvas(page);
+  });
+  test.afterEach(async ({ page }) => {
+    await detachEditor(page);
+    restoreExampleSources();
   });
 }
 
 export function pristineApp() {
-  return baseline.sources[APP];
+  return getBaseline().sources[APP];
 }
 export function pristineBadge() {
-  return baseline.sources[BADGE];
+  return getBaseline().sources[BADGE];
 }
 export function pristineCounter() {
-  return baseline.sources[COUNTER];
+  return getBaseline().sources[COUNTER];
 }
 export function pristineShowcase() {
-  return baseline.sources[SHOWCASE];
+  return getBaseline().sources[SHOWCASE];
 }
 
-export { SHOWCASE, ASSETS_DIR };
+export { SHOWCASE, ASSETS_DIR, FIXTURE_PAGES };

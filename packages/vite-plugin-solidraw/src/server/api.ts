@@ -13,9 +13,22 @@ import {
 import { commitSource, type BuildResult } from "./file-store.ts";
 import { resolveSceneRoot } from "./scene-root.ts";
 import { saveAssetFile } from "./save-asset.ts";
+import {
+  createPageFile,
+  deletePageFile,
+  isPagesOrderLocked,
+  readPagesManifest,
+  renamePageModule,
+  reorderPagesBySlug,
+} from "./pages.ts";
 
 type Req = Record<string, any>;
-export type ApiContext = { root: string; log: (msg: string) => void; onWrite?: (file: string) => void };
+export type ApiContext = {
+  root: string;
+  log: (msg: string) => void;
+  onWrite?: (file: string) => void;
+  pagesDir?: string;
+};
 
 /** Resolve a root-relative file from the client, refusing anything outside the root. */
 export function resolveInRoot(root: string, file: string): string {
@@ -109,6 +122,51 @@ export const api = {
     } catch (e) {
       return { ok: false as const, error: e instanceof Error ? e.message : String(e) };
     }
+  },
+  listPages(ctx: ApiContext) {
+    const pagesDir = ctx.pagesDir ?? "pages";
+    return {
+      ok: true as const,
+      pages: readPagesManifest(ctx.root, pagesDir, ctx.log),
+      orderLocked: isPagesOrderLocked(ctx.root, pagesDir, ctx.log),
+    };
+  },
+  reorderPages(ctx: ApiContext, r: Req) {
+    const pagesDir = ctx.pagesDir ?? "pages";
+    const slugs = Array.isArray(r.slugs) ? r.slugs.map(String) : [];
+    const out = reorderPagesBySlug(ctx.root, pagesDir, slugs, ctx.log);
+    if (!out.ok) return out;
+    ctx.onWrite?.(path.resolve(ctx.root, out.metaPath));
+    return { ok: true as const };
+  },
+  createPage(ctx: ApiContext, r: Req) {
+    const pagesDir = ctx.pagesDir ?? "pages";
+    const insertIndex = typeof r.insertIndex === "number" ? r.insertIndex : undefined;
+    const out = createPageFile(ctx.root, pagesDir, String(r.name ?? "page"), ctx.log, insertIndex);
+    if (!out.ok) return out;
+    ctx.onWrite?.(path.resolve(ctx.root, out.spec.modulePath));
+    return { ok: true as const, page: out.spec };
+  },
+  renamePage(ctx: ApiContext, r: Req) {
+    const pagesDir = ctx.pagesDir ?? "pages";
+    const modulePath = String(r.modulePath ?? "");
+    const out = renamePageModule(ctx.root, pagesDir, modulePath, String(r.name ?? ""), ctx.log);
+    if (!out.ok) return out;
+    ctx.onWrite?.(path.resolve(ctx.root, out.spec.modulePath));
+    return {
+      ok: true as const,
+      page: out.spec,
+      previousModulePath: out.previousModulePath ?? modulePath,
+      renamedFile: out.renamedFile,
+    };
+  },
+  deletePage(ctx: ApiContext, r: Req) {
+    const pagesDir = ctx.pagesDir ?? "pages";
+    const mod = String(r.modulePath ?? "");
+    const out = deletePageFile(ctx.root, pagesDir, mod, ctx.log);
+    if (!out.ok) return out;
+    ctx.onWrite?.(path.resolve(ctx.root, mod));
+    return { ok: true as const };
   },
 };
 
