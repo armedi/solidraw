@@ -120,14 +120,37 @@ export async function settleOpenCanvas(page: Page) {
   }
 }
 
+async function reloadEditorIfOpen(page: Page) {
+  if (!page.url().includes("localhost")) return;
+  try {
+    await page.reload();
+    await page.waitForFunction(
+      () => {
+        const ed = (window as any).__solidrawEditor;
+        return ed && ed.getPages().length > 0;
+      },
+      { timeout: 45_000 },
+    );
+    await page.evaluate(() => {
+      const ed = (window as any).__solidrawEditor;
+      const canvas = ed.getPages().find((p: { name: string }) => p.name === "canvas");
+      if (canvas) ed.setCurrentPage(canvas.id);
+    });
+  } catch {
+    /* first test or navigation in progress */
+  }
+}
+
 export function registerExampleIsolation() {
   test.beforeAll(() => restoreExampleSources());
   test.beforeEach(async ({ page }) => {
     restoreExampleSources();
+    await reloadEditorIfOpen(page);
     await settleOpenCanvas(page);
   });
   test.afterEach(async ({ page }) => {
     restoreExampleSources();
+    await reloadEditorIfOpen(page);
     await settleOpenCanvas(page);
   });
 }

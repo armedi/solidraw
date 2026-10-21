@@ -110,7 +110,7 @@ test("showcase: toolbar ellipse writeback", async ({ page }) => {
 
 test("showcase: arrow keeps ref bindings on nudge", async ({ page }) => {
   await openEditor(page);
-  expect(read(SHOWCASE)).toContain("start={boxA}");
+  await expect.poll(() => read(SHOWCASE), { timeout: 15_000 }).toContain("start={boxA}");
   const c = await center(page, KEYS.arrow);
   await drag(page, c, { x: c.x + 20, y: c.y + 10 });
   await expect.poll(() => read(SHOWCASE), { timeout: 15_000 }).toContain("start={boxA}");

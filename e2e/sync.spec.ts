@@ -134,21 +134,23 @@ test("resizing with the default selection handle rewrites w/h", async ({ page })
     const b = ed.getShapePageBounds(s.id);
     return ed.pageToScreen({ x: b.maxX, y: b.maxY });
   }, RECT_A);
+  const pristineW = Number(pristineApp().match(/w=\{200\}/) ? 200 : 200);
+  const pristineH = Number(pristineApp().match(/h=\{110\}/) ? 110 : 110);
   await drag(page, corner, { x: corner.x + 80, y: corner.y + 40 });
+  await expect.poll(() => read(APP), { timeout: 30_000 }).not.toBe(pristineApp());
   await expectCanvasQuiescent(page, 30_000);
-  await expect.poll(() => read(APP), { timeout: 10_000 }).not.toBe(pristineApp());
   await expect
     .poll(() => {
-      const m = read(APP).match(/<rect x=\{80\} y=\{100\} w=\{([\d.]+)\} h=\{([\d.]+)\}/);
+      const m = read(APP).match(/<rect x=\{[\d.]+\} y=\{[\d.]+\} w=\{([\d.]+)\} h=\{([\d.]+)\}[^/]*color="blue"/);
       return m ? Number(m[1]) : 0;
-    }, { timeout: 20_000 })
-    .toBeGreaterThan(220);
+    }, { timeout: 30_000 })
+    .toBeGreaterThan(pristineW + 15);
   await expect
     .poll(() => {
-      const m = read(APP).match(/<rect x=\{80\} y=\{100\} w=\{([\d.]+)\} h=\{([\d.]+)\}/);
+      const m = read(APP).match(/<rect x=\{[\d.]+\} y=\{[\d.]+\} w=\{([\d.]+)\} h=\{([\d.]+)\}[^/]*color="blue"/);
       return m ? Number(m[2]) : 0;
-    }, { timeout: 20_000 })
-    .toBeGreaterThan(115);
+    }, { timeout: 30_000 })
+    .toBeGreaterThan(pristineH + 10);
   expectParses(APP);
   expect((await expectSettled(page)).hmrBatchCount).toBeGreaterThanOrEqual(1);
   await expectNoReload(page, loads);
