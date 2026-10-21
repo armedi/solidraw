@@ -133,6 +133,10 @@ export function DesignSurface({ options }: { options: SolidrawClientOptions }) {
     };
     win.__solidrawRefreshScene = () => {
       if (cancelled) return;
+      if (childStructuralTimer) {
+        clearTimeout(childStructuralTimer);
+        childStructuralTimer = null;
+      }
       loadLatestScene((Scene) => hotRefreshEntryScene(() => Scene));
     };
     win.__solidrawHmrInvalidate = () => {
@@ -142,6 +146,43 @@ export function DesignSurface({ options }: { options: SolidrawClientOptions }) {
 
     let lastEntryRefreshTs = -1;
     let entryIncrementalSuppressed = false;
+    let childStructuralTimer: ReturnType<typeof setTimeout> | null = null;
+    const runChildStructuralRefreshWhenIdle = () => {
+      if (cancelled) return;
+      const ed = win.__solidrawEditor as { inputs: { isPointing: boolean; isDragging: boolean }; getEditingShapeId: () => unknown } | undefined;
+      const g = globalThis as typeof globalThis & {
+        __solidrawCanvasSyncFlushing?: () => boolean;
+        __solidrawCanvasSyncFlushScheduled?: () => boolean;
+        __solidrawGroupWrapBusy?: () => boolean;
+      };
+      const canvasBusy =
+        g.__solidrawCanvasSyncFlushing?.() ||
+        g.__solidrawCanvasSyncFlushScheduled?.() ||
+        g.__solidrawGroupWrapBusy?.() ||
+        false;
+      if (
+        canvasBusy ||
+        ed?.inputs.isPointing ||
+        ed?.inputs.isDragging ||
+        ed?.getEditingShapeId()
+      ) {
+        childStructuralTimer = setTimeout(runChildStructuralRefreshWhenIdle, 120);
+        return;
+      }
+      childStructuralTimer = null;
+      loadLatestScene((Scene) => hotRefreshEntryScene(() => Scene));
+      commitStructuralRemovals();
+      clearCanvasOrderSnapshot();
+    };
+    const scheduleChildStructuralRefresh = () => {
+      if (childStructuralTimer) clearTimeout(childStructuralTimer);
+      const pending =
+        (globalThis as typeof globalThis & { __solidrawPendingProvisionals?: () => number }).__solidrawPendingProvisionals?.() ??
+        0;
+      const delayMs = pending > 0 ? 120 : 400;
+      childStructuralTimer = setTimeout(runChildStructuralRefreshWhenIdle, delayMs);
+    };
+    win.__solidrawScheduleChildStructuralRefresh = scheduleChildStructuralRefresh;
     const applyEntrySceneRefresh = (ts: number, preserveInstanceKeys: boolean) => {
       if (ts === lastEntryRefreshTs) return;
       lastEntryRefreshTs = ts;
@@ -172,10 +213,7 @@ export function DesignSurface({ options }: { options: SolidrawClientOptions }) {
       metrics.sceneStructuralRefresh = !!data.sceneStructuralRefresh;
       if (data.sceneStructuralRefresh) {
         metrics.pendingStructuralRefreshTs = data.ts;
-        // Structural child-module edits (Showcase group wrap, etc.) use solid-refresh +
-        // canvas-sync / __solidrawRefreshScene — not a full entry loadScene here.
-        // Entry insert/delete/reorder is handled in vite:afterUpdate via entryHotRefresh /
-        // entryOrderRefresh when the entry file is in the HMR batch.
+        if (sceneEntryRel && data.file !== sceneEntryRel) scheduleChildStructuralRefresh();
       }
       if (sceneEntryRel && data.file === sceneEntryRel) {
         metrics.pendingEntryLoadTs = data.ts;
@@ -234,6 +272,7 @@ export function DesignSurface({ options }: { options: SolidrawClientOptions }) {
       offReconcile();
       delete win.__solidrawHmrInvalidate;
       delete win.__solidrawRefreshScene;
+      delete win.__solidrawScheduleChildStructuralRefresh;
     };
   }, [editor, options]);
 

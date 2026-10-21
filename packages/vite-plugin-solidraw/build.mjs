@@ -1,7 +1,7 @@
 // Builds the plugin (Node), the Solid→tldraw renderer and the prebuilt React
 // editor UI. The UI is compiled with React's automatic JSX runtime here, so the
 // user's Vite pipeline only ever compiles *their* JSX (with Solid).
-import { build } from "esbuild";
+import { build, context } from "esbuild";
 import { cpSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { execSync } from "node:child_process";
 import { createRequire } from "node:module";
@@ -10,6 +10,8 @@ import { fileURLToPath } from "node:url";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const require = createRequire(import.meta.url);
+
+const watch = process.argv.includes("--watch");
 
 const UI_FONT_FILES = [
   "inter-latin-400-normal.woff2",
@@ -40,20 +42,52 @@ function buildUiFontAssets() {
   writeFileSync(path.join(here, "dist/ui-font.css"), `${faces.join("\n\n")}\n\n${varsCss}`);
 }
 
-rmSync("dist", { recursive: true, force: true });
 const common = { bundle: true, format: "esm", packages: "external", sourcemap: true, logLevel: "warning", target: "es2022" };
 
-await build({ ...common, entryPoints: ["src/index.ts"], outfile: "dist/index.js", platform: "node" });
-await build({ ...common, entryPoints: ["src/renderer/index.ts"], outfile: "dist/renderer.js", platform: "browser" });
-await build({
-  ...common,
-  entryPoints: { client: "src/client/index.tsx" },
-  outdir: "dist",
-  platform: "browser",
-  jsx: "automatic",
-  jsxImportSource: "react",
-  external: ["vite-plugin-solidraw/renderer"],
-});
-buildUiFontAssets();
-execSync("tsc -p tsconfig.build.json", { stdio: "inherit" });
-console.log("built dist/");
+async function buildOnce() {
+  rmSync("dist", { recursive: true, force: true });
+  await build({ ...common, entryPoints: ["src/index.ts"], outfile: "dist/index.js", platform: "node" });
+  await build({ ...common, entryPoints: ["src/renderer/index.ts"], outfile: "dist/renderer.js", platform: "browser" });
+  await build({
+    ...common,
+    entryPoints: { client: "src/client/index.tsx" },
+    outdir: "dist",
+    platform: "browser",
+    jsx: "automatic",
+    jsxImportSource: "react",
+    external: ["vite-plugin-solidraw/renderer"],
+  });
+  buildUiFontAssets();
+  execSync("tsc -p tsconfig.build.json", { stdio: "inherit" });
+  console.log("built dist/");
+}
+
+async function buildWatch() {
+  rmSync("dist", { recursive: true, force: true });
+  buildUiFontAssets();
+  execSync("tsc -p tsconfig.build.json", { stdio: "inherit" });
+  const ctxIndex = await context({ ...common, entryPoints: ["src/index.ts"], outfile: "dist/index.js", platform: "node" });
+  const ctxRenderer = await context({
+    ...common,
+    entryPoints: ["src/renderer/index.ts"],
+    outfile: "dist/renderer.js",
+    platform: "browser",
+  });
+  const ctxClient = await context({
+    ...common,
+    entryPoints: { client: "src/client/index.tsx" },
+    outdir: "dist",
+    platform: "browser",
+    jsx: "automatic",
+    jsxImportSource: "react",
+    external: ["vite-plugin-solidraw/renderer"],
+  });
+  await Promise.all([ctxIndex.watch(), ctxRenderer.watch(), ctxClient.watch()]);
+  console.log("watching dist/ (esbuild)…");
+}
+
+if (watch) {
+  await buildWatch();
+} else {
+  await buildOnce();
+}

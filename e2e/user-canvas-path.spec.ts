@@ -1,16 +1,16 @@
 import { expect, test } from "@playwright/test";
 import path from "node:path";
-import { pristineApp, registerExampleIsolation } from "./example-isolation.ts";
+import { registerExampleIsolation } from "./example-isolation.ts";
 import {
   APP,
   ARTIFACTS,
   dragOnCanvas,
+  expectNoUnmanagedShapes,
   expectParses,
   expectSettled,
   ids,
   openEditor,
   read,
-  save,
   shapes,
 } from "./helpers.ts";
 
@@ -31,9 +31,20 @@ test("pointer draw: rect stays after release, writes JSX, survives reload", asyn
     .poll(async () => Object.keys(await shapes(page)).length, { timeout: 20_000 })
     .toBe(Object.keys(beforeIds).length + 1);
   await expect.poll(() => read(APP), { timeout: 20_000 }).toMatch(/<rect[\s\S]*y=\{3[67]\d/);
+  await expectNoUnmanagedShapes(page);
   const srcAfterDraw = expectParses(APP);
   const createdKey = Object.keys(await shapes(page)).find((k) => !beforeIds[k]);
   expect(createdKey).toBeTruthy();
+  await expect
+    .poll(
+      () =>
+        page.evaluate((key) => {
+          const ed = (window as any).__solidrawEditor;
+          return ed.getCurrentPageShapes().filter((s: any) => s.meta?.solidrawKey === key).length;
+        }, createdKey!),
+      { timeout: 10_000 },
+    )
+    .toBe(1);
   await expectSettled(page);
   await page.screenshot({ path: path.join(ARTIFACTS, "user-path-01-after-draw.png"), fullPage: true });
 
@@ -78,15 +89,11 @@ test("pointer draw on page area outside frame inserts scene-root JSX", async ({ 
 });
 
 test("Counter signal text increments on canvas over time", async ({ page }) => {
-  const withCounter = pristineApp()
-    .replace('import Badge from "./Badge";', 'import Badge from "./Badge";\nimport Counter from "./Counter";')
-    .replace("<Badge />", "<Badge />\n      <Counter />");
-  save(APP, withCounter);
   await openEditor(page);
   const counterKey = "src/Counter.tsx#0";
   await expect.poll(async () => {
     const t = (await shapes(page))[counterKey]?.text ?? "";
-    return t.startsWith("Tick ") && Number(t.replace("Tick ", "")) >= 1;
+    return t.startsWith("Tick ") && Number(t.replace("Tick ", "")) >= 2;
   }, { timeout: 15_000 }).toBe(true);
   const n1 = Number(((await shapes(page))[counterKey].text ?? "").replace("Tick ", ""));
   await page.waitForTimeout(1600);
