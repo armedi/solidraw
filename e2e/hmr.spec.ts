@@ -17,7 +17,7 @@ test("Badge.tsx prop edit: incremental HMR, no create/delete, same shape ids, no
   const initialIds = ids(await shapes(page));
   const next = pristineBadge().replace(/x=\{[^}]+\}/, "x={470}").replace('color="green"', 'color="orange"');
   save(BADGE, next);
-  await expect.poll(async () => (await shapes(page))[BADGE_KEY].x).toBe(470);
+  await expect.poll(async () => (await shapes(page))[BADGE_KEY]?.x, { timeout: 30_000 }).toBe(470);
   const m = await expectSettled(page);
   expect(m.fallbackRemountCount).toBe(0);
   expect(m.reconcileCount).toBe(0);

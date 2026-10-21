@@ -5,6 +5,7 @@ import {
   APP,
   ARTIFACTS,
   dragOnCanvas,
+  expectEditorSyncIdle,
   expectNoUnmanagedShapes,
   expectParses,
   expectSettled,
@@ -19,6 +20,7 @@ registerExampleIsolation();
 
 test("pointer draw: rect stays after release, writes JSX, survives reload", async ({ page }) => {
   const loads = await openEditor(page);
+  await expectEditorSyncIdle(page);
   const beforeIds = ids(await shapes(page));
   const draw = await page.evaluate(() => {
     const ed = (window as any).__solidrawEditor;

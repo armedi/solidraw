@@ -266,18 +266,45 @@ function metricsForSettle(m: Metrics): Metrics {
 }
 
 /** No active canvas→source flush and no provisional toolbar shapes awaiting JSX meta. */
+export async function canvasQuiescentState(page: Page) {
+  return page.evaluate(() => {
+    const flushing = (window as any).__solidrawCanvasSyncFlushing?.() ?? false;
+    const pending = (window as any).__solidrawPendingProvisionals?.() ?? 0;
+    const structural = (window as any).__solidrawChildStructuralRefreshPending?.() ?? false;
+    const groupBusy = (window as any).__solidrawGroupWrapBusy?.() ?? false;
+    const flushScheduled = (window as any).__solidrawCanvasSyncFlushScheduled?.() ?? false;
+    const m = (window as any).__solidrawSyncMetrics?.();
+    return { flushing, pending, structural, groupBusy, flushScheduled, pendingStructuralRefreshTs: m?.pendingStructuralRefreshTs ?? null };
+  });
+}
+
 export async function expectCanvasQuiescent(page: Page, timeout = 60_000) {
+  await expect
+    .poll(async () => {
+      const s = await canvasQuiescentState(page);
+      return s.flushing || s.pending !== 0 || s.structural || s.groupBusy ? s : true;
+    }, { timeout })
+    .toBe(true)
+    .catch(async (e) => {
+      const s = await canvasQuiescentState(page);
+      throw new Error(`${e.message}\nquiescent state: ${JSON.stringify(s)}`);
+    });
+}
+
+/** Canvas→source idle, no pending child entry refresh, metrics stable (Counter-safe). */
+export async function expectEditorSyncIdle(page: Page, opts?: { timeout?: number; ms?: number }) {
+  await expectCanvasQuiescent(page, opts?.timeout ?? 60_000);
   await expect
     .poll(
       () =>
         page.evaluate(() => {
-          const flushing = (window as any).__solidrawCanvasSyncFlushing?.() ?? false;
-          const pending = (window as any).__solidrawPendingProvisionals?.() ?? 0;
-          return !flushing && pending === 0;
+          const m = (window as any).__solidrawSyncMetrics();
+          return m.pendingEntryLoadTs == null && (m.pendingStructuralRefreshTs == null || m.pendingStructuralRefreshTs === undefined);
         }),
-      { timeout },
+      { timeout: opts?.timeout ?? 30_000 },
     )
     .toBe(true);
+  return expectSettled(page, { timeout: opts?.timeout ?? 20_000, ms: opts?.ms ?? 800 });
 }
 
 /** Wait until every canvas shape is JSX-managed (no provisional toolbar shapes). */

@@ -3,7 +3,7 @@ import path from "node:path";
 import fs from "node:fs";
 import { pristineShowcase, registerExampleIsolation, SHOWCASE, ASSETS_DIR } from "./example-isolation.ts";
 import {
-  APP, ARTIFACTS, center, expectCanvasQuiescent, expectNoUnmanagedShapes, expectParses, expectSettled, focusTldrawApplication, openEditor, openEditorFresh, read, shapes,
+  APP, ARTIFACTS, center, expectCanvasQuiescent, expectEditorSyncIdle, expectNoUnmanagedShapes, expectParses, expectSettled, focusTldrawApplication, openEditor, openEditorFresh, read, shapes,
 } from "./helpers.ts";
 
 registerExampleIsolation();
@@ -131,7 +131,7 @@ async function readyShowcaseCanvas(page: import("@playwright/test").Page) {
     .toBe(true);
   await expect.poll(async () => (await shapes(page))["src/Showcase.tsx#0.0"], { timeout: 15_000 }).toBeTruthy();
   await expect.poll(() => read(SHOWCASE), { timeout: 30_000 }).toBe(pristineShowcase());
-  await expectCanvasQuiescent(page, 90_000);
+  await expectEditorSyncIdle(page, { timeout: 90_000, ms: 800 });
   await expectNoUnmanagedShapes(page, 60_000);
 }
 
@@ -210,19 +210,9 @@ test("showcase: canvas group Ctrl+G and ungroup writeback", async ({ page }) => 
   const tldraw = await focusTldrawApplication(page, undefined, { escape: false });
   await tldraw.press("ControlOrMeta+g");
   await expect
-    .poll(
-      async () => {
-        const quiet = await page.evaluate(() => {
-          const flushing = (window as any).__solidrawCanvasSyncFlushing?.() ?? false;
-          const pending = (window as any).__solidrawPendingProvisionals?.() ?? 0;
-          return !flushing && pending === 0;
-        });
-        if (!quiet) return beforeGroups;
-        return (read(SHOWCASE).match(/<group/g) ?? []).length;
-      },
-      { timeout: 90_000 },
-    )
+    .poll(() => (read(SHOWCASE).match(/<group/g) ?? []).length, { timeout: 90_000 })
     .toBeGreaterThan(beforeGroups);
+  await expectCanvasQuiescent(page, 90_000);
   await expectSettled(page, { timeout: 15_000 });
   expectParses(SHOWCASE);
   await page.screenshot({ path: path.join(ARTIFACTS, "shapes-02-canvas-group.png"), fullPage: true });
@@ -390,31 +380,30 @@ test("showcase: toolbar arrow binds shapes with auto refs", async ({ page }) => 
   await expect.poll(() => read(SHOWCASE), { timeout: 25_000 }).toMatch(/ref=\{\w+\}/);
   await expect.poll(() => read(SHOWCASE), { timeout: 45_000 }).toMatch(/<arrow [^>]*start=\{\w+\}[^>]*end=\{\w+\}/);
   expectParses(SHOWCASE);
-  await expectCanvasQuiescent(page);
 
   let toolbarArrowKey = "";
-  await expect.poll(async () => {
-    toolbarArrowKey = await page.evaluate(() => {
-      const ed = (window as any).__solidrawEditor;
-      const a = ed
-        .getCurrentPageShapes()
-        .filter(
-          (s: any) =>
-            s.type === "arrow" &&
-            String(s.meta?.solidrawFile ?? "").includes("Showcase") &&
-            String(s.meta?.solidrawStableId ?? "") !== "0.9",
-        )
-        .sort((x: any, y: any) => Number(y.meta?.solidrawLine ?? 0) - Number(x.meta?.solidrawLine ?? 0))[0];
-      return (a?.meta?.solidrawKey as string | undefined) ?? "";
-    });
-    if (!toolbarArrowKey) {
-      await page.evaluate(() => (window as any).__solidrawScheduleChildStructuralRefresh?.());
-    }
-    return toolbarArrowKey;
-  }, { timeout: 90_000 }).not.toBe("");
+  await expect
+    .poll(async () => {
+      toolbarArrowKey = await page.evaluate(() => {
+        const ed = (window as any).__solidrawEditor;
+        const a = ed
+          .getCurrentPageShapes()
+          .filter(
+            (s: any) =>
+              s.type === "arrow" &&
+              String(s.meta?.solidrawFile ?? "").includes("Showcase") &&
+              String(s.meta?.solidrawStableId ?? "") !== "0.9" &&
+              s.meta?.solidrawKey,
+          )
+          .sort((x: any, y: any) => Number(y.meta?.solidrawLine ?? 0) - Number(x.meta?.solidrawLine ?? 0))[0];
+        return (a?.meta?.solidrawKey as string | undefined) ?? "";
+      });
+      return toolbarArrowKey;
+    }, { timeout: 90_000 })
+    .not.toBe("");
 
+  await expectCanvasQuiescent(page, 90_000);
   await expectNoUnmanagedShapes(page, 45_000);
-  await expectCanvasQuiescent(page);
   await page.screenshot({ path: path.join(ARTIFACTS, "shapes-05-arrow-bind-flow.png"), fullPage: true });
   // Drag past binding snap pads (terminalDraggedOffTarget in shape-patch.ts). Targets inside the
   // large Showcase frame can re-bind to frame0; fall back to empty page area left of the frame.

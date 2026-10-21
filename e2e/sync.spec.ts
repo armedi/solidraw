@@ -2,7 +2,7 @@ import { expect, test } from "@playwright/test";
 import path from "node:path";
 import { pristineApp, pristineBadge, registerExampleIsolation } from "./example-isolation.ts";
 import {
-  APP, ARTIFACTS, BADGE, center, expectNoReload, expectParses, expectSettled, ids, metrics, openEditor, read, reloadEditor, resetMetrics, save, shapes,
+  APP, ARTIFACTS, BADGE, center, expectCanvasQuiescent, expectEditorSyncIdle, expectNoReload, expectParses, expectSettled, ids, metrics, openEditor, read, reloadEditor, resetMetrics, save, shapes,
 } from "./helpers.ts";
 
 registerExampleIsolation();
@@ -135,6 +135,7 @@ test("resizing with the default selection handle rewrites w/h", async ({ page })
     return ed.pageToScreen({ x: b.maxX, y: b.maxY });
   }, RECT_A);
   await drag(page, corner, { x: corner.x + 80, y: corner.y + 40 });
+  await expectCanvasQuiescent(page, 30_000);
   await expect.poll(() => read(APP), { timeout: 10_000 }).not.toBe(pristineApp());
   await expect
     .poll(() => {

@@ -220,13 +220,14 @@ export function DesignSurface({ options }: { options: SolidrawClientOptions }) {
       }
       if (options.getScene) cb(options.getScene() as () => unknown);
     };
+    const entryHotRefreshOpts = () => (options.pages?.length ? { preserveInstanceKeys: true } : undefined);
     win.__solidrawRefreshScene = () => {
       if (cancelled) return;
       if (childStructuralTimer) {
         clearTimeout(childStructuralTimer);
         childStructuralTimer = null;
       }
-      loadLatestScene((Scene) => hotRefreshEntryScene(() => Scene));
+      loadLatestScene((Scene) => hotRefreshEntryScene(() => Scene, entryHotRefreshOpts()));
     };
     win.__solidrawHmrInvalidate = () => {
       if (cancelled) return;
@@ -244,11 +245,8 @@ export function DesignSurface({ options }: { options: SolidrawClientOptions }) {
         __solidrawCanvasSyncFlushScheduled?: () => boolean;
         __solidrawGroupWrapBusy?: () => boolean;
       };
-      const canvasBusy =
-        g.__solidrawCanvasSyncFlushing?.() ||
-        g.__solidrawCanvasSyncFlushScheduled?.() ||
-        g.__solidrawGroupWrapBusy?.() ||
-        false;
+      /** Only block on an in-flight flush or group wrap — not a debounced flush timer (Counter ticks). */
+      const canvasBusy = g.__solidrawCanvasSyncFlushing?.() || g.__solidrawGroupWrapBusy?.() || false;
       if (
         canvasBusy ||
         ed?.inputs.isPointing ||
@@ -259,10 +257,12 @@ export function DesignSurface({ options }: { options: SolidrawClientOptions }) {
         return;
       }
       childStructuralTimer = null;
-      loadLatestScene((Scene) => hotRefreshEntryScene(() => Scene));
+      metrics.pendingStructuralRefreshTs = null;
+      loadLatestScene((Scene) => hotRefreshEntryScene(() => Scene, entryHotRefreshOpts()));
       commitStructuralRemovals();
       clearCanvasOrderSnapshot();
     };
+    win.__solidrawChildStructuralRefreshPending = () => childStructuralTimer !== null;
     const scheduleChildStructuralRefresh = () => {
       if (childStructuralTimer) clearTimeout(childStructuralTimer);
       const pending =
@@ -302,9 +302,20 @@ export function DesignSurface({ options }: { options: SolidrawClientOptions }) {
       metrics.entryOrderRefresh = !!data.entryOrderRefresh;
       metrics.sceneStructuralRefresh = !!data.sceneStructuralRefresh;
       if (data.sceneStructuralRefresh) {
-        metrics.pendingStructuralRefreshTs = data.ts;
         const entryRel = sceneEntryRelRef.current;
-        if (entryRel && data.file !== entryRel) scheduleChildStructuralRefresh();
+        const skipChild = (
+          globalThis as typeof globalThis & { __solidrawShouldSkipChildStructuralRefresh?: (f: string) => boolean }
+        ).__solidrawShouldSkipChildStructuralRefresh?.(data.file);
+        if (entryRel && data.file !== entryRel && skipChild) {
+          metrics.pendingStructuralRefreshTs = null;
+          if (childStructuralTimer) {
+            clearTimeout(childStructuralTimer);
+            childStructuralTimer = null;
+          }
+        } else {
+          metrics.pendingStructuralRefreshTs = data.ts;
+          if (entryRel && data.file !== entryRel) scheduleChildStructuralRefresh();
+        }
       }
       const entryRel = sceneEntryRelRef.current;
       if (entryRel && data.file === entryRel) {
@@ -387,6 +398,7 @@ export function DesignSurface({ options }: { options: SolidrawClientOptions }) {
       delete win.__solidrawHmrInvalidate;
       delete win.__solidrawRefreshScene;
       delete win.__solidrawScheduleChildStructuralRefresh;
+      delete win.__solidrawChildStructuralRefreshPending;
     };
   }, [editor, options, apiBase, loadPageScene, mountCurrentPageScene, refreshPagesFromServer]);
 

@@ -2,7 +2,7 @@ import { test, type Page } from "@playwright/test";
 import { execSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import { APP, BADGE, COUNTER, EXAMPLE, expectSettled, read, save } from "./helpers.ts";
+import { APP, BADGE, COUNTER, EXAMPLE, expectEditorSyncIdle, read, save } from "./helpers.ts";
 
 const REPO = path.resolve(EXAMPLE, "../..");
 const FIXTURE_PAGES = path.resolve(REPO, "e2e/fixtures/basic-pages");
@@ -100,9 +100,10 @@ export function restoreExampleSources() {
 export async function settleOpenCanvas(page: Page) {
   if (!page.url().includes("localhost")) return;
   try {
+    const hasEditor = await page.evaluate(() => !!(window as any).__solidrawEditor).catch(() => false);
+    if (!hasEditor) return;
     await page.evaluate(() => {
       const ed = (window as any).__solidrawEditor;
-      if (!ed) return;
       const canvas = ed.getPages().find((p: { name: string }) => p.name === "canvas");
       if (canvas) ed.setCurrentPage(canvas.id);
     });
@@ -113,7 +114,7 @@ export async function settleOpenCanvas(page: Page) {
       },
       { timeout: 15_000 },
     );
-    await expectSettled(page, { timeout: 25_000 }).catch(() => undefined);
+    await expectEditorSyncIdle(page, { timeout: 45_000, ms: 600 }).catch(() => undefined);
   } catch {
     /* page not on editor */
   }
