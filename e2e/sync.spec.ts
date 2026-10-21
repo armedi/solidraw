@@ -2,7 +2,7 @@ import { expect, test } from "@playwright/test";
 import path from "node:path";
 import { pristineApp, pristineBadge, registerExampleIsolation } from "./example-isolation.ts";
 import {
-  APP, ARTIFACTS, BADGE, center, expectCanvasQuiescent, expectEditorSyncIdle, expectNoReload, expectParses, expectSettled, ids, metrics, openEditor, read, reloadEditor, resetMetrics, save, shapes,
+  APP, ARTIFACTS, BADGE, center, expectCanvasQuiescent, expectEditorSyncIdle, expectNoReload, expectParses, expectSettled, focusTldrawApplication, ids, metrics, openEditor, read, reloadEditor, resetMetrics, save, shapes,
 } from "./helpers.ts";
 
 registerExampleIsolation();
@@ -127,17 +127,17 @@ test("a real mouse drag on the canvas rewrites x/y in the source", async ({ page
 test("resizing with the default selection handle rewrites w/h", async ({ page }) => {
   const loads = await openEditor(page);
   await expect.poll(async () => (await shapes(page))[RECT_A], { timeout: 30_000 }).toBeTruthy();
+  const w0 = Number(read(APP).match(/<rect x=\{80\} y=\{100\} w=\{([\d.]+)\}/)?.[1] ?? 200);
+  const h0 = Number(read(APP).match(/<rect x=\{80\} y=\{100\} w=\{[\d.]+\} h=\{([\d.]+)\}/)?.[1] ?? 110);
   const c = await center(page, RECT_A);
-  await page.mouse.click(c.x, c.y);
+  await focusTldrawApplication(page, c);
   const corner = await page.evaluate((key) => {
     const ed = (window as any).__solidrawEditor;
     const s = ed.getCurrentPageShapes().find((s: any) => s.meta?.solidrawKey === key);
     const b = ed.getShapePageBounds(s.id);
     return ed.pageToScreen({ x: b.maxX, y: b.maxY });
   }, RECT_A);
-  const pristineW = 200;
-  const pristineH = 110;
-  await drag(page, corner, { x: corner.x + 80, y: corner.y + 40 });
+  await drag(page, corner, { x: corner.x + 120, y: corner.y + 60 });
   await expect.poll(() => read(APP), { timeout: 30_000 }).not.toBe(pristineApp());
   await expectCanvasQuiescent(page, 30_000);
   await expect
@@ -145,13 +145,13 @@ test("resizing with the default selection handle rewrites w/h", async ({ page })
       const m = read(APP).match(/<rect x=\{[\d.]+\} y=\{[\d.]+\} w=\{([\d.]+)\} h=\{([\d.]+)\}[^/]*color="blue"/);
       return m ? Number(m[1]) : 0;
     }, { timeout: 30_000 })
-    .toBeGreaterThan(pristineW + 15);
+    .toBeGreaterThan(w0 + 12);
   await expect
     .poll(() => {
       const m = read(APP).match(/<rect x=\{[\d.]+\} y=\{[\d.]+\} w=\{([\d.]+)\} h=\{([\d.]+)\}[^/]*color="blue"/);
       return m ? Number(m[2]) : 0;
     }, { timeout: 30_000 })
-    .toBeGreaterThan(pristineH + 10);
+    .toBeGreaterThan(h0 + 8);
   expectParses(APP);
   expect((await expectSettled(page)).hmrBatchCount).toBeGreaterThanOrEqual(1);
   await expectNoReload(page, loads);

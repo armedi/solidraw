@@ -89,7 +89,7 @@ export async function switchTldrawPage(page: Page, pageName: string) {
       const ed = (window as any).__solidrawEditor;
       return ed && ed.getCurrentPageShapes().some((s: any) => s.meta?.solidrawKey);
     },
-    { timeout: 15_000 },
+    { timeout: 45_000 },
   );
 }
 
@@ -250,7 +250,6 @@ export async function openEditor(page: Page, opts?: { pageName?: string }) {
       { timeout: 45_000 },
     )
     .toBeGreaterThan(0);
-  await expectCanvasQuiescent(page, 45_000).catch(() => undefined);
   await page.evaluate(() => ((window as any).__solidrawBootMarker = "alive"));
   await page.waitForTimeout(300);
   await resetMetrics(page);

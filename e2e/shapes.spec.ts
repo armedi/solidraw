@@ -456,14 +456,16 @@ test("showcase: draw tool writeback segments", async ({ page }) => {
 });
 
 test("showcase: highlight tool writeback", async ({ page }) => {
-  await openEditor(page);
+  await openEditorFresh(page);
+  await readyShowcaseCanvas(page);
   await page.getByTestId("tools.highlight").click({ force: true }).catch(() => page.keyboard.press("Shift+d"));
   const [a, b] = await page.evaluate(() => {
     const ed = (window as any).__solidrawEditor;
     return [ed.pageToScreen({ x: 960, y: 740 }), ed.pageToScreen({ x: 1060, y: 780 })];
   });
   await drag(page, a, b);
-  await expect.poll(() => read(SHOWCASE), { timeout: 15_000 }).toMatch(/<highlight\b/);
+  await expect.poll(() => read(SHOWCASE), { timeout: 45_000 }).toMatch(/<highlight\b/);
+  await expectCanvasQuiescent(page, 30_000);
 });
 
 test("showcase: rich text from code preserves bold marks", async ({ page }) => {

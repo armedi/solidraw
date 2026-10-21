@@ -364,6 +364,10 @@ export function DesignSurface({ options }: { options: SolidrawClientOptions }) {
             }
             commitStructuralRemovals();
           } finally {
+            metrics.pendingEntryLoadTs = null;
+            metrics.pendingEntryHmr = false;
+            metrics.entryHotRefresh = false;
+            metrics.entryOrderRefresh = false;
             if (entryIncrementalSuppressed) {
               endSuppressIncrementalSync();
               entryIncrementalSuppressed = false;

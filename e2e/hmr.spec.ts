@@ -2,7 +2,7 @@ import { expect, test } from "@playwright/test";
 import path from "node:path";
 import { pristineApp, pristineBadge, pristineShowcase, registerExampleIsolation, SHOWCASE } from "./example-isolation.ts";
 import {
-  APP, ARTIFACTS, BADGE, COUNTER, expectEditorSyncIdle, expectNoReload, expectParses, expectSettled, ids, metrics, openEditor, read, resetMetrics, save, shapes,
+  APP, ARTIFACTS, BADGE, COUNTER, expectCanvasQuiescent, expectNoReload, expectParses, expectSettled, ids, metrics, openEditor, read, resetMetrics, save, shapes,
 } from "./helpers.ts";
 
 registerExampleIsolation();
@@ -86,12 +86,11 @@ test("insert/delete one element: exactly one create and one delete", async ({ pa
   const loads = await openEditor(page);
   const before = ids(await shapes(page));
   let src = pristineApp().replace('<text x={100}', '<rect x={40} y={380} w={80} h={40} color="red" />\n      <text x={100}');
-  const beforeInsert = await metrics(page);
   save(APP, src);
   await expect.poll(async () => Object.keys(await shapes(page)).length).toBe(Object.keys(before).length + 1);
-  await expectEditorSyncIdle(page, { timeout: 45_000, ms: 600 });
+  await expectCanvasQuiescent(page, 60_000);
   await resetMetrics(page);
-  await expectEditorSyncIdle(page, { timeout: 30_000, ms: 600 });
+  await expectCanvasQuiescent(page, 30_000);
   let m = await metrics(page);
   expect(m.fallbackRemountCount).toBe(0);
   expect(m.shapesCreated).toBe(0);
