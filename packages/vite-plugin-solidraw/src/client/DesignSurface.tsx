@@ -200,8 +200,11 @@ export function DesignSurface({ options }: { options: SolidrawClientOptions }) {
     const win = window as unknown as Record<string, unknown>;
     const loadLatestScene = (cb: (Scene: () => unknown) => void) => {
       const rel = sceneEntryRelRef.current;
+      // Import the same URL Vite hot-updates. A cache-busted `?t=` import is a
+      // second module instance; remounting it detaches solid-refresh from the
+      // scene, so the next disk edit never reaches the canvas.
       if (rel && options.pages) {
-        void loadPageScene(rel, Date.now())
+        void loadPageScene(rel)
           .then((Scene) => cb(Scene))
           .catch((e) => {
             console.error("[solidraw] scene reload failed", e);
@@ -210,7 +213,7 @@ export function DesignSurface({ options }: { options: SolidrawClientOptions }) {
         return;
       }
       if (options.loadScene) {
-        void options.loadScene(Date.now())
+        void options.loadScene()
           .then((mod) => cb((mod as { default: () => unknown }).default))
           .catch((e) => {
             console.error("[solidraw] scene reload failed", e);
@@ -303,10 +306,13 @@ export function DesignSurface({ options }: { options: SolidrawClientOptions }) {
       metrics.sceneStructuralRefresh = !!data.sceneStructuralRefresh;
       if (data.sceneStructuralRefresh) {
         const entryRel = sceneEntryRelRef.current;
-        const skipChild = (
-          globalThis as typeof globalThis & { __solidrawShouldSkipChildStructuralRefresh?: (f: string) => boolean }
-        ).__solidrawShouldSkipChildStructuralRefresh?.(data.file);
-        if (entryRel && data.file !== entryRel && skipChild) {
+        const isEntry = !!entryRel && data.file === entryRel;
+        const skipChild =
+          !isEntry &&
+          (
+            globalThis as typeof globalThis & { __solidrawShouldSkipChildStructuralRefresh?: (f: string) => boolean }
+          ).__solidrawShouldSkipChildStructuralRefresh?.(data.file);
+        if (isEntry || skipChild) {
           metrics.pendingStructuralRefreshTs = null;
           if (childStructuralTimer) {
             clearTimeout(childStructuralTimer);
@@ -314,7 +320,7 @@ export function DesignSurface({ options }: { options: SolidrawClientOptions }) {
           }
         } else {
           metrics.pendingStructuralRefreshTs = data.ts;
-          if (entryRel && data.file !== entryRel) scheduleChildStructuralRefresh();
+          if (entryRel) scheduleChildStructuralRefresh();
         }
       }
       const entryRel = sceneEntryRelRef.current;
