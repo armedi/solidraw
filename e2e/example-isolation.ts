@@ -6,7 +6,7 @@ import { APP, BADGE, COUNTER, EXAMPLE, expectEditorSyncIdle, read, save } from "
 
 const REPO = path.resolve(EXAMPLE, "../..");
 const FIXTURE_PAGES = path.resolve(REPO, "e2e/fixtures/basic-pages");
-const SHOWCASE = path.join(EXAMPLE, "src/Showcase.tsx");
+const SHOWCASE = path.join(EXAMPLE, "components/Showcase.tsx");
 const ASSETS_DIR = path.join(EXAMPLE, "public/solidraw-assets");
 const WELCOME_PAGE = path.join(EXAMPLE, "pages/welcome.tsx");
 const NESTED_PAGE = path.join(EXAMPLE, "pages/nested/index.tsx");

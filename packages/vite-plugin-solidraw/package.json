@@ -9,10 +9,14 @@
       "types": "./dist/types/index.d.ts",
       "import": "./dist/index.js"
     },
+    "./jsx": {
+      "types": "./jsx.d.ts"
+    },
     "./renderer": "./dist/renderer.js"
   },
   "files": [
-    "dist"
+    "dist",
+    "jsx.d.ts"
   ],
   "scripts": {
     "build": "node build.mjs",

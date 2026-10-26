@@ -8,8 +8,8 @@ export const EXAMPLE = path.resolve(path.dirname(fileURLToPath(import.meta.url))
 /** Primary SoliDraw page module (sync/hmr tests). */
 export const APP = path.join(EXAMPLE, "pages/canvas.tsx");
 export const PAGES_DIR = path.join(EXAMPLE, "pages");
-export const BADGE = path.join(EXAMPLE, "src/Badge.tsx");
-export const COUNTER = path.join(EXAMPLE, "src/Counter.tsx");
+export const BADGE = path.join(EXAMPLE, "components/Badge.tsx");
+export const COUNTER = path.join(EXAMPLE, "components/Counter.tsx");
 const defaultArtifacts = path.join(path.dirname(fileURLToPath(import.meta.url)), "../.e2e-artifacts");
 export const ARTIFACTS = process.env.SOLIDRAW_ARTIFACTS ?? defaultArtifacts;
 mkdirSync(ARTIFACTS, { recursive: true });

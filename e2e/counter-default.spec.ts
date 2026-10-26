@@ -7,7 +7,7 @@ registerExampleIsolation();
 /** Counter is in committed pages/canvas.tsx — no save() / disk injection in this test. */
 test("default canvas page: Counter signal ticks (fresh dist, pnpm dev path)", async ({ page }) => {
   await openEditor(page);
-  const counterKey = "src/Counter.tsx#0";
+  const counterKey = "components/Counter.tsx#0";
   await expect.poll(async () => {
     const t = (await shapes(page))[counterKey]?.text ?? "";
     return t.startsWith("Tick ") && Number(t.replace("Tick ", "")) >= 2;

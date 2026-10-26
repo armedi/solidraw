@@ -63,7 +63,10 @@ async function buildOnce() {
 }
 
 async function buildWatch() {
-  rmSync("dist", { recursive: true, force: true });
+  // `pnpm dev` starts Vite beside this watcher. Deleting dist here makes Vite
+  // cache renderer imports against a missing file, so later prop edits never
+  // reach the canvas. The build that just finished already wrote dist, and
+  // esbuild watch overwrites those outputs in place.
   buildUiFontAssets();
   execSync("tsc -p tsconfig.build.json", { stdio: "inherit" });
   const ctxIndex = await context({ ...common, entryPoints: ["src/index.ts"], outfile: "dist/index.js", platform: "node" });

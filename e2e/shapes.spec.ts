@@ -8,7 +8,7 @@ import {
 
 registerExampleIsolation();
 
-const S = (id: string) => `src/Showcase.tsx#${id}`;
+const S = (id: string) => `components/Showcase.tsx#${id}`;
 
 const KEYS = {
   rect: S("0.0"),
@@ -128,7 +128,7 @@ async function readyShowcaseCanvas(page: import("@playwright/test").Page) {
   await expect
     .poll(() => page.evaluate(() => (window as any).__solidrawEditor.getCurrentPage().name === "canvas"), { timeout: 15_000 })
     .toBe(true);
-  await expect.poll(async () => (await shapes(page))["src/Showcase.tsx#0.0"], { timeout: 15_000 }).toBeTruthy();
+  await expect.poll(async () => (await shapes(page))["components/Showcase.tsx#0.0"], { timeout: 15_000 }).toBeTruthy();
   await expect.poll(() => read(SHOWCASE), { timeout: 30_000 }).toBe(pristineShowcase());
   await expectEditorSyncIdle(page, { timeout: 90_000, ms: 800 });
   await expectNoUnmanagedShapes(page, 60_000);

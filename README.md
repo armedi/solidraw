@@ -63,6 +63,20 @@ export default defineConfig({
 });
 ```
 
+### JSX types
+
+`<rect>`, `<text>`, `<frame>`, and the other SoliDraw tags are typed by the plugin. Add a `solidraw-env.d.ts` next to `vite.config.ts` (the same kind of hook as Vite’s `vite-env.d.ts`):
+
+```ts
+/// <reference types="vite-plugin-solidraw/jsx" />
+```
+
+Include that file in `tsconfig.json` along with `pages/` and whatever folders hold shared components. The intrinsic-element map lives in `vite-plugin-solidraw` (`jsx.d.ts`, exported as `vite-plugin-solidraw/jsx`). App projects reference it; they do not keep a copy.
+
+`compilerOptions.types` can list `"vite-plugin-solidraw/jsx"` instead. That option is an allowlist, so naming it turns off every other automatic `@types` package. The triple-slash reference does not, which is why `examples/basic` uses `solidraw-env.d.ts` and leaves `"types": []` in place.
+
+Shared components are ordinary modules imported by pages. The example keeps them in `components/` at the project root. Any other non-pages folder works the same way. There is no `src/` directory.
+
 ### Pages (`pages/`)
 
 Each tldraw **page** maps to one module under `pages/` at the project root (configurable with `pagesDir`, default `"pages"`):
@@ -88,7 +102,7 @@ Entries are **slugs** (file/folder names), not display titles from `export const
 
 Each page module carries a stable **`@solidraw-page-id`** in a source comment (written automatically when missing). That id drives the tldraw page record across **renames, reloads, and dev restarts** — the file path is updated in page meta, not the page id. Creating, renaming, or deleting a page in tldraw’s page menu creates/renames/deletes the matching file (or updates `export const name`); adding or removing page modules while `vite dev` runs updates the page list live.
 
-See `examples/basic/pages/canvas.tsx`, `examples/basic/src/jsx.d.ts`, and `e2e/pages.spec.ts`.
+See `examples/basic/pages/canvas.tsx`, `examples/basic/solidraw-env.d.ts`, `examples/basic/components/`, and `e2e/pages.spec.ts`.
 
 ## This repository
 
@@ -109,7 +123,7 @@ pnpm typecheck
 
 Only **literal** props can be changed from the canvas; computed props are refused and the canvas snaps back.
 
-E2E tests edit `examples/basic/pages/*.tsx` and `examples/basic/src/*.tsx` on disk and restore them after each test; screenshots go to `$SOLIDRAW_ARTIFACTS` (default `/opt/cursor/artifacts`).
+E2E tests edit `examples/basic/pages/*.tsx` and `examples/basic/components/*.tsx` on disk and restore them after each test; screenshots go to `$SOLIDRAW_ARTIFACTS` (default `/opt/cursor/artifacts`).
 
 ## How it works
 
@@ -127,7 +141,7 @@ flowchart LR
     UI[tldraw default UI]
     R[Solid universal renderer]
   end
-  Disk[(your src/*.tsx)]
+  Disk[(your .tsx files)]
   Disk --> Tag --> Solid --> R --> UI
   UI -->|patch / structure request| API --> Store --> Disk
   Disk -->|watcher| HMR -->|solid-refresh + incremental renderer| R
@@ -148,7 +162,7 @@ The client keeps a **single Solid root** alive. **Child modules** hot-swap via s
 
 Metrics exposed on `window.__solidrawSyncMetrics()`: `hmrBatchCount`, `fallbackRemountCount`, per-save `shapesCreated` / `shapesUpdated` / `shapesDeleted`, `pendingSaveFile`, and `lastHotUpdateFiles` from `vite:beforeUpdate`.
 
-**Top-level shapes.** tldraw frames are optional. The scene entry’s returned JSX (a single element or a fragment) is the **scene root** (`__root__` in the API). Any literal `frame` / `rect` / `text` at that root (or inside components rendered there) becomes a page-level shape when tldraw’s `parentId` is the page. Canvas inserts and reparents follow tldraw’s parent chain: page → scene root (wrapping a lone root element in `<>…</>` when needed); managed frame/group → that JSX node. See `examples/basic/src/TopLevelApp.tsx`, `FramelessApp.tsx`, and `e2e/toplevel.spec.ts`.
+**Top-level shapes.** tldraw frames are optional. The scene entry’s returned JSX (a single element or a fragment) is the **scene root** (`__root__` in the API). Any literal `frame` / `rect` / `text` at that root (or inside components rendered there) becomes a page-level shape when tldraw’s `parentId` is the page. Canvas inserts and reparents follow tldraw’s parent chain: page → scene root (wrapping a lone root element in `<>…</>` when needed); managed frame/group → that JSX node. See `e2e/fixtures/scene/TopLevelApp.tsx`, `e2e/fixtures/scene/FramelessApp.tsx`, and `e2e/toplevel.spec.ts`.
 
 **Canvas → code.** User edits go to the middleware, which edits the file through a per-file queue: the edit is built from the latest on-disk content inside the lock, the result must parse, the write is atomic (temp file + rename), and unchanged content is not written. User changes in the tldraw store are collected per gesture and flushed once the pointer is up and no text is being edited, sending only the props that actually changed — one drag / one style-panel click / one text edit = one write. Prop patches are **text splices of just the attribute value** (your formatting and comments survive); inserts, deletes and z-order reorders are splices too. A shape drawn with a toolbar tool is provisional: it's replaced by the JSX-rendered shape (and selected) once the insert lands. The write then flows back through the HMR path above: exactly one reconcile per save.
 

@@ -89,7 +89,7 @@ test("pointer draw on page area outside frame inserts scene-root JSX", async ({ 
 
 test("Counter signal text increments on canvas over time", async ({ page }) => {
   await openEditor(page);
-  const counterKey = "src/Counter.tsx#0";
+  const counterKey = "components/Counter.tsx#0";
   await expect.poll(async () => {
     const t = (await shapes(page))[counterKey]?.text ?? "";
     return t.startsWith("Tick ") && Number(t.replace("Tick ", "")) >= 2;

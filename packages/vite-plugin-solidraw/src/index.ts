@@ -259,8 +259,14 @@ if (import.meta.hot) {
         const norm = posix(file);
         if (!norm.startsWith(posix(pagesAbs) + "/") && norm !== posix(pagesAbs)) return;
         const prevSlugs = lastKnownPageSlugs;
-        refreshPageEntries();
-        const nextSlugs = discoverPages(root, pagesDir, log).map((p) => p.slug);
+        let nextSlugs: string[];
+        try {
+          refreshPageEntries();
+          nextSlugs = discoverPages(root, pagesDir, log).map((p) => p.slug);
+        } catch (e) {
+          log(`[solidraw] page scan failed: ${e instanceof Error ? e.message : String(e)}`);
+          return;
+        }
         const removed = prevSlugs.filter((s) => !nextSlugs.includes(s));
         const added = nextSlugs.filter((s) => !prevSlugs.includes(s));
         if (removed.length === 1 && added.length === 1) {

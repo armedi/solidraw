@@ -9,8 +9,8 @@ registerExampleIsolation();
 
 const RECT_A = "pages/canvas.tsx#0.0";
 const TEXT = "pages/canvas.tsx#0.2";
-const BADGE_KEY = "src/Badge.tsx#0";
-const SHOWCASE_RECT = "src/Showcase.tsx#0.0";
+const BADGE_KEY = "components/Badge.tsx#0";
+const SHOWCASE_RECT = "components/Showcase.tsx#0.0";
 
 test("Badge.tsx prop edit: incremental HMR, no create/delete, same shape ids, no fallback", async ({ page }) => {
   const loads = await openEditor(page);
@@ -66,7 +66,7 @@ test("App.tsx prop edit: solid-refresh remounts module components; shapes kept i
 
 test("signal state in Counter.tsx survives an edit to Badge.tsx", async ({ page }) => {
   const loads = await openEditor(page);
-  const counterKey = "src/Counter.tsx#0";
+  const counterKey = "components/Counter.tsx#0";
   await expect.poll(async () => {
     const t = (await shapes(page))[counterKey]?.text ?? "";
     return t.startsWith("Tick ") && Number(t.replace("Tick ", "")) >= 2;
@@ -105,7 +105,7 @@ test("insert/delete one element: exactly one create and one delete", async ({ pa
   expect(m.shapesDeleted - beforeDelete.shapesDeleted).toBeGreaterThanOrEqual(1);
   expect(m.fallbackRemountCount).toBe(0);
   const after = ids(await shapes(page));
-  const counterKey = "src/Counter.tsx#0";
+  const counterKey = "components/Counter.tsx#0";
   for (const [k, id] of Object.entries(before)) {
     if (k === counterKey) continue;
     expect(after[k], k).toBe(id);

@@ -10,13 +10,13 @@ registerExampleIsolation();
 const RECT_A = "pages/canvas.tsx#0.0";
 const TEXT = "pages/canvas.tsx#0.2";
 const RECT_B = "pages/canvas.tsx#0.1";
-const BADGE_KEY = "src/Badge.tsx#0";
+const BADGE_KEY = "components/Badge.tsx#0";
 
 test("sequential on-disk edits (with an invalid intermediate save) reconcile in place, once per save", async ({ page }) => {
   const loads = await openEditor(page);
   const before = await shapes(page);
   const initialIds = ids(before);
-  for (const k of [RECT_A, RECT_B, TEXT, BADGE_KEY, "pages/canvas.tsx#0", "src/Counter.tsx#0"]) {
+  for (const k of [RECT_A, RECT_B, TEXT, BADGE_KEY, "pages/canvas.tsx#0", "components/Counter.tsx#0"]) {
     expect(initialIds[k], k).toBeTruthy();
   }
   await page.screenshot({ path: path.join(ARTIFACTS, "ui-01-default-ui-canvas.png") });

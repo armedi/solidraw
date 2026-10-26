@@ -1,5 +1,5 @@
 /** @solidraw-page-id solidraw-e2e000000000003 */
-import Badge from "../../src/Badge";
+import Badge from "../../components/Badge";
 
 /** Folder-style page entry (`pages/nested/index.tsx`). */
 export default function NestedPage() {

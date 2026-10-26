@@ -212,7 +212,7 @@ test("HMR on canvas page does not disturb welcome page shapes", async ({ page })
 test("nested folder page renders shared component", async ({ page }) => {
   await openEditor(page, { pageName: "nested" });
   const all = await shapes(page);
-  expect(Object.keys(all)).toEqual(expect.arrayContaining(["pages/nested/index.tsx#0", "src/Badge.tsx#0"]));
+  expect(Object.keys(all)).toEqual(expect.arrayContaining(["pages/nested/index.tsx#0", "components/Badge.tsx#0"]));
 });
 
 test("page menu reorder writes pages/_meta.ts and reload keeps order", async ({ page }) => {

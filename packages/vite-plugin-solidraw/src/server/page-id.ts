@@ -20,13 +20,24 @@ export function withPageIdComment(source: string, id: string): string {
   return `/** @solidraw-page-id ${id} */\n${source}`;
 }
 
-/** Read id from disk, writing a new id into the file when missing. */
-export function ensurePageIdOnDisk(absFile: string): string {
+/**
+ * Read id from disk, writing a new id into the file when missing.
+ * Re-reads before the write so a concurrent restore that already has an id is not overwritten.
+ */
+export function ensurePageIdOnDisk(absFile: string, attempt = 0): string {
+  if (attempt > 5) throw new Error(`Could not assign @solidraw-page-id in ${absFile}`);
   const src = readFileSync(absFile, "utf8");
   const existing = readPageIdFromSource(src);
   if (existing) return existing;
   const id = mintPageId();
-  writeFileSync(absFile, withPageIdComment(src, id), "utf8");
+  const next = withPageIdComment(src, id);
+  const latest = readFileSync(absFile, "utf8");
+  if (latest !== src) {
+    const idNow = readPageIdFromSource(latest);
+    if (idNow) return idNow;
+    return ensurePageIdOnDisk(absFile, attempt + 1);
+  }
+  writeFileSync(absFile, next, "utf8");
   return id;
 }
 
