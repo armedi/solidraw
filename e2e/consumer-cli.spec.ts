@@ -3,7 +3,15 @@ import { execSync, spawn, type ChildProcess } from "node:child_process";
 import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { dragOnCanvas, openPageMenu, selectPageFromMenu, shapes } from "./helpers.ts";
+import {
+  dragOnCanvas,
+  expectEditorSyncIdle,
+  expectNoUnmanagedShapes,
+  metrics,
+  openPageMenu,
+  selectPageFromMenu,
+  shapes,
+} from "./helpers.ts";
 
 const PORT = 5199;
 const REPO = process.cwd();
@@ -245,11 +253,22 @@ export default function About() {
     await dragOnCanvas(page, { x: draw.ax, y: draw.ay }, { x: draw.bx, y: draw.by });
     await expect.poll(() => readFileSync(indexFile, "utf8"), { timeout: 20_000 }).toMatch(/<rect[\s>]/);
     await expect.poll(async () => (await shapes(page))[helloKey!]?.id, { timeout: 20_000 }).toBe(helloId);
+    await expectEditorSyncIdle(page, { timeout: 60_000, ms: 600 });
+    await expectNoUnmanagedShapes(page);
 
-    const next = readFileSync(indexFile, "utf8").replace('text="Hello"', 'text="Hello disk"');
-    expect(next).not.toBe(readFileSync(indexFile, "utf8"));
+    const beforeEvents = (await metrics(page)).sceneChangeEvents;
+    const original = readFileSync(indexFile, "utf8");
+    const next = original.replace('text="Hello"', 'text="Hello disk"');
+    expect(next).not.toBe(original);
     writeFileSync(indexFile, next);
-    await expect.poll(async () => (await shapes(page))[helloKey!]?.text, { timeout: 20_000 }).toBe("Hello disk");
+    await expect
+      .poll(async () => {
+        const disk = readFileSync(indexFile, "utf8").includes('text="Hello disk"') ? "kept" : "reverted";
+        const text = (await shapes(page))[helloKey!]?.text ?? "";
+        const events = (await metrics(page)).sceneChangeEvents - beforeEvents;
+        return `${text}/${disk}/events=${events}`;
+      }, { timeout: 20_000 })
+      .toMatch(/^Hello disk\/kept\/events=[1-9]\d*$/);
     expect((await shapes(page))[helloKey!]?.id).toBe(helloId);
 
     expect(solidUrls.length).toBeGreaterThan(0);
