@@ -7,3 +7,5 @@ test-results/
 playwright-report/
 .solidraw-e2e/
 .e2e-artifacts/
+*.tgz
+.pack/

@@ -1,6 +1,6 @@
 # SoliDraw
 
-SoliDraw is a **Vite plugin** for visually editing **SolidJS** UI code. Your `.tsx` files on disk are the single source of truth: `vite dev` renders your Solid scene onto a **tldraw** (^3.15) canvas (through a custom `solid-js/universal` renderer), using **tldraw's own default UI** (toolbar, style panel, menus, shortcuts). Edits flow both ways:
+SoliDraw is an editor for **SolidJS** UI code. Your `.tsx` files on disk are the single source of truth. `npx solidraw` renders your Solid scene onto a **tldraw** (^3.15) canvas (through a custom `solid-js/universal` renderer), using **tldraw's own default UI** (toolbar, style panel, menus, shortcuts). Edits flow both ways:
 
 - **canvas → code**: move, resize, rotate, style panel, text editing, z-order, toolbar creation, grouping, arrow bindings, duplicate/paste (new elements), delete;
 - **code → canvas**: save in your editor and the canvas reconciles **in place** over Vite HMR (same shapes, selection and camera kept).
@@ -46,36 +46,103 @@ Code → canvas creates tldraw arrow **bindings**. Canvas → code: rebinding wr
 
 `image` / `video` use `src` (or `url`). Pasted or dropped files can be saved under `public/solidraw-assets/` via the dev API (`saveAsset`).
 
-## Use it in a Solid project
+## Use it
+
+The only dependency your project needs is `solid-js`. The `solidraw` CLI bundles Vite, the Solid compiler, React, and tldraw, and starts a dev server with `root` set to your project. You do not add a `vite.config`, and you do not install Vite, `vite-plugin-solid`, `vite-plugin-solidraw`, React, or tldraw in the project.
 
 ```bash
-pnpm add -D vite vite-plugin-solidraw
-pnpm add solid-js
+npm install solid-js
+npx solidraw
+```
+
+`solidraw` with no path uses the current directory. Pass a path to open another project:
+
+```bash
+npx solidraw path/to/project
+```
+
+### Flags
+
+| Flag | Meaning |
+|------|---------|
+| `[dir]` | Project directory (default: current working directory) |
+| `-p, --port <port>` | Port (default `5173`). When you pass a port, SoliDraw binds that port only and exits if it is taken. |
+| `--host [host]` | Bind address. `--host` with no value listens on all interfaces, same as Vite. |
+| `--open` | Open the editor in a browser |
+| `-h, --help` | Help |
+| `-v, --version` | Print the CLI version |
+
+On startup the CLI prints the local URL the same way Vite does:
+
+```text
+  ➜  Local:   http://localhost:5173/
+  solid-js  /path/to/project/node_modules/solid-js
+```
+
+The `solid-js` line is the package the editor and your components share. If that project has no `solid-js`, the CLI stops and tells you to install it.
+
+### Project layout
+
+```text
+my-app/
+  package.json          # "dependencies": { "solid-js": "^1.9.0" }
+  pages/
+    _meta.ts            # optional page order (type-only import)
+    index.tsx           # one tldraw page
+    about.tsx
+    nested/index.tsx    # page slug "nested"
+  components/           # shared components imported by pages
+    Badge.tsx
+  public/               # static files; pasted images land in public/solidraw-assets/
+```
+
+| On disk | Role |
+|---------|------|
+| `pages/<slug>.tsx` or `pages/<slug>/index.tsx` | One tldraw page |
+| `pages/_meta.ts` | Optional order of page slugs |
+| `components/` | Shared components. Any other folder outside `pages/` works the same way |
+| anything else | Normal modules. There is no `src/` directory and no `vite.config` |
+
+`examples/basic` is a reference project: its `package.json` lists `solid-js` and, inside this monorepo, the `solidraw` CLI as a devDependency so `pnpm dev` is `solidraw .`.
+
+### Types
+
+Running the editor does not import the `solidraw` package. Add it as a **devDependency** only when you want TypeScript to understand SoliDraw tags and `PagesMeta`:
+
+```bash
+npm install -D solidraw
 ```
 
 ```ts
-// vite.config.ts
-import { defineConfig } from "vite";
-import solidraw from "vite-plugin-solidraw";
-
-export default defineConfig({
-  plugins: [solidraw()],
-});
+// solidraw-env.d.ts
+/// <reference types="solidraw/jsx" />
 ```
 
-### JSX types
-
-`<rect>`, `<text>`, `<frame>`, and the other SoliDraw tags are typed by the plugin. Add a `solidraw-env.d.ts` next to `vite.config.ts` (the same kind of hook as Vite’s `vite-env.d.ts`):
+```json
+{
+  "compilerOptions": {
+    "jsx": "preserve",
+    "jsxImportSource": "solid-js",
+    "strict": true,
+    "types": []
+  },
+  "include": ["components", "pages", "solidraw-env.d.ts"]
+}
+```
 
 ```ts
-/// <reference types="vite-plugin-solidraw/jsx" />
+import type { PagesMeta } from "solidraw";
+
+export default {
+  order: ["index", "about"],
+} satisfies PagesMeta;
 ```
 
-Include that file in `tsconfig.json` along with `pages/` and whatever folders hold shared components. The intrinsic-element map lives in `vite-plugin-solidraw` (`jsx.d.ts`, exported as `vite-plugin-solidraw/jsx`). App projects reference it; they do not keep a copy.
+`solidraw/jsx` is the intrinsic-element map (`rect`, `text`, `frame`, …), copied from the plugin package so app code never names `vite-plugin-solidraw`. `PagesMeta` is a type-only export: `dist/index.js` does not import Vite, and `import type` is erased. The editor process never loads this package.
 
-`compilerOptions.types` can list `"vite-plugin-solidraw/jsx"` instead. That option is an allowlist, so naming it turns off every other automatic `@types` package. The triple-slash reference does not, which is why `examples/basic` uses `solidraw-env.d.ts` and leaves `"types": []` in place.
+`compilerOptions.types` can list `"solidraw/jsx"` instead of the triple-slash reference. That option is an allowlist, so naming it turns off every other automatic `@types` package. The reference does not, which is why `examples/basic` uses `solidraw-env.d.ts` and leaves `"types": []` in place.
 
-Shared components are ordinary modules imported by pages. The example keeps them in `components/` at the project root. Any other non-pages folder works the same way. There is no `src/` directory.
+This is a devDependency rather than types shipped from `solid-js` because the tags belong to SoliDraw. A project that only runs `npx solidraw` stays limited to `solid-js`; typecheck is opt-in and cannot pull Vite into the runtime graph.
 
 ### Pages (`pages/`)
 
@@ -91,7 +158,7 @@ Optional **`export const name = "My Page"`** (string literal only) sets the tldr
 The module’s **default export** is the scene (same rules as before: frames, top-level shapes, refs). Other files inside a page folder are normal imports. Optional **`pages/_meta.ts`** (or `_meta.js`; if both exist, `.ts` wins with a dev warning) can declare page order:
 
 ```ts
-import type { PagesMeta } from "vite-plugin-solidraw";
+import type { PagesMeta } from "solidraw";
 
 export default {
   order: ["welcome", "canvas", "nested"],
@@ -100,7 +167,7 @@ export default {
 
 Entries are **slugs** (file/folder names), not display titles from `export const name`. Listed pages appear first in that order; unlisted pages are appended in natural sort. Unknown entries are ignored (dev warning). `_meta.*` is never treated as a page. The order is read from the AST (static string array on the default export, optionally wrapped in `satisfies` / `as`); edits hot-reload the page tabs without a full reload. Reordering in tldraw’s page menu rewrites the `order` array in place (recast, preserving formatting); the file is created on first reorder. Create/rename/delete from the canvas or filesystem keeps `order` in sync. Non-static `order` values fall back to natural sort and **lock** canvas reorder (same idea as computed shape props).
 
-Each page module carries a stable **`@solidraw-page-id`** in a source comment (written automatically when missing). That id drives the tldraw page record across **renames, reloads, and dev restarts** — the file path is updated in page meta, not the page id. Creating, renaming, or deleting a page in tldraw’s page menu creates/renames/deletes the matching file (or updates `export const name`); adding or removing page modules while `vite dev` runs updates the page list live.
+Each page module carries a stable **`@solidraw-page-id`** in a source comment (written automatically when missing). That id drives the tldraw page record across **renames, reloads, and dev restarts** — the file path is updated in page meta, not the page id. Creating, renaming, or deleting a page in tldraw’s page menu creates/renames/deletes the matching file (or updates `export const name`); adding or removing page modules while `solidraw` is running updates the page list live.
 
 See `examples/basic/pages/canvas.tsx`, `examples/basic/solidraw-env.d.ts`, `examples/basic/components/`, and `e2e/pages.spec.ts`.
 
@@ -108,16 +175,17 @@ See `examples/basic/pages/canvas.tsx`, `examples/basic/solidraw-env.d.ts`, `exam
 
 | Path | What |
 |------|------|
+| `packages/solidraw/` | CLI (`npx solidraw`). Depends on Vite and the plugin; user projects do not |
 | `packages/vite-plugin-solidraw/` | Plugin, renderer, client, server AST tools |
-| `examples/basic/` | Demo Solid project |
-| `e2e/` | Playwright tests |
+| `examples/basic/` | Reference user project (`solid-js` + the CLI). `pnpm dev` runs `solidraw .` |
+| `e2e/` | Playwright tests, including a packed-CLI consumer project outside the workspace |
 
 ```bash
 pnpm install
-pnpm dev          # plugin build + example → http://localhost:5173/
+pnpm dev          # build CLI + example → http://localhost:5173/
 pnpm test         # vitest
 pnpm build
-pnpm test:e2e
+pnpm test:e2e     # example via the CLI, plus the packed consumer check
 pnpm typecheck
 ```
 
@@ -127,9 +195,13 @@ E2E tests edit `examples/basic/pages/*.tsx` and `examples/basic/components/*.tsx
 
 ## How it works
 
+The CLI (`packages/solidraw`) starts Vite programmatically with `configFile: false` and `root` set to the project path. It loads `vite-plugin-solidraw` from the CLI install, not from the project.
+
+**One `solid-js`.** Before listen, the CLI resolves `solid-js` from the project directory (`createRequire` on that folder) and exits with an install hint if it is missing. Vite `resolve.dedupe` is `solid-js`, and a pre plugin resolves every `solid-js` and `solid-js/*` import — user components and `solid-js/universal` in the renderer — as if it were imported from the project. `optimizeDeps.exclude` includes `solid-js`, so the dev server serves that project's modules instead of prebundling a second copy that might have been installed next to the CLI to satisfy a peer dependency. The Vite cache directory is under the system temp dir, not the project's `node_modules`.
+
 ```mermaid
 flowchart LR
-  subgraph vite [vite dev server]
+  subgraph vite [vite dev server started by the CLI]
     Plugin[vite-plugin-solidraw]
     Tag[transform: tag layout JSX with structural ids]
     Solid[vite-plugin-solid universal → renderer]

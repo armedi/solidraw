@@ -1,0 +1,68 @@
+/**
+ * Pack `solidraw` and its workspace plugin into tarballs that install outside
+ * the monorepo. `workspace:*` is rewritten to a `file:` dependency on the
+ * plugin tarball so `npx --package ./solidraw-x.tgz solidraw` can install it.
+ *
+ * Does not rebuild: `pnpm build` must have produced dist/ already. Rebuilding
+ * here would wipe the plugin dist out from under a running dev server.
+ *
+ * Usage: node packages/solidraw/pack.mjs <outDir>
+ * Prints SOLIDRAW_TGZ=<path> on the last line.
+ */
+import { execSync } from "node:child_process";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const pluginDir = path.resolve(here, "../vite-plugin-solidraw");
+const outDir = path.resolve(process.argv[2] ?? path.join(tmpdir(), "solidraw-pack"));
+mkdirSync(outDir, { recursive: true });
+
+for (const file of [
+  path.join(pluginDir, "dist/index.js"),
+  path.join(pluginDir, "dist/client.js"),
+  path.join(pluginDir, "dist/renderer.js"),
+  path.join(here, "dist/cli.js"),
+  path.join(here, "jsx.d.ts"),
+]) {
+  if (!existsSync(file)) {
+    throw new Error(`solidraw pack: missing ${file}. Run pnpm build first.`);
+  }
+}
+
+execSync("npm pack --ignore-scripts --pack-destination " + JSON.stringify(outDir), {
+  cwd: pluginDir,
+  stdio: "inherit",
+});
+
+const pluginPkg = JSON.parse(readFileSync(path.join(pluginDir, "package.json"), "utf8"));
+const pluginTgz = path.join(outDir, `${pluginPkg.name}-${pluginPkg.version}.tgz`);
+if (!existsSync(pluginTgz)) throw new Error(`solidraw pack: plugin tarball not found at ${pluginTgz}`);
+
+const stage = mkdtempSync(path.join(tmpdir(), "solidraw-stage-"));
+try {
+  cpSync(path.join(here, "bin"), path.join(stage, "bin"), { recursive: true });
+  cpSync(path.join(here, "dist"), path.join(stage, "dist"), { recursive: true });
+  cpSync(path.join(here, "jsx.d.ts"), path.join(stage, "jsx.d.ts"));
+  const pkg = JSON.parse(readFileSync(path.join(here, "package.json"), "utf8"));
+  pkg.dependencies = {
+    ...pkg.dependencies,
+    "vite-plugin-solidraw": `file:${pluginTgz}`,
+  };
+  delete pkg.scripts;
+  delete pkg.devDependencies;
+  writeFileSync(path.join(stage, "package.json"), JSON.stringify(pkg, null, 2) + "\n");
+  execSync("npm pack --ignore-scripts --pack-destination " + JSON.stringify(outDir), {
+    cwd: stage,
+    stdio: "inherit",
+  });
+} finally {
+  rmSync(stage, { recursive: true, force: true });
+}
+
+const cliPkg = JSON.parse(readFileSync(path.join(here, "package.json"), "utf8"));
+const cliTgz = path.join(outDir, `${cliPkg.name}-${cliPkg.version}.tgz`);
+if (!existsSync(cliTgz)) throw new Error(`solidraw pack: CLI tarball not found at ${cliTgz}`);
+console.log(`SOLIDRAW_TGZ=${cliTgz}`);

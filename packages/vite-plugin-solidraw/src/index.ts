@@ -1,15 +1,15 @@
 /**
  * vite-plugin-solidraw — visual editing of Solid JSX on a tldraw canvas.
  *
- * Add `solidraw()` to a Solid project's vite.config and `vite dev` serves the
- * SoliDraw editor (React + tldraw, prebuilt into this package) on the normal
- * dev port, rendering the project's scene entry through a Solid universal
- * renderer. Canvas edits are written back to the source on disk through
- * middleware in this dev server; source edits reach the canvas through
- * `server.ws` custom events and are reconciled in place (no page reloads).
+ * The `solidraw` CLI starts Vite with this plugin. `solidraw()` can also be
+ * added to a vite.config directly. Either way the dev server serves the
+ * SoliDraw editor (React + tldraw, prebuilt into this package), rendering the
+ * project's scene through a Solid universal renderer. Canvas edits are written
+ * back to the source on disk through middleware; source edits reach the canvas
+ * through `server.ws` custom events and are reconciled in place.
  */
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { IncomingMessage } from "node:http";
@@ -48,6 +48,29 @@ const UI_FONT_ASSET_NAMES = new Set([
 
 const posix = (p: string) => p.replace(/\\/g, "/");
 const hash = (s: string) => createHash("sha1").update(s).digest("hex");
+
+/**
+ * Directories that contain the editor install (this package, react, tldraw).
+ * The user project does not depend on those packages; Vite's fs guard must
+ * still be allowed to read them.
+ */
+function installRoots(start: string): string[] {
+  const out: string[] = [];
+  const push = (dir: string) => {
+    const abs = path.resolve(dir);
+    if (!out.includes(abs)) out.push(abs);
+  };
+  push(start);
+  push(path.resolve(start, ".."));
+  let dir = path.resolve(start);
+  for (let i = 0; i < 12; i++) {
+    if (existsSync(path.join(dir, "node_modules"))) push(dir);
+    const parent = path.dirname(dir);
+    if (parent === dir) break;
+    dir = parent;
+  }
+  return out;
+}
 
 function distDir(): string {
   return path.dirname(fileURLToPath(import.meta.url));
@@ -159,14 +182,14 @@ export default function solidraw(options: SolidrawOptions = {}): Plugin[] {
     name: "solidraw",
     enforce: "pre",
     config() {
-      const nested = ["react", "react-dom", "react-dom/client", "react/jsx-runtime", "tldraw"].map(
-        (d) => `vite-plugin-solidraw > ${d}`,
-      );
       return {
         appType: "custom",
         resolve: { dedupe: ["solid-js"] },
         optimizeDeps: {
-          include: nested,
+          // Crawl the prebuilt editor where it is installed. A nested include
+          // (`vite-plugin-solidraw > react`) only resolves when the user
+          // project itself depends on this package, which the CLI does not.
+          entries: [clientFile, rendererFile],
           exclude: ["vite-plugin-solidraw"],
         },
       };
@@ -177,7 +200,9 @@ export default function solidraw(options: SolidrawOptions = {}): Plugin[] {
       pagesAbs = path.resolve(root, pagesDir);
       refreshPageEntries();
       const allow = config.server.fs.allow as string[];
-      if (!allow.includes(dist)) allow.push(dist);
+      for (const dir of installRoots(dist)) {
+        if (!allow.includes(dir)) allow.push(dir);
+      }
     },
     resolveId(id) {
       if (id === RENDERER_ID) return rendererFile;

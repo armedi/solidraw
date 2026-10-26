@@ -10,5 +10,5 @@
     "skipLibCheck": true,
     "types": []
   },
-  "include": ["components", "pages", "solidraw-env.d.ts", "vite.config.ts"]
+  "include": ["components", "pages", "solidraw-env.d.ts"]
 }
