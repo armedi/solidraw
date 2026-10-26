@@ -70,6 +70,17 @@ function specForAbsFile(root: string, pagesDir: string, absFile: string, slug: s
   };
 }
 
+/** A page file can disappear between readdir and read (rename/delete). Skip it instead of crashing the dev server. */
+function readPageSpec(root: string, pagesDir: string, absFile: string, slug: string): PageSpec | null {
+  try {
+    if (!existsSync(absFile)) return null;
+    return specForAbsFile(root, pagesDir, absFile, slug);
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === "ENOENT") return null;
+    throw e;
+  }
+}
+
 function discoverPageEntries(root: string, pagesDir: string): PageSpec[] {
   const absDir = path.resolve(root, pagesDir);
   if (!existsSync(absDir) || !statSync(absDir).isDirectory()) return [];
@@ -80,13 +91,15 @@ function discoverPageEntries(root: string, pagesDir: string): PageSpec[] {
     if (ent.name === META_TS || ent.name === META_JS) continue;
     if (ent.isFile() && isPageFile(ent.name)) {
       const slug = ent.name.replace(/\.(tsx|jsx)$/i, "");
-      specs.push(specForAbsFile(root, pagesDir, path.join(absDir, ent.name), slug));
+      const spec = readPageSpec(root, pagesDir, path.join(absDir, ent.name), slug);
+      if (spec) specs.push(spec);
       continue;
     }
     if (ent.isDirectory()) {
       const idx = indexInDir(path.join(absDir, ent.name));
       if (!idx) continue;
-      specs.push(specForAbsFile(root, pagesDir, path.join(absDir, ent.name, idx), ent.name));
+      const spec = readPageSpec(root, pagesDir, path.join(absDir, ent.name, idx), ent.name);
+      if (spec) specs.push(spec);
     }
   }
   return specs;
