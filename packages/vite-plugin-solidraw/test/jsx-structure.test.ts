@@ -135,7 +135,7 @@ test("wrapJsxChildrenInGroup then unwrapJsxGroup by stableId", () => {
 });
 
 test("wrapJsxChildrenInGroup on full showcase file with high stable ids", () => {
-  const showcasePath = path.resolve(import.meta.dirname, "../../../examples/basic/src/Showcase.tsx");
+  const showcasePath = path.resolve(import.meta.dirname, "../../../examples/basic/components/Showcase.tsx");
   let src = readFileSync(showcasePath, "utf8");
   src = src.replace(
     "    </frame>",

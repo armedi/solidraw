@@ -1,3 +1,8 @@
+/**
+ * SoliDraw JSX tags (`rect`, `text`, `frame`, …).
+ * Apps pick this up with `/// <reference types="vite-plugin-solidraw/jsx" />`
+ * (see `examples/basic/solidraw-env.d.ts`). The map is not copied into user projects.
+ */
 import "solid-js";
 
 type SolidrawStyleColor =

@@ -1,4 +1,5 @@
-import Badge from "../src/Badge";
+/** Written over `examples/basic/pages/canvas.tsx` by e2e/toplevel.spec.ts; this import is relative to that page. */
+import Badge from "../components/Badge";
 
 /** Scene with page-level shapes and a nested frame (see e2e/toplevel.spec.ts). */
 export default function App() {

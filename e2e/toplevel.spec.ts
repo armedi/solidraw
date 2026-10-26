@@ -1,11 +1,13 @@
 import { expect, test } from "@playwright/test";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import {
   APP, ARTIFACTS, center, expectNoReload, expectParses, expectSettled, ids, openEditor, read, save, shapes,
 } from "./helpers.ts";
 
-const TOP_LEVEL = read(path.join(path.dirname(APP), "../src/TopLevelApp.tsx"));
-const FRAMELESS = read(path.join(path.dirname(APP), "../src/FramelessApp.tsx"));
+const SCENE_FIXTURES = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "fixtures/scene");
+const TOP_LEVEL = read(path.join(SCENE_FIXTURES, "TopLevelApp.tsx"));
+const FRAMELESS = read(path.join(SCENE_FIXTURES, "FramelessApp.tsx"));
 let appOriginal = "";
 
 test.beforeAll(() => {

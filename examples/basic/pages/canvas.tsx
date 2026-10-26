@@ -1,7 +1,7 @@
 /** @solidraw-page-id solidraw-e2e000000000001 */
-import Badge from "../src/Badge";
-import Counter from "../src/Counter";
-import Showcase from "../src/Showcase";
+import Badge from "../components/Badge";
+import Counter from "../components/Counter";
+import Showcase from "../components/Showcase";
 
 /** E2E baseline for pages/canvas.tsx — not loaded by the app. */
 export default function CanvasPage() {

@@ -1,4 +1,4 @@
-/** Frameless entry: every shape lives at page level. */
+/** Written over `examples/basic/pages/canvas.tsx` by e2e/toplevel.spec.ts. Frameless entry: every shape lives at page level. */
 export default function App() {
   return (
     <>
