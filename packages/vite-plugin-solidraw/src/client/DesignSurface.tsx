@@ -198,13 +198,15 @@ export function DesignSurface({ options }: { options: SolidrawClientOptions }) {
     });
 
     const win = window as unknown as Record<string, unknown>;
-    const loadLatestScene = (cb: (Scene: () => unknown) => void) => {
+    const loadLatestScene = (cb: (Scene: () => unknown) => void, cacheBust?: number) => {
       const rel = sceneEntryRelRef.current;
-      // Import the same URL Vite hot-updates. A cache-busted `?t=` import is a
-      // second module instance; remounting it detaches solid-refresh from the
-      // scene, so the next disk edit never reaches the canvas.
+      // Entry-file HMR must import the same URL Vite hot-updates. A cache-busted
+      // `?t=` import is a second module instance; remounting it detaches
+      // solid-refresh, so the next disk edit never reaches the canvas.
+      // Child-file structural refreshes pass a cache bust so the page reimports
+      // the updated module from disk.
       if (rel && options.pages) {
-        void loadPageScene(rel)
+        void loadPageScene(rel, cacheBust)
           .then((Scene) => cb(Scene))
           .catch((e) => {
             console.error("[solidraw] scene reload failed", e);
@@ -213,7 +215,7 @@ export function DesignSurface({ options }: { options: SolidrawClientOptions }) {
         return;
       }
       if (options.loadScene) {
-        void options.loadScene()
+        void options.loadScene(cacheBust)
           .then((mod) => cb((mod as { default: () => unknown }).default))
           .catch((e) => {
             console.error("[solidraw] scene reload failed", e);
@@ -261,7 +263,7 @@ export function DesignSurface({ options }: { options: SolidrawClientOptions }) {
       }
       childStructuralTimer = null;
       metrics.pendingStructuralRefreshTs = null;
-      loadLatestScene((Scene) => hotRefreshEntryScene(() => Scene, entryHotRefreshOpts()));
+      loadLatestScene((Scene) => hotRefreshEntryScene(() => Scene, entryHotRefreshOpts()), Date.now());
       commitStructuralRemovals();
       clearCanvasOrderSnapshot();
     };
