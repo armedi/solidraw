@@ -1,1 +1,1 @@
-/// <reference types="vite-plugin-solidraw/jsx" />
+/// <reference types="solidraw/jsx" />

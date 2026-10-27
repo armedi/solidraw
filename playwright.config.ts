@@ -15,9 +15,8 @@ export default defineConfig({
     viewport: { width: 1400, height: 900 },
     headless: true,
   },
-  globalTeardown: "./e2e/global-teardown.ts",
   webServer: {
-    command: `pnpm build && pnpm --filter @solidraw/example-basic exec vite --port ${PORT} --strictPort`,
+    command: `pnpm build && pnpm --filter @solidraw/example-basic exec solidraw --port ${PORT}`,
     url: `http://localhost:${PORT}/`,
     reuseExistingServer: false,
     stdout: "pipe",

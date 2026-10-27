@@ -63,6 +63,7 @@ describe("applyPageOrder", () => {
 describe("setPageOrderInMetaSource", () => {
   it("rewrites the order array preserving recast formatting", () => {
     const src = defaultPagesMetaSource(["welcome", "canvas"]);
+    expect(src).toContain('import type { PagesMeta } from "solidraw"');
     const out = setPageOrderInMetaSource(src, ["canvas", "welcome", "nested"]);
     expect(out.ok).toBe(true);
     if (!out.ok) return;

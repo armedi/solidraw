@@ -70,7 +70,7 @@ export function readPagesMetaFromSource(source: string): PagesMetaParse {
 
 export function defaultPagesMetaSource(order: string[]): string {
   const lines = order.map((s) => `  ${JSON.stringify(s)},`).join("\n");
-  return `import type { PagesMeta } from "vite-plugin-solidraw";
+  return `import type { PagesMeta } from "solidraw";
 
 export default {
   order: [

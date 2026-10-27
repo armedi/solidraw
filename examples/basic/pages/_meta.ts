@@ -1,4 +1,4 @@
-import type { PagesMeta } from "vite-plugin-solidraw";
+import type { PagesMeta } from "solidraw";
 
 export default {
   order: ["welcome", "canvas", "nested"],

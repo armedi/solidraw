@@ -4,11 +4,11 @@
   "type": "module",
   "packageManager": "pnpm@10.33.4",
   "scripts": {
-    "build": "pnpm --filter vite-plugin-solidraw build",
-    "dev": "pnpm build && pnpm --filter @solidraw/example-basic dev",
+    "build": "pnpm --filter solidraw build",
+    "dev": "pnpm build && sh -c 'pnpm --filter vite-plugin-solidraw build:watch & exec pnpm --filter @solidraw/example-basic dev'",
     "test": "vitest run",
     "test:e2e": "pnpm build && playwright test",
-    "typecheck": "pnpm -r typecheck"
+    "typecheck": "pnpm build && pnpm -r typecheck"
   },
   "devDependencies": {
     "@babel/parser": "7.28.4",

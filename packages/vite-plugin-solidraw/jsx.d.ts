@@ -1,7 +1,9 @@
 /**
  * SoliDraw JSX tags (`rect`, `text`, `frame`, …).
- * Apps pick this up with `/// <reference types="vite-plugin-solidraw/jsx" />`
- * (see `examples/basic/solidraw-env.d.ts`). The map is not copied into user projects.
+ *
+ * Source of truth for the intrinsic map. App projects reference the CLI
+ * re-export (`/// <reference types="solidraw/jsx" />`), which is copied from
+ * this file. `vite-plugin-solidraw/jsx` stays available for the plugin package.
  */
 import "solid-js";
 
