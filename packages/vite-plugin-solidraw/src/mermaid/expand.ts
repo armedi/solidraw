@@ -48,7 +48,11 @@ function nodeSourceId(node: SolidrawNode): string {
 
 function instantiate(part: MermaidPart, file: string, sourceId: string, instanceKey: string, nodes: Map<string, SolidrawNode>): SolidrawNode {
   const id = `${sourceId}.${part.id}`;
+  const carried = part.props.meta;
   const meta: Record<string, string | number | boolean> = {
+    ...(carried && typeof carried === "object" && !Array.isArray(carried)
+      ? (carried as Record<string, string | number | boolean>)
+      : {}),
     solidrawMermaidPart: true,
     solidrawMermaidParent: instanceKey,
   };

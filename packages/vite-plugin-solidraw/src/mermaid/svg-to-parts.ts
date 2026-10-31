@@ -57,6 +57,10 @@ type Draft = {
   end?: Pt;
   worldPoints?: Pt[];
   kind: "frame" | "node" | "arrow" | "line" | "draw" | "text" | "note";
+  /** Decorative overlaps (venn, pie) are allowed. Diagram nodes are not. */
+  allowOverlap?: boolean;
+  /** Sequence messages already name both actors; keep Mermaid's endpoints. */
+  keepRoute?: boolean;
 };
 
 const IDM: Mat = { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 };
@@ -367,9 +371,13 @@ function paintOf(el: Element, rules: CssRule[]): Paint {
 function headFromMarker(url: string): string {
   if (!url || url === "none") return "none";
   const id = url.toLowerCase();
+  if (id.includes("onlyone") || id.includes("exactlyone")) return "bar";
+  if (id.includes("zeroorone")) return "dot";
+  if (id.includes("ormore") || id.includes("many")) return "arrow";
+  if (id.includes("extension") || id.includes("inheritance")) return "triangle";
+  if (id.includes("composition") || id.includes("aggregation") || id.includes("diamond")) return "diamond";
   if (id.includes("cross")) return "bar";
   if (id.includes("circle") || id.includes("dot") || id.includes("bullet")) return "dot";
-  if (id.includes("diamond") || id.includes("aggregation") || id.includes("composition")) return "diamond";
   return "arrow";
 }
 
@@ -396,7 +404,7 @@ function styleProps(paint: Paint, cls: string[], filled: boolean): Record<string
   };
 }
 
-function labelText(root: Element): string {
+function blockText(root: Element): string {
   const lines: string[] = [];
   const walk = (node: Node) => {
     if (node.nodeType === 3) {
@@ -409,15 +417,51 @@ function labelText(root: Element): string {
     if (node.nodeType !== 1) return;
     const el = node as Element;
     const tag = tagName(el);
-    if (tag === "style" || tag === "script") return;
+    if (tag === "style" || tag === "script" || tag === "title" || tag === "desc") return;
     const block = tag === "br" || tag === "p" || tag === "div" || tag === "tspan" || tag === "li";
     if (block && lines.length && lines[lines.length - 1] !== "") lines.push("");
     for (const c of el.childNodes) walk(c);
     if ((tag === "p" || tag === "div") && lines.length && lines[lines.length - 1] !== "") lines.push("");
   };
-  const label = root.querySelector(".nodeLabel, .edgeLabel, .sectionTitle, .messageText, .loopText, .noteText");
-  walk(label ?? root);
+  walk(root);
   return lines.map((l) => l.trim()).filter(Boolean).join("\n");
+}
+
+/** Class members and ER attributes live in sibling `.nodeLabel`s, not the title. */
+function compartmentText(root: Element): string | null {
+  const groups = [...root.querySelectorAll("g.label")];
+  if (groups.length < 2) return null;
+  const lines: string[] = [];
+  let pendingType = "";
+  for (const g of groups) {
+    const cls = classes(g).join(" ");
+    if (cls.includes("attribute-keys") || cls.includes("attribute-comment")) continue;
+    const text = blockText(g.querySelector(".nodeLabel") ?? g);
+    if (!text) continue;
+    if (cls.includes("attribute-type")) {
+      pendingType = text;
+      continue;
+    }
+    if (cls.includes("attribute-name")) {
+      lines.push(pendingType ? `${pendingType} ${text}` : text);
+      pendingType = "";
+      continue;
+    }
+    if (pendingType) {
+      lines.push(pendingType);
+      pendingType = "";
+    }
+    lines.push(text);
+  }
+  if (pendingType) lines.push(pendingType);
+  return lines.length ? lines.join("\n") : null;
+}
+
+function labelText(root: Element): string {
+  const compartments = compartmentText(root);
+  if (compartments) return compartments;
+  const label = root.querySelector(".nodeLabel, .edgeLabel, .sectionTitle, .messageText, .loopText, .noteText");
+  return blockText(label ?? root);
 }
 
 function localBox(el: Element): Box | null {
@@ -457,11 +501,15 @@ function localBox(el: Element): Box | null {
     return { x: num(el.getAttribute("x")), y: num(el.getAttribute("y")), w: num(el.getAttribute("width")), h: num(el.getAttribute("height")) };
   }
   if (tag === "text") {
-    const x = num(el.getAttribute("x"));
+    let x = num(el.getAttribute("x"));
     const y = num(el.getAttribute("y"));
     const size = 16;
-    const text = (el.textContent || "").trim();
+    const text = (el.textContent || "").replace(/\s+/g, " ").trim();
     const w = Math.max(8, text.length * size * 0.55);
+    const style = el.getAttribute("style") || "";
+    const anchor = el.getAttribute("text-anchor") || /text-anchor:\s*([\w-]+)/.exec(style)?.[1] || "";
+    if (anchor === "middle") x -= w / 2;
+    else if (anchor === "end") x -= w;
     return { x, y: y - size, w, h: size * 1.2 };
   }
   return null;
@@ -740,17 +788,261 @@ function bendOf(pts: Pt[]): number {
   return r2(cross);
 }
 
-function orthogonal(pts: Pt[]): boolean {
-  let orth = 0;
-  let diag = 0;
-  for (let i = 1; i < pts.length; i++) {
-    const dx = Math.abs(pts[i]!.x - pts[i - 1]!.x);
-    const dy = Math.abs(pts[i]!.y - pts[i - 1]!.y);
-    if (dx < 1.5 && dy < 1.5) continue;
-    if (dx < 2 || dy < 2) orth++;
-    else diag++;
+/** tldraw geo labels use size "s": 18px sans, 16px padding each side, line-height 1.35. */
+const LABEL_FONT = 18;
+const LABEL_PAD = 16;
+const LINE_H = LABEL_FONT * 1.35;
+
+let measureCanvas: HTMLCanvasElement | null = null;
+
+function textWidth(text: string): number {
+  if (typeof document !== "undefined") {
+    try {
+      measureCanvas ??= document.createElement("canvas");
+      const ctx = measureCanvas.getContext("2d");
+      if (ctx) {
+        ctx.font = `${LABEL_FONT}px tldraw_sans, sans-serif`;
+        const w = ctx.measureText(text).width;
+        if (w > 0) return w * 1.06;
+      }
+    } catch {
+      /* unit tests have no canvas */
+    }
   }
-  return orth >= 1 && diag === 0 && orth + diag >= 2;
+  return text.length * LABEL_FONT * 0.62;
+}
+
+function requiredLabelBox(text: string, tag: string): { w: number; h: number } {
+  const lines = text.split("\n").map((l) => l.trim()).filter(Boolean);
+  const use = lines.length ? lines : [text];
+  let maxW = 8;
+  for (const line of use) {
+    maxW = Math.max(maxW, textWidth(line));
+    for (const word of line.split(/\s+/)) if (word) maxW = Math.max(maxW, textWidth(word));
+  }
+  const extra = tag === "diamond" ? maxW * 0.2 : tag === "ellipse" || tag === "oval" ? maxW * 0.28 : tag === "hexagon" ? maxW * 0.16 : 4;
+  return {
+    w: Math.ceil(maxW + LABEL_PAD * 2 + extra),
+    h: Math.ceil(use.length * LINE_H + LABEL_PAD * 2 + (tag === "diamond" || tag === "ellipse" ? LINE_H * 0.45 : 8)),
+  };
+}
+
+function inflateBox(b: Box, p: number): Box {
+  return { x: b.x - p, y: b.y - p, w: b.w + p * 2, h: b.h + p * 2 };
+}
+
+function intersection(a: Box, b: Box): { ox: number; oy: number } | null {
+  const ox = Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x);
+  const oy = Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y);
+  if (ox <= 0 || oy <= 0) return null;
+  return { ox, oy };
+}
+
+function roleOf(d: Draft): string {
+  const meta = d.props.meta;
+  if (!meta || typeof meta !== "object") return "";
+  return String((meta as { solidrawMermaidRole?: string }).solidrawMermaidRole ?? "");
+}
+
+function translateDraft(d: Draft, dx: number, dy: number, arrows: Draft[]) {
+  const prev = { ...d.box };
+  d.box = { ...d.box, x: d.box.x + dx, y: d.box.y + dy };
+  d.bindBox = { ...d.box };
+  d.props.w = r2(d.box.w);
+  d.props.h = r2(d.box.h);
+  for (const arrow of arrows) {
+    if (arrow.start && distToRect(arrow.start, prev) <= 28) {
+      arrow.start = { x: arrow.start.x + dx, y: arrow.start.y + dy };
+    }
+    if (arrow.end && distToRect(arrow.end, prev) <= 28) {
+      arrow.end = { x: arrow.end.x + dx, y: arrow.end.y + dy };
+    }
+  }
+}
+
+function growToFit(d: Draft) {
+  if (!d.text || (d.kind !== "node" && d.kind !== "note")) return;
+  if (d.allowOverlap) return;
+  d.props.size = "s";
+  const need = requiredLabelBox(d.text, d.tag);
+  let nw = Math.max(d.box.w, need.w);
+  let nh = Math.max(d.box.h, need.h);
+  const nearlySquare = Math.abs(d.box.w - d.box.h) <= Math.max(d.box.w, d.box.h) * 0.2;
+  if ((d.tag === "ellipse" || d.tag === "diamond") && nearlySquare) {
+    const side = Math.max(nw, nh);
+    nw = side;
+    nh = side;
+  }
+  const cx = d.box.x + d.box.w / 2;
+  const cy = d.box.y + d.box.h / 2;
+  d.box = { x: cx - nw / 2, y: cy - nh / 2, w: nw, h: nh };
+  d.bindBox = { ...d.box };
+  d.props.w = r2(nw);
+  d.props.h = r2(nh);
+}
+
+function arrowLength(a: Draft): number {
+  if (!a.start || !a.end) return 0;
+  return Math.hypot(a.end.x - a.start.x, a.end.y - a.start.y);
+}
+
+function nearestNode(point: Pt, nodes: Draft[], maxDist: number): Draft | null {
+  let best: Draft | null = null;
+  let bestD = maxDist;
+  for (const n of nodes) {
+    const d = distToRect(point, n.box);
+    if (d < bestD) {
+      bestD = d;
+      best = n;
+    }
+  }
+  return best;
+}
+
+/** One arrow per connected node pair. Split ER/class segments share that pair. */
+function mergeRelationArrows(drafts: Draft[]) {
+  const nodes = drafts.filter((d) => d.kind === "node" || d.kind === "note");
+  const arrows = drafts.filter((d) => d.kind === "arrow" && d.start && d.end);
+  const groups = new Map<string, Draft[]>();
+  for (const arrow of arrows) {
+    const s = nearestNode(arrow.start!, nodes, 80);
+    const e = nearestNode(arrow.end!, nodes, 80);
+    if (!s || !e || s === e) continue;
+    const key = [s.id, e.id].sort().join("|");
+    const list = groups.get(key) ?? [];
+    list.push(arrow);
+    groups.set(key, list);
+  }
+  const drop = new Set<Draft>();
+  for (const list of groups.values()) {
+    if (list.length < 2) continue;
+    const labels = new Set(list.map((a) => (a.text || "").trim()).filter(Boolean));
+    // Two labeled transitions between the same states (start / done) are not one edge.
+    if (labels.size > 1) continue;
+    list.sort((a, b) => arrowLength(b) - arrowLength(a));
+    const keep = list[0]!;
+    for (const extra of list.slice(1)) {
+      if (extra.text && !keep.text) keep.text = extra.text;
+      for (const side of ["arrowheadStart", "arrowheadEnd"] as const) {
+        const cur = String(keep.props[side] ?? "none");
+        const nxt = String(extra.props[side] ?? "none");
+        if ((cur === "none" || cur === "") && nxt && nxt !== "none") keep.props[side] = nxt;
+      }
+      if (String(extra.props.dash) === "dashed" || String(extra.props.dash) === "dotted") keep.props.dash = extra.props.dash;
+      drop.add(extra);
+    }
+  }
+  if (!drop.size) return;
+  for (let i = drafts.length - 1; i >= 0; i--) if (drop.has(drafts[i]!)) drafts.splice(i, 1);
+}
+
+function dropDuplicateLabels(drafts: Draft[]) {
+  const hosts = drafts.filter((d) => d.text && (d.kind === "node" || d.kind === "note" || d.kind === "arrow"));
+  const drop = new Set<Draft>();
+  for (const text of drafts) {
+    if (text.kind !== "text" || !text.text) continue;
+    const label = text.text.trim();
+    const c = { x: text.box.x + text.box.w / 2, y: text.box.y + text.box.h / 2 };
+    const covered = hosts.some((host) => {
+      const lines = (host.text ?? "").split("\n").map((l) => l.trim());
+      if (!lines.includes(label) && host.text?.trim() !== label) return false;
+      return inside(c, host.box, 10) || distToRect(c, host.box) < 16;
+    });
+    if (covered) drop.add(text);
+  }
+  for (let i = drafts.length - 1; i >= 0; i--) if (drop.has(drafts[i]!)) drafts.splice(i, 1);
+}
+
+function layoutFixes(drafts: Draft[]) {
+  mergeRelationArrows(drafts);
+  for (const d of drafts) growToFit(d);
+  dropDuplicateLabels(drafts);
+
+  const nodes = drafts.filter((d) => roleOf(d) === "node" && !d.allowOverlap);
+  const frames = drafts.filter((d) => d.kind === "frame");
+  const arrows = drafts.filter((d) => d.kind === "arrow");
+  const home = new Map<Draft, Draft | null>();
+  for (const n of nodes) {
+    const c = { x: n.box.x + n.box.w / 2, y: n.box.y + n.box.h / 2 };
+    let best: Draft | null = null;
+    let area = Infinity;
+    for (const f of frames) {
+      if (!inside(c, f.box, 1)) continue;
+      const a = f.box.w * f.box.h;
+      if (a < area) {
+        area = a;
+        best = f;
+      }
+    }
+    home.set(n, best);
+  }
+
+  const pushApart = (a: Draft, b: Draft, hit: { ox: number; oy: number }) => {
+    const ac = { x: a.box.x + a.box.w / 2, y: a.box.y + a.box.h / 2 };
+    const bc = { x: b.box.x + b.box.w / 2, y: b.box.y + b.box.h / 2 };
+    const dx = bc.x - ac.x;
+    const dy = bc.y - ac.y;
+    if (hit.ox <= hit.oy) {
+      const push = hit.ox / 2 + 1;
+      const sign = dx >= 0 ? 1 : -1;
+      translateDraft(a, -sign * push, 0, arrows);
+      translateDraft(b, sign * push, 0, arrows);
+    } else {
+      const push = hit.oy / 2 + 1;
+      const sign = dy >= 0 ? 1 : -1;
+      translateDraft(a, 0, -sign * push, arrows);
+      translateDraft(b, 0, sign * push, arrows);
+    }
+  };
+
+  for (let iter = 0; iter < 50; iter++) {
+    let moved = false;
+    for (let i = 0; i < nodes.length; i++) {
+      for (let j = i + 1; j < nodes.length; j++) {
+        const a = nodes[i]!;
+        const b = nodes[j]!;
+        if (home.get(a) !== home.get(b)) continue;
+        const hit = intersection(inflateBox(a.box, 6), inflateBox(b.box, 6));
+        if (!hit) continue;
+        pushApart(a, b, hit);
+        moved = true;
+      }
+    }
+    for (const n of nodes) {
+      if (home.get(n)) continue;
+      for (const f of frames) {
+        const hit = intersection(inflateBox(n.box, 4), f.box);
+        if (!hit) continue;
+        const nc = { x: n.box.x + n.box.w / 2, y: n.box.y + n.box.h / 2 };
+        const fc = { x: f.box.x + f.box.w / 2, y: f.box.y + f.box.h / 2 };
+        const dx = nc.x - fc.x;
+        const dy = nc.y - fc.y;
+        if (hit.ox <= hit.oy) translateDraft(n, (dx >= 0 ? 1 : -1) * (hit.ox + 2), 0, arrows);
+        else translateDraft(n, 0, (dy >= 0 ? 1 : -1) * (hit.oy + 2), arrows);
+        moved = true;
+      }
+    }
+    if (!moved) break;
+  }
+
+  for (const f of frames) {
+    const kids = nodes.filter((n) => home.get(n) === f);
+    if (!kids.length) continue;
+    let minX = f.box.x;
+    let minY = f.box.y;
+    let maxX = f.box.x + f.box.w;
+    let maxY = f.box.y + f.box.h;
+    for (const k of kids) {
+      minX = Math.min(minX, k.box.x - 16);
+      minY = Math.min(minY, k.box.y - 28);
+      maxX = Math.max(maxX, k.box.x + k.box.w + 16);
+      maxY = Math.max(maxY, k.box.y + k.box.h + 16);
+    }
+    f.box = { x: minX, y: minY, w: Math.max(8, maxX - minX), h: Math.max(8, maxY - minY) };
+    f.bindBox = { ...f.box };
+    f.props.w = r2(f.box.w);
+    f.props.h = r2(f.box.h);
+  }
 }
 
 function distToRect(p: Pt, b: Box): number {
@@ -849,7 +1141,13 @@ export function svgToParts(svg: Element): MermaidPart[] {
       box,
       bindBox: { ...box },
       text: text || undefined,
-      props: { ...styleProps(paint, classes(shape), tag !== "line"), w: r2(box.w), h: r2(box.h) },
+      props: {
+        ...styleProps(paint, classes(shape), tag !== "line"),
+        w: r2(box.w),
+        h: r2(box.h),
+        size: "s",
+        meta: { solidrawMermaidRole: "node" },
+      },
       children: [],
       kind: "node",
     };
@@ -891,7 +1189,11 @@ export function svgToParts(svg: Element): MermaidPart[] {
     if (!box) continue;
     const name = labelText(cluster.querySelector(".cluster-label") ?? cluster);
     addFrame(cluster, box, name);
-    if (rect) markTree(rect);
+    // Inner/outer compartment rects are the frame body. Nested state nodes stay.
+    for (const r of cluster.querySelectorAll("rect, polygon")) {
+      if (insideNodeGroup(r)) continue;
+      markTree(r);
+    }
     const label = cluster.querySelector(".cluster-label");
     if (label) markTree(label);
   }
@@ -957,6 +1259,11 @@ export function svgToParts(svg: Element): MermaidPart[] {
   extractSequence(svg, rules, consumed, drafts, stable, addNode, markTree);
   extractGeneric(svg, rules, consumed, drafts, () => `g_${seq++}`, stable);
 
+  cullOutside(drafts, svg);
+  // Gantt geometry is sized for ~11px labels. tldraw text starts at 18px, so scale the chart up.
+  if (svg.querySelector("rect.task")) scaleDrafts(drafts, 2);
+  liftTextOffNodes(drafts);
+  layoutFixes(drafts);
   bindArrows(drafts);
   const vb = (svg.getAttribute("viewBox") || "").split(/[\s,]+/).map(Number);
   const ox = Number.isFinite(vb[0]) ? vb[0]! : 0;
@@ -974,6 +1281,74 @@ export function svgToParts(svg: Element): MermaidPart[] {
   };
   absorbText(holder);
   return holder.children.map((d) => finalize(d, 0, 0));
+}
+
+function overlapsBox(a: Box, b: Box) {
+  const ax2 = a.x + Math.max(a.w, 0.5);
+  const ay2 = a.y + Math.max(a.h, 0.5);
+  return ax2 >= b.x && a.x <= b.x + b.w && ay2 >= b.y && a.y <= b.y + b.h;
+}
+
+/** Drop geometry Mermaid parked far outside the diagram (gantt "today" on another year). */
+/** Move a caption that hangs into a shape fully outside that shape. Labels centered on a shape stay. */
+function scaleDrafts(drafts: Draft[], s: number) {
+  const sc = (p: Pt) => ({ x: p.x * s, y: p.y * s });
+  const sb = (b: Box): Box => ({ x: b.x * s, y: b.y * s, w: b.w * s, h: b.h * s });
+  for (const d of drafts) {
+    d.box = sb(d.box);
+    d.bindBox = sb(d.bindBox);
+    if (typeof d.props.w === "number") d.props.w = r2(d.box.w);
+    if (typeof d.props.h === "number") d.props.h = r2(d.box.h);
+    if (d.start) d.start = sc(d.start);
+    if (d.end) d.end = sc(d.end);
+    if (d.worldPoints) d.worldPoints = d.worldPoints.map(sc);
+  }
+}
+
+function liftTextOffNodes(drafts: Draft[]) {
+  const nodes = drafts.filter((d) => d.kind === "node" || d.kind === "frame");
+  for (const text of drafts) {
+    if (text.kind !== "text") continue;
+    for (let i = 0; i < 6; i++) {
+      const center = { x: text.box.x + text.box.w / 2, y: text.box.y + text.box.h / 2 };
+      const hit = nodes.find((n) => intersection(text.box, n.box) && !inside(center, n.box, 0));
+      if (!hit) break;
+      const overlap = intersection(text.box, hit.box);
+      if (!overlap) break;
+      const above = center.y < hit.box.y + hit.box.h / 2;
+      text.box = { ...text.box, y: text.box.y + (above ? -(overlap.oy + 4) : overlap.oy + 4) };
+    }
+  }
+}
+
+function cullOutside(drafts: Draft[], svg: Element) {
+  const vb = (svg.getAttribute("viewBox") || "").trim().split(/[\s,]+/).map(Number);
+  if (vb.length < 4 || !Number.isFinite(vb[2]) || !Number.isFinite(vb[3]) || vb[2]! <= 0 || vb[3]! <= 0) return;
+  const pad = Math.max(vb[2]!, vb[3]!, 80);
+  const bounds = { x: vb[0]! - pad, y: vb[1]! - pad, w: vb[2]! + pad * 2, h: vb[3]! + pad * 2 };
+  for (let i = drafts.length - 1; i >= 0; i--) {
+    const d = drafts[i]!;
+    const box = d.worldPoints?.length ? boxFromPoints(d.worldPoints) : d.box;
+    if (!overlapsBox(box, bounds)) drafts.splice(i, 1);
+  }
+}
+
+function underClass(el: Element, name: string) {
+  let n: Element | null = el;
+  while (n) {
+    if (classes(n).includes(name)) return true;
+    n = n.parentElement;
+  }
+  return false;
+}
+
+function insideNodeGroup(el: Element) {
+  let n: Element | null = el.parentElement;
+  while (n) {
+    if (classes(n).includes("node")) return true;
+    n = n.parentElement;
+  }
+  return false;
 }
 
 function shiftDraft(d: Draft, dx: number, dy: number) {
@@ -1019,10 +1394,16 @@ function makeConnector(el: Element, rules: CssRule[], id: string, preferArrow: b
     bindBox: boxFromPoints(pts),
     props: {
       ...styleProps(paint, cls, false),
-      kind: orthogonal(pts) ? "elbow" : "arc",
-      bend: orthogonal(pts) ? 0 : bendOf(pts),
-      arrowheadStart: headFromMarker(paint.markerStart),
-      arrowheadEnd: paint.markerEnd ? headFromMarker(paint.markerEnd) : "arrow",
+      kind: "arc",
+      bend: bendOf(pts),
+      arrowheadStart: paint.markerStart ? headFromMarker(paint.markerStart) : "none",
+      arrowheadEnd: paint.markerEnd
+        ? headFromMarker(paint.markerEnd)
+        : paint.markerStart
+          ? "none"
+          : preferArrow
+            ? "arrow"
+            : "none",
       labelPosition: 0.5,
     },
     children: [],
@@ -1032,6 +1413,7 @@ function makeConnector(el: Element, rules: CssRule[], id: string, preferArrow: b
     startBind: from ? `actor_${from}` : undefined,
     endBind: to ? `actor_${to}` : undefined,
     worldPoints: pts,
+    keepRoute: Boolean(from && to),
   };
 }
 
@@ -1139,7 +1521,17 @@ function extractSequence(
       if (wrap && tagName(wrap) === "g") markTree(wrap);
       markTree(el);
     });
-    for (const el of matches) markTree(el);
+    for (const el of matches) {
+      if (chosen.includes(el)) continue;
+      const wrap = el.parentElement;
+      const kids = wrap ? [...wrap.children] : [];
+      const onlyActor =
+        wrap &&
+        tagName(wrap) === "g" &&
+        kids.every((c) => c === el || tagName(c) === "text" || classes(c).some((k) => k.includes("actor")));
+      if (onlyActor && wrap) markTree(wrap);
+      else markTree(el);
+    }
     const m = worldMatrix(line);
     const wp = [
       apply(m, num(line.getAttribute("x1")), num(line.getAttribute("y1"))),
@@ -1246,15 +1638,32 @@ function extractGeneric(
       const vb = svg.getAttribute("viewBox") || "";
       const [, , vw, vh] = vb.split(/[\s,]+/).map(Number);
       if (tag === "rect" && vw && vh && box.w > vw * 0.98 && box.h > vh * 0.98 && !labelText(el)) return;
+      if (cls.includes("commit-label-bkg")) {
+        consumed.add(el);
+        return;
+      }
       const text = labelText(el);
+      if ((tag === "circle" || tag === "ellipse") && box.w < 5 && box.h < 5 && !text) {
+        consumed.add(el);
+        return;
+      }
       const shape = shapeTag(el, box);
+      const decorative = cls.some((c) => /venn|pie|radar|graticule|background|actor-\d|face/i.test(c));
+      const diagramNode = !decorative && cls.some((c) => c === "task" || c === "node" || c.includes("actor"));
       drafts.push({
         id: stable(el, nextId()),
         tag: shape,
         box,
         bindBox: box,
         text: text || undefined,
-        props: { ...styleProps(paint, cls, true), w: r2(box.w), h: r2(box.h) },
+        allowOverlap: decorative,
+        props: {
+          ...styleProps(paint, cls, true),
+          w: r2(box.w),
+          h: r2(box.h),
+          ...(text ? { size: "s" } : {}),
+          ...(diagramNode ? { meta: { solidrawMermaidRole: "node" } } : {}),
+        },
         children: [],
         kind: "node",
       });
@@ -1262,6 +1671,11 @@ function extractGeneric(
       return;
     }
     if (tag === "line" || tag === "polyline" || tag === "path") {
+      // d3 axis ticks and the domain stroke become heavy bars once mapped to tldraw strokes.
+      if (cls.includes("domain") || classes(el.parentElement ?? el).includes("tick")) {
+        consumed.add(el);
+        return;
+      }
       const d = el.getAttribute("d") || "";
       const localPts = tag === "line"
         ? [{ x: num(el.getAttribute("x1")), y: num(el.getAttribute("y1")) }, { x: num(el.getAttribute("x2")), y: num(el.getAttribute("y2")) }]
@@ -1275,6 +1689,8 @@ function extractGeneric(
       const filled = !!parseColor(paint.fill) && paint.opacity > 0.04;
       const marked = !!(paint.markerEnd || paint.markerStart);
       const band = cls.includes("link") || classes(el.parentElement ?? el).includes("link");
+      // Git branch curves are classed as arrows but have no head. Follow the path.
+      const curvedRoute = !marked && /[aqcs]/i.test(d) && pts.length > 4;
       if (band) {
         drafts.push(makeDraw(el, stable(el, nextId()), pts, paint, cls, closed));
         consumed.add(el);
@@ -1301,7 +1717,7 @@ function extractGeneric(
         } else {
           drafts.push(makeDraw(el, stable(el, nextId()), pts, paint, cls, true));
         }
-      } else if (marked || cls.some((c) => /arrow|edge|message/i.test(c))) {
+      } else if (!curvedRoute && (marked || cls.some((c) => /arrow|edge|message/i.test(c)))) {
         const conn = makeConnector(el, rules, stable(el, nextId()), true);
         if (conn) drafts.push(conn);
       } else {
@@ -1313,22 +1729,74 @@ function extractGeneric(
     if (tag === "text" || tag === "foreignobject") {
       const text = labelText(el);
       if (!text) return;
-      const box = worldBox(el);
+      if (underClass(el, "tick")) {
+        consumed.add(el);
+        return;
+      }
+      const local = localBox(el);
+      const m = worldMatrix(el);
+      let box = local ? transformBox(local, m) : worldBox(el);
       if (!box) return;
+      const measured = textWidth(text);
+      if (measured > box.w) {
+        const cx = box.x + box.w / 2;
+        box = { ...box, x: cx - measured / 2, w: measured };
+      }
+      const angle = Math.atan2(m.b, m.a);
+      const deg = (angle * 180) / Math.PI;
+      const props: Record<string, unknown> = {
+        color: nearestColor(paint.fill || paint.stroke, "black"),
+        font: "sans",
+        size: sizeFrom(paint, cls),
+        textAlign: "start",
+        autoSize: true,
+        w: r2(Math.max(box.w, measured)),
+      };
+      if (local && Math.abs(deg) > 2 && Math.abs(Math.abs(deg) - 180) > 2) {
+        let cx = apply(m, local.x + local.w / 2, local.y + local.h / 2).x;
+        let cy = apply(m, local.x + local.w / 2, local.y + local.h / 2).y;
+        for (const node of drafts) {
+          if (node.kind !== "node" || node.tag !== "ellipse") continue;
+          const nx = node.box.x + node.box.w / 2;
+          const ny = node.box.y + node.box.h / 2;
+          const dist = Math.hypot(cx - nx, cy - ny) || 0.01;
+          if (dist > 48) continue;
+          const need = node.box.w / 2 + Math.max(local.w, local.h) * 0.55 + 6;
+          if (dist >= need) continue;
+          cx = nx + ((cx - nx) / dist) * need;
+          cy = ny + ((cy - ny) / dist) * need;
+        }
+        box = { x: cx - local.w / 2, y: cy - local.h / 2, w: local.w, h: local.h };
+        props.rotation = r2(deg);
+        props.w = r2(local.w);
+      }
+      const chip = drafts.find((n) => {
+        if (n.kind !== "node" || n.text) return false;
+        if (n.box.h > 36 || n.box.w > measured * 2.4) return false;
+        return inside({ x: box.x + box.w / 2, y: box.y + box.h / 2 }, n.box, 10);
+      });
+      if (chip) {
+        chip.text = text;
+        chip.props.size = "s";
+        consumed.add(el);
+        return;
+      }
+      const crowded = drafts.some((n) => {
+        if (n.kind !== "text" || !n.text) return false;
+        const hit = intersection(inflateBox(n.box, 1), inflateBox(box, 1));
+        return !!hit && hit.ox > 2 && hit.oy > 2;
+      });
+      if (crowded) {
+        consumed.add(el);
+        return;
+      }
       drafts.push({
         id: stable(el, nextId()),
         tag: "text",
         box,
         bindBox: box,
         text,
-        props: {
-          color: nearestColor(paint.fill || paint.stroke, "black"),
-          font: "sans",
-          size: sizeFrom(paint, cls),
-          textAlign: "start",
-          autoSize: true,
-          w: r2(Math.max(box.w, text.length * 8)),
-        },
+        props,
         children: [],
         kind: "text",
       });
@@ -1339,34 +1807,90 @@ function extractGeneric(
 }
 
 function bindArrows(drafts: Draft[]) {
-  const nodes = drafts.filter((d) => d.kind === "node" || d.kind === "note");
+  const nodes = drafts.filter((d) => d.kind === "node" || d.kind === "note" || d.kind === "frame");
   const byId = new Map(drafts.map((d) => [d.id, d]));
+  const BIND_REACH = 28;
   for (const arrow of drafts) {
     if (arrow.kind !== "arrow" || !arrow.start || !arrow.end) continue;
-    const resolve = (bind: string | undefined, point: Pt) => {
+    const resolve = (bind: string | undefined, point: Pt): Draft | null => {
       if (bind) {
         const exact = byId.get(bind);
-        if (exact) return exact.id;
+        if (exact) return exact;
         const pref = drafts.filter((d) => d.id === bind || d.id.startsWith(`${bind}_`));
         if (pref.length) {
           pref.sort((a, b) => distToRect(point, a.bindBox) - distToRect(point, b.bindBox));
-          return pref[0]!.id;
+          return pref[0]!;
         }
       }
-      let best: Draft | null = null;
-      let bestD = 48;
-      for (const n of nodes) {
-        const d = distToRect(point, n.bindBox);
-        if (d < bestD) {
-          bestD = d;
-          best = n;
+      const pick = (pool: Draft[]) => {
+        let best: Draft | null = null;
+        let bestD = BIND_REACH;
+        let bestArea = Infinity;
+        for (const n of pool) {
+          const d = distToRect(point, n.box);
+          const area = n.box.w * n.box.h;
+          const better = d < bestD - 0.5 || (Math.abs(d - bestD) <= 0.5 && area < bestArea);
+          if (better) {
+            bestD = d;
+            bestArea = area;
+            best = n;
+          }
         }
-      }
-      return best?.id;
+        return best;
+      };
+      // A node on the route wins over the cluster frame that contains the route.
+      return pick(nodes.filter((n) => n.kind !== "frame")) ?? pick(nodes.filter((n) => n.kind === "frame"));
     };
-    arrow.startBind = resolve(arrow.startBind, arrow.start);
-    arrow.endBind = resolve(arrow.endBind, arrow.end);
+    const startNode = resolve(arrow.startBind, arrow.start);
+    const endNode = resolve(arrow.endBind, arrow.end);
+    arrow.startBind = startNode?.id;
+    arrow.endBind = endNode?.id;
+    if (!startNode || !endNode || startNode === endNode) continue;
+    if (arrow.keepRoute) {
+      const meta =
+        arrow.props.meta && typeof arrow.props.meta === "object"
+          ? { ...(arrow.props.meta as Record<string, number>) }
+          : {};
+      const put = (node: Draft, point: Pt, prefix: string) => {
+        meta[`solidrawAnchor${prefix}X`] = Math.round(((point.x - node.box.x) / Math.max(node.box.w, 1)) * 1000) / 1000;
+        meta[`solidrawAnchor${prefix}Y`] = Math.round(((point.y - node.box.y) / Math.max(node.box.h, 1)) * 1000) / 1000;
+      };
+      put(startNode, arrow.start, "Start");
+      put(endNode, arrow.end, "End");
+      arrow.props.meta = meta;
+      continue;
+    }
+    const sc = { x: startNode.box.x + startNode.box.w / 2, y: startNode.box.y + startNode.box.h / 2 };
+    const ec = { x: endNode.box.x + endNode.box.w / 2, y: endNode.box.y + endNode.box.h / 2 };
+    arrow.start = borderPoint(startNode.box, ec);
+    arrow.end = borderPoint(endNode.box, sc);
   }
+  const paired = new Map<string, Draft[]>();
+  for (const arrow of drafts) {
+    if (arrow.kind !== "arrow" || !arrow.text || !arrow.startBind || !arrow.endBind) continue;
+    const key = [arrow.startBind, arrow.endBind].sort().join("|");
+    const list = paired.get(key) ?? [];
+    list.push(arrow);
+    paired.set(key, list);
+  }
+  for (const list of paired.values()) {
+    if (list.length < 2) continue;
+    list.forEach((arrow, i) => {
+      arrow.props.labelPosition = list.length === 2 ? (i === 0 ? 0.35 : 0.65) : (i + 1) / (list.length + 1);
+    });
+  }
+}
+
+function borderPoint(box: Box, toward: Pt): Pt {
+  const cx = box.x + box.w / 2;
+  const cy = box.y + box.h / 2;
+  const dx = toward.x - cx;
+  const dy = toward.y - cy;
+  if (Math.abs(dx) < 0.01 && Math.abs(dy) < 0.01) return { x: r2(cx), y: r2(cy) };
+  const sx = dx !== 0 ? (box.w / 2) / Math.abs(dx) : Infinity;
+  const sy = dy !== 0 ? (box.h / 2) / Math.abs(dy) : Infinity;
+  const s = Math.min(sx, sy);
+  return { x: r2(cx + dx * s), y: r2(cy + dy * s) };
 }
 
 function nest(drafts: Draft[]): Draft[] {
@@ -1406,6 +1930,11 @@ function nest(drafts: Draft[]): Draft[] {
       }
     }
     if (container && container !== part) {
+      if (part.kind === "arrow" && part.start && part.end) {
+        const sIn = inside(part.start, container.box, 4);
+        const eIn = inside(part.end, container.box, 4);
+        if (sIn !== eIn) continue;
+      }
       container.children.push(part);
       placed.add(part);
     }
@@ -1430,6 +1959,11 @@ function absorbText(part: Draft) {
       if (n.text || !text.text) return false;
       if (!inside(c, n.box, 2)) return false;
       if (n.box.w * n.box.h > Math.max(1, text.box.w * text.box.h) * 12) return false;
+      // Wide bars (gantt tasks) are not label chips; leave tick labels as their own text.
+      if (text.text && n.box.w > textWidth(text.text) * 3) return false;
+      const inner = n.box.w - LABEL_PAD * 2;
+      const words = text.text.split(/\s+/);
+      if (words.some((word) => word && textWidth(word) > inner + 1)) return false;
       return true;
     });
     if (!host || !text.text) continue;

@@ -44,7 +44,15 @@ export default function DiagramsPage() {
 
       <mermaid x={40} y={780}>{`erDiagram
   USER ||--o{ ORDER : places
-  ORDER ||--|{ ITEM : contains`}</mermaid>
+  ORDER ||--|{ ITEM : contains
+  USER {
+    string name
+    int id
+  }
+  ORDER {
+    int id
+    string status
+  }`}</mermaid>
 
       <mermaid x={1100} y={780}>{`journey
   title My day

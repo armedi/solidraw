@@ -1,4 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
+import { createRequire } from "node:module";
+import { mkdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { registerExampleIsolation } from "./example-isolation.ts";
 import {
@@ -16,6 +18,9 @@ registerExampleIsolation();
 
 const FILE = path.resolve("examples/basic/pages/diagrams.tsx");
 const rootKey = (index: number) => `pages/diagrams.tsx#${index}`;
+const require = createRequire(path.resolve("packages/vite-plugin-solidraw/package.json"));
+const MERMAID_JS = require.resolve("mermaid/dist/mermaid.min.js");
+const COMPARE = path.join(ARTIFACTS, "mermaid-compare");
 
 type Part = {
   key: string;
@@ -24,6 +29,8 @@ type Part = {
   geo?: string;
   text: string;
   dash?: string;
+  kind?: string;
+  arrowheadStart?: string;
   arrowheadEnd?: string;
 };
 
@@ -53,6 +60,8 @@ async function readCanvas(page: Page): Promise<{ parts: Part[]; bindings: Bindin
         geo: s.props?.geo,
         text: textOf(s),
         dash: s.props?.dash,
+        kind: s.props?.kind,
+        arrowheadStart: s.props?.arrowheadStart,
         arrowheadEnd: s.props?.arrowheadEnd,
       });
     }
@@ -126,7 +135,7 @@ async function shoot(page: Page, index: number, name: string) {
 }
 
 test("mermaid diagrams render as native shapes", async ({ page }) => {
-  test.setTimeout(180_000);
+  test.setTimeout(300_000);
   await openEditor(page);
   await selectPageFromMenu(page, "Diagrams");
   await waitForDiagrams(page);
@@ -150,29 +159,41 @@ test("mermaid diagrams render as native shapes", async ({ page }) => {
   expect(hasText(seq, "User")).toBe(true);
   expect(hasText(seq, "Site")).toBe(true);
   expect(hasText(seq, "Request")).toBe(true);
+  expect(hasText(seq, "Response")).toBe(true);
+  expect(hasText(seq, "saved")).toBe(true);
   expect(arrowBetween(seq, bindings, "User", "Site")).toBe(true);
+  expect(arrowBetween(seq, bindings, "Site", "User")).toBe(true);
+  expect(seq.filter((p) => p.type === "arrow")).toHaveLength(2);
 
   const cls = owned(parts, 2);
   expect(hasText(cls, "Animal")).toBe(true);
-  expect(hasText(cls, "Dog")).toBe(true);
-  const classBound = bindings.filter((b) => cls.some((p) => p.key === b.from));
+  expect(hasText(cls, "+String name")).toBe(true);
+  expect(hasText(cls, "+eat()")).toBe(true);
+  expect(hasText(cls, "+bark()")).toBe(true);
   const classArrows = cls.filter((p) => p.type === "arrow");
-  expect(
-    arrowBetween(cls, bindings, "Animal", "Dog") || arrowBetween(cls, bindings, "Dog", "Animal"),
-    `parts=${cls.map((p) => p.type + ":" + p.text.slice(0, 24)).join(" | ")} bindings=${JSON.stringify(classBound)}`,
-  ).toBe(true);
+  expect(classArrows).toHaveLength(1);
+  expect(arrowBetween(cls, bindings, "Animal", "Dog") || arrowBetween(cls, bindings, "Dog", "Animal")).toBe(true);
+  const classHeads = [classArrows[0]?.arrowheadStart, classArrows[0]?.arrowheadEnd].filter((h) => h && h !== "none");
+  expect(classHeads).toHaveLength(1);
 
   const state = owned(parts, 3);
   expect(hasText(state, "Idle")).toBe(true);
-  expect(hasText(state, "Work") || hasText(state, "Busy")).toBe(true);
+  expect(hasText(state, "Busy")).toBe(true);
+  expect(hasText(state, "Work")).toBe(true);
+  expect(hasText(state, "start")).toBe(true);
+  expect(hasText(state, "done")).toBe(true);
   expect(state.some((p) => p.type === "arrow")).toBe(true);
   expect(bindings.some((b) => state.some((p) => p.key === b.from) && b.toText.includes("Idle"))).toBe(true);
 
   const er = owned(parts, 4);
   expect(hasText(er, "USER")).toBe(true);
+  expect(hasText(er, "string name")).toBe(true);
   expect(hasText(er, "ORDER")).toBe(true);
-  expect(er.some((p) => p.type === "arrow")).toBe(true);
-  expect(bindings.some((b) => er.some((p) => p.key === b.from))).toBe(true);
+  expect(hasText(er, "string status")).toBe(true);
+  expect(arrowBetween(er, bindings, "USER", "ORDER") || arrowBetween(er, bindings, "ORDER", "USER")).toBe(true);
+  expect(arrowBetween(er, bindings, "ORDER", "ITEM") || arrowBetween(er, bindings, "ITEM", "ORDER")).toBe(true);
+  const erArrows = er.filter((p) => p.type === "arrow");
+  expect(erArrows.length).toBe(2);
 
   expect(hasText(owned(parts, 5), "Coffee")).toBe(true);
   expect(hasText(owned(parts, 6), "Task A")).toBe(true);
@@ -240,6 +261,9 @@ test("mermaid diagrams render as native shapes", async ({ page }) => {
   expect(hasText(rail, "expr") || hasText(rail, "term") || rail.some((p) => p.type === "note" || p.type === "geo" || p.type === "text" || p.type === "line")).toBe(true);
   expect(hasText(owned(parts, 30), "Remove me")).toBe(true);
 
+  const violations = await diagramQuality(page);
+  expect(violations, violations.join("\n")).toEqual([]);
+
   const names = [
     "flowchart", "sequence", "class", "state", "er", "journey", "gantt", "pie", "quadrant",
     "requirement", "git", "c4", "mindmap", "timeline", "sankey", "xychart", "block", "packet",
@@ -247,7 +271,113 @@ test("mermaid diagrams render as native shapes", async ({ page }) => {
     "treeview", "eventmodeling", "cynefin", "railroad", "delete-me",
   ];
   for (let i = 0; i < names.length; i++) await shoot(page, i, names[i]!);
+  await saveSideBySides(page, names, read(FILE));
 });
+
+async function diagramQuality(page: Page): Promise<string[]> {
+  return page.evaluate(async () => {
+    const fonts = (document as Document & { fonts?: { ready: Promise<unknown> } }).fonts;
+    if (fonts?.ready) await fonts.ready;
+    const ed = (window as any).__solidrawEditor;
+    const textOf = (s: any) => {
+      if (!s) return "";
+      if (typeof s.props?.text === "string" && s.props.text) return s.props.text;
+      if (typeof s.props?.name === "string" && s.props.name) return s.props.name;
+      const rt = s.props?.richText;
+      if (!rt?.content) return "";
+      return rt.content.map((b: any) => (b.content ?? []).map((c: any) => c.text ?? "").join("")).join("\n");
+    };
+    const canvas = document.createElement("canvas");
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return ["no canvas"];
+    ctx.font = "18px tldraw_sans, sans-serif";
+    const shapes = ed.getCurrentPageShapes().filter((s: any) => String(s.meta?.solidrawKey ?? "").startsWith("pages/diagrams.tsx#"));
+    const violations: string[] = [];
+    for (const s of shapes) {
+      if (s.type !== "geo" && s.type !== "note") continue;
+      const text = textOf(s);
+      if (!text) continue;
+      const inner = Number(s.props.w) - 32;
+      for (const line of String(text).split("\n")) {
+        for (const word of line.split(/\s+/)) {
+          if (!word) continue;
+          const w = ctx.measureText(word).width;
+          if (w > inner + 1) violations.push(`wrap ${s.meta.solidrawKey} "${word}" needs ${w.toFixed(0)}px in ${inner.toFixed(0)}px`);
+        }
+      }
+    }
+    const nodes = shapes.filter((s: any) => s.type === "geo" && s.meta?.solidrawMermaidRole === "node");
+    for (let i = 0; i < nodes.length; i++) {
+      for (let j = i + 1; j < nodes.length; j++) {
+        if (nodes[i].parentId !== nodes[j].parentId) continue;
+        const A = ed.getShapePageBounds(nodes[i].id);
+        const B = ed.getShapePageBounds(nodes[j].id);
+        if (!A || !B) continue;
+        const ox = Math.min(A.maxX, B.maxX) - Math.max(A.x, B.x);
+        const oy = Math.min(A.maxY, B.maxY) - Math.max(A.y, B.y);
+        if (ox > 2 && oy > 2) {
+          violations.push(`overlap ${nodes[i].meta.solidrawKey} × ${nodes[j].meta.solidrawKey} (${ox.toFixed(0)}×${oy.toFixed(0)})`);
+        }
+      }
+    }
+    for (const s of shapes) {
+      if (s.type !== "arrow") continue;
+      if (s.props?.kind === "elbow") violations.push(`elbow ${s.meta.solidrawKey}`);
+      if (!s.meta?.solidrawBindStart || !s.meta?.solidrawBindEnd) continue;
+      const terms = new Set(ed.getBindingsFromShape(s.id, "arrow").map((b: any) => b.props.terminal));
+      if (!terms.has("start") || !terms.has("end")) violations.push(`unbound ${s.meta.solidrawKey}`);
+    }
+    return violations;
+  });
+}
+
+function diagramSources(src: string): string[] {
+  return [...src.matchAll(/<mermaid\b[^>]*>\{`([\s\S]*?)`\}<\/mermaid>/g)].map((m) => m[1]!);
+}
+
+async function saveSideBySides(page: Page, names: string[], src: string) {
+  mkdirSync(COMPARE, { recursive: true });
+  const sources = diagramSources(src);
+  expect(sources.length).toBe(names.length);
+  const mermaidPage = await page.context().newPage();
+  await mermaidPage.setViewportSize({ width: 900, height: 700 });
+  await mermaidPage.setContent("<!doctype html><body style='margin:0;background:#fff'></body>");
+  await mermaidPage.addScriptTag({ path: MERMAID_JS });
+  await mermaidPage.evaluate(() => (window as any).mermaid.initialize({ startOnLoad: false, securityLevel: "loose", fontFamily: "sans-serif" }));
+  const comparePage = await page.context().newPage();
+  await comparePage.setViewportSize({ width: 1500, height: 860 });
+  for (let i = 0; i < names.length; i++) {
+    const name = names[i]!;
+    await mermaidPage.evaluate(async (code) => {
+      const id = "cmp" + Math.random().toString(36).slice(2);
+      try {
+        const { svg } = await (window as any).mermaid.render(id, code);
+        document.body.innerHTML = `<div id="shot" style="display:inline-block;background:#fff;padding:16px">${svg}</div>`;
+      } catch (err) {
+        document.body.innerHTML = `<div id="shot" style="padding:16px;color:#900;font:16px sans-serif">${String(err)}</div>`;
+      }
+    }, sources[i]);
+    await mermaidPage.locator("#shot").screenshot({ path: path.join(COMPARE, `${name}-mermaid.png`) });
+    const left = readFileSync(path.join(COMPARE, `${name}-mermaid.png`)).toString("base64");
+    const right = readFileSync(path.join(ARTIFACTS, `mermaid-${name}.png`)).toString("base64");
+    await comparePage.setContent(`<!doctype html>
+      <body style="margin:0;background:#f4f4f4;font-family:sans-serif">
+        <div style="display:flex;gap:12px;padding:12px;align-items:flex-start">
+          <figure style="margin:0;background:#fff;padding:8px">
+            <figcaption style="font-weight:700;margin-bottom:8px">Mermaid</figcaption>
+            <img alt="Mermaid ${name}" style="max-width:700px;height:auto" src="data:image/png;base64,${left}" />
+          </figure>
+          <figure style="margin:0;background:#fff;padding:8px">
+            <figcaption style="font-weight:700;margin-bottom:8px">SoliDraw</figcaption>
+            <img alt="SoliDraw ${name}" style="max-width:700px;height:auto" src="data:image/png;base64,${right}" />
+          </figure>
+        </div>
+      </body>`);
+    await comparePage.screenshot({ path: path.join(COMPARE, `${name}-side-by-side.png`), fullPage: true });
+  }
+  await mermaidPage.close();
+  await comparePage.close();
+}
 
 test("editing mermaid source hot-updates shapes in place", async ({ page }) => {
   await openEditor(page);

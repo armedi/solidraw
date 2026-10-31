@@ -57,7 +57,7 @@ Code → canvas creates tldraw arrow **bindings**. Canvas → code: rebinding wr
 
 **Canvas → code.** The generated shapes are one computed unit. Dragging the diagram writes `x` and `y` (and `rotation` / `opacity` when those change) onto the `<mermaid>` tag. Individual nodes, arrows, and labels are not written back — moving, resizing, restyling, or deleting one of them is ignored or blocked. Deleting the whole diagram removes the `<mermaid>` element. Editing the diagram text in the file hot-updates the canvas; unchanged Mermaid node ids keep their tldraw shape ids.
 
-Arrow edges are tldraw arrows **bound** to the shapes they connect. Orthogonal connectors use elbow arrows; curves use an arc bend. Subgraphs and other clusters become frames. Colors, dashes, and arrowheads map onto the nearest tldraw style. Complex silhouettes (pie slices, sankey bands, radar polygons) become `draw` shapes. ZenUML is not included — it ships as a separate Mermaid plugin.
+Arrow edges are tldraw arrows **bound** to the shapes they connect. The route is a straight or curved arc matching Mermaid's bend, with a head only where Mermaid drew one. Sequence messages stay on the lifeline instead of jumping to the actor boxes. Marker-less curves (git branches) follow the path as lines. Node boxes grow so each label line fits tldraw's font, and nodes that would collide are pushed apart. Class members, state children, and ER attributes are stacked in the node or its frame. Subgraphs and other clusters become frames. Colors, dashes, and arrowheads map onto the nearest tldraw style. Complex silhouettes (pie slices, sankey bands, radar polygons) become `draw` shapes. ZenUML is not included — it ships as a separate Mermaid plugin.
 
 ### Assets
 
