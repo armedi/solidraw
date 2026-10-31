@@ -28,6 +28,7 @@ import {
 import { shapeToPatchProps, tagForNewShape } from "./shape-patch.ts";
 
 export function metaFromShape(meta: Record<string, unknown> | undefined): (SolidrawSource & { key: string }) | undefined {
+  if (meta?.solidrawMermaidPart === true) return undefined;
   const key = meta?.solidrawKey;
   if (typeof key !== "string" || !key) return undefined;
   const fromKey = key.includes("#") ? key.slice(key.indexOf("#") + 1) : "";
@@ -69,7 +70,23 @@ const GEO_JSX_PROPS = new Set([
   "richText",
 ]);
 
+function isMermaidPart(meta: TLShape["meta"] | undefined) {
+  return meta?.solidrawMermaidPart === true;
+}
+
+function isMermaidGroup(shape: TLShape | undefined) {
+  return shape?.meta?.solidrawTag === "mermaid";
+}
+
 function filterPatchProps(shape: TLShape, changed: PatchProps): PatchProps {
+  if (isMermaidPart(shape.meta)) return {};
+  if (isMermaidGroup(shape)) {
+    const out: PatchProps = {};
+    for (const key of ["x", "y", "rotation", "opacity"] as const) {
+      if (changed[key] !== undefined) out[key] = changed[key];
+    }
+    return out;
+  }
   if (shape.type === "geo" || shape.type === "solidraw-rect") {
     const out: PatchProps = {};
     for (const [k, v] of Object.entries(changed)) if (GEO_JSX_PROPS.has(k)) out[k] = v;
@@ -377,8 +394,37 @@ export function wireCanvasToCode(editor: Editor, entryFile: string | null) {
     }
   });
 
+  const deletingMermaid = new Set<TLShapeId>();
+
+  editor.sideEffects.registerBeforeChangeHandler("instance_page_state", (prev, next, source) => {
+    if (bypassCanvasSync || !isUserEdit(source)) return next;
+    const ids = next.selectedShapeIds;
+    if (!ids?.length) return next;
+    const kept: TLShapeId[] = [];
+    const groups: TLShapeId[] = [];
+    let changed = false;
+    for (const id of ids) {
+      const shape = editor.getShape(id);
+      if (!shape || !isMermaidPart(shape.meta)) {
+        kept.push(id);
+        continue;
+      }
+      changed = true;
+      let cursor = editor.getShape(shape.parentId);
+      while (cursor && !isMermaidGroup(cursor)) {
+        if (String(cursor.parentId) === String(editor.getCurrentPageId())) break;
+        cursor = editor.getShape(cursor.parentId);
+      }
+      if (cursor && isMermaidGroup(cursor)) groups.push(cursor.id);
+    }
+    if (!changed) return next;
+    const selectedShapeIds = [...kept, ...groups.filter((id, i) => groups.indexOf(id) === i && !kept.includes(id))];
+    return { ...next, selectedShapeIds };
+  });
+
   editor.sideEffects.registerBeforeChangeHandler("shape", (prev, next, source) => {
     if (bypassCanvasSync || !isUserEdit(source)) return next;
+    if (isMermaidPart(next.meta)) return prev;
     const src = metaFromShape(next.meta);
     if (src && !patches.has(next.id)) patches.set(next.id, { source: src, original: shapeToPatchProps(prev, editor) });
     if (src && prev.parentId !== next.parentId && !reparents.has(next.id)) {
@@ -433,7 +479,28 @@ export function wireCanvasToCode(editor: Editor, entryFile: string | null) {
   editor.sideEffects.registerBeforeDeleteHandler("shape", (shape, source) => {
     if (bypassCanvasSync || !isUserEdit(source)) return;
     if (creates.delete(shape.id)) return;
+    if (isMermaidPart(shape.meta)) {
+      const parent = editor.getShape(shape.parentId);
+      if (parent && (deletingMermaid.has(parent.id) || editor.getSelectedShapeIds().includes(parent.id))) return;
+      let cursor = parent;
+      while (cursor) {
+        if (isMermaidGroup(cursor) && (deletingMermaid.has(cursor.id) || editor.getSelectedShapeIds().includes(cursor.id))) return;
+        if (String(cursor.parentId) === String(editor.getCurrentPageId())) break;
+        cursor = editor.getShape(cursor.parentId);
+      }
+      return false;
+    }
     const src = metaFromShape(shape.meta);
+    if (isMermaidGroup(shape) && src) {
+      deletingMermaid.add(shape.id);
+      queueMicrotask(() => deletingMermaid.delete(shape.id));
+      if (src.stableId) {
+        deletes.set(shape.id, src);
+        patches.delete(shape.id);
+        schedule(0);
+      }
+      return;
+    }
     if (shape.type === "group" && src) {
       pendingUnwrap.set(shape.id, src);
       patches.delete(shape.id);
@@ -448,18 +515,36 @@ export function wireCanvasToCode(editor: Editor, entryFile: string | null) {
   });
 
   const scheduleArrowBindingFlush = () => schedule(150);
+  const mermaidGroupSelected = (shapeId: TLShapeId) => {
+    let cursor = editor.getShape(shapeId);
+    while (cursor) {
+      if (isMermaidGroup(cursor) && (deletingMermaid.has(cursor.id) || editor.getSelectedShapeIds().includes(cursor.id))) return true;
+      if (String(cursor.parentId) === String(editor.getCurrentPageId())) break;
+      cursor = editor.getShape(cursor.parentId);
+    }
+    return false;
+  };
   editor.sideEffects.registerAfterCreateHandler("binding", (binding, source) => {
     if (!isUserEdit(source) || binding.type !== "arrow") return;
+    const arrow = editor.getShape(binding.fromId);
+    if (isMermaidPart(arrow?.meta)) return;
     bindingDirty.add(binding.fromId);
     scheduleArrowBindingFlush();
   });
   editor.sideEffects.registerBeforeDeleteHandler("binding", (binding, source) => {
     if (!isUserEdit(source) || binding.type !== "arrow") return;
+    const arrow = editor.getShape(binding.fromId);
+    if (arrow && isMermaidPart(arrow.meta)) {
+      if (!mermaidGroupSelected(arrow.id)) return false;
+      return;
+    }
     bindingDirty.add(binding.fromId);
     scheduleArrowBindingFlush();
   });
-  editor.sideEffects.registerBeforeChangeHandler("binding", (_prev, next, source) => {
+  editor.sideEffects.registerBeforeChangeHandler("binding", (prev, next, source) => {
     if (!isUserEdit(source) || next.type !== "arrow") return next;
+    const arrow = editor.getShape(next.fromId);
+    if (isMermaidPart(arrow?.meta)) return prev;
     bindingDirty.add(next.fromId);
     scheduleArrowBindingFlush();
     return next;

@@ -170,6 +170,13 @@ declare module "solid-js" {
       video: BoxProps & { src?: string; url?: string; altText?: string; playing?: boolean; autoplay?: boolean; time?: number };
       bookmark: BoxProps & { url?: string };
       embed: BoxProps & { url?: string };
+      /**
+       * Mermaid diagram, laid out by SoliDraw and drawn as native tldraw shapes.
+       * The diagram source is the child string (or `code`). `x`/`y` place the
+       * whole diagram. Canvas moves write `x`/`y` back; the generated shapes are
+       * one unit and are not written back individually.
+       */
+      mermaid: LayoutCommon & { code?: string; children?: unknown };
     }
   }
 }

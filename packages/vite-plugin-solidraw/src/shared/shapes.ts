@@ -68,6 +68,7 @@ export const LAYOUT_TAGS = new Set([
   "video",
   "bookmark",
   "embed",
+  "mermaid",
 ]);
 
 /** Shapes that may wrap layout children in JSX (tldraw parent containers). */
@@ -103,6 +104,7 @@ export function tagToTldrawType(tag: string): string | null {
   ) {
     return t;
   }
+  if (t === "mermaid") return "group";
   return null;
 }
 

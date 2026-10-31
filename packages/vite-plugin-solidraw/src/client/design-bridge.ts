@@ -10,6 +10,8 @@ export type SolidrawSource = {
   /** Structural element id (see server/ids.ts). */
   stableId: string;
   id?: string;
+  /** Canvas instance key (`file#stableId`), when known. */
+  key?: string;
 };
 
 export type StructureEditResult =
