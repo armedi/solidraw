@@ -61,6 +61,8 @@ type Draft = {
   allowOverlap?: boolean;
   /** Sequence messages already name both actors; keep Mermaid's endpoints. */
   keepRoute?: boolean;
+  /** Compartment rules, as offsets from the box center. */
+  dividerOffsets?: number[];
 };
 
 const IDM: Mat = { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 };
@@ -387,6 +389,56 @@ function sizeFrom(paint: Paint, cls: string[]): "s" | "m" | "l" | "xl" {
   if (paint.fontSize >= 18 || paint.strokeWidth >= 2.2) return "l";
   if (paint.fontSize <= 12) return "s";
   return "m";
+}
+
+/** ER and requirement diagrams paint the fill and the outline as two equal paths. */
+function mergeSiblingPaint(node: Element, shape: Element, paint: Paint, rules: CssRule[]): Paint {
+  const box = worldBox(shape);
+  if (!box) return paint;
+  const strokeOk = !!parseColor(paint.stroke) && paint.strokeWidth > 0;
+  const fillOk = !!parseColor(paint.fill) && (parseColor(paint.fill)?.a ?? 0) > 0.04;
+  if (strokeOk && fillOk) return paint;
+  let stroke = paint.stroke;
+  let strokeWidth = paint.strokeWidth;
+  let dash = paint.dash;
+  let fill = paint.fill;
+  for (const sib of node.querySelectorAll("path, rect, polygon, ellipse, circle")) {
+    if (sib === shape) continue;
+    const sb = worldBox(sib);
+    if (!sb || sb.w < 4 || sb.h < 4) continue;
+    if (Math.abs(sb.w - box.w) > 6 || Math.abs(sb.h - box.h) > 6) continue;
+    if (Math.abs(sb.x + sb.w / 2 - (box.x + box.w / 2)) > 6) continue;
+    if (Math.abs(sb.y + sb.h / 2 - (box.y + box.h / 2)) > 6) continue;
+    const sp = paintOf(sib, rules);
+    if (!strokeOk && parseColor(sp.stroke) && sp.strokeWidth > 0) {
+      stroke = sp.stroke;
+      strokeWidth = sp.strokeWidth;
+      dash = sp.dash;
+    }
+    if (!fillOk && parseColor(sp.fill) && (parseColor(sp.fill)?.a ?? 0) > 0.04) fill = sp.fill;
+    if (parseColor(stroke) && strokeWidth > 0 && parseColor(fill)) break;
+  }
+  return { ...paint, stroke, strokeWidth, dash, fill };
+}
+
+/** Horizontal rules Mermaid draws between a title and its attributes or members. */
+function compartmentDividerOffsets(node: Element, box: Box, rules: CssRule[]): number[] {
+  const cy = box.y + box.h / 2;
+  const seen = new Set<number>();
+  const offsets: number[] = [];
+  for (const el of node.querySelectorAll("path, line, rect")) {
+    const b = worldBox(el);
+    if (!b || b.w < box.w * 0.55 || b.h > 3) continue;
+    const paint = paintOf(el, rules);
+    if (!parseColor(paint.stroke) || paint.strokeWidth <= 0) continue;
+    const y = b.y + b.h / 2;
+    if (y <= box.y + 2 || y >= box.y + box.h - 2) continue;
+    const key = Math.round(y);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    offsets.push(y - cy);
+  }
+  return offsets;
 }
 
 function styleProps(paint: Paint, cls: string[], filled: boolean): Record<string, unknown> {
@@ -1043,6 +1095,54 @@ function layoutFixes(drafts: Draft[]) {
     f.props.w = r2(f.box.w);
     f.props.h = r2(f.box.h);
   }
+  addCompartmentDividers(drafts);
+}
+
+function addCompartmentDividers(drafts: Draft[]) {
+  const extra: Draft[] = [];
+  for (const d of drafts) {
+    if (!d.dividerOffsets?.length || !d.text?.includes("\n")) continue;
+    const lines = d.text.split("\n").map((l) => l.trim()).filter(Boolean);
+    if (lines.length < 2) continue;
+    const textH = lines.length * LINE_H;
+    const top = d.box.y + (d.box.h - textH) / 2;
+    const gaps: number[] = [];
+    for (let i = 1; i < lines.length; i++) gaps.push(top + i * LINE_H);
+    const cy = d.box.y + d.box.h / 2;
+    const used = new Set<number>();
+    let n = 0;
+    for (const offset of d.dividerOffsets) {
+      const y = cy + offset;
+      let best = gaps[0]!;
+      let bestD = Infinity;
+      for (const g of gaps) {
+        const dist = Math.abs(g - y);
+        if (dist < bestD) {
+          bestD = dist;
+          best = g;
+        }
+      }
+      const key = Math.round(best);
+      if (used.has(key)) continue;
+      used.add(key);
+      n += 1;
+      const yLine = r2(best);
+      extra.push({
+        id: `${d.id}_rule_${n}`,
+        tag: "line",
+        box: { x: d.box.x, y: yLine, w: d.box.w, h: 0 },
+        bindBox: { x: d.box.x, y: yLine, w: d.box.w, h: 0 },
+        props: { color: d.props.color ?? "black", dash: "solid", size: "s", spline: "line" },
+        children: [],
+        kind: "line",
+        worldPoints: [
+          { x: d.box.x, y: yLine },
+          { x: d.box.x + d.box.w, y: yLine },
+        ],
+      });
+    }
+  }
+  drafts.push(...extra);
 }
 
 function distToRect(p: Pt, b: Box): number {
@@ -1119,8 +1219,9 @@ export function svgToParts(svg: Element): MermaidPart[] {
     let box = worldBox(shape);
     if (!box || box.w < 4 || box.h < 4) box = boundsOf(el);
     if (!box || box.w < 1 || box.h < 1) return null;
-    const paint = paintOf(shape, rules);
+    const paint = mergeSiblingPaint(el, shape, paintOf(shape, rules), rules);
     const text = labelText(el);
+    const dividerOffsets = compartmentDividerOffsets(el, box, rules);
     let tag = shapeTag(shape, box);
     if (tagName(shape) === "path") {
       const local = pathPoints(shape.getAttribute("d") || "");
@@ -1146,10 +1247,15 @@ export function svgToParts(svg: Element): MermaidPart[] {
         w: r2(box.w),
         h: r2(box.h),
         size: "s",
-        meta: { solidrawMermaidRole: "node" },
+        meta: {
+          solidrawMermaidRole: "node",
+          ...(text.includes("\n") ? { solidrawMermaidCompartment: true } : {}),
+          ...(dividerOffsets.length ? { solidrawMermaidDividers: dividerOffsets.length } : {}),
+        },
       },
       children: [],
       kind: "node",
+      dividerOffsets: dividerOffsets.length ? dividerOffsets : undefined,
     };
     drafts.push(draft);
     markTree(el);

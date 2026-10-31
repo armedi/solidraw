@@ -179,6 +179,27 @@ describe("svgToParts", () => {
     expect(overlap(done!, later!)).toBe(false);
   });
 
+  it("keeps the outline and a title divider when fill and stroke are separate paths", () => {
+    const parts = partsOf(`<svg viewBox="0 0 160 140">
+      <g class="node" id="entity-USER-0">
+        <path fill="#ECECFF" stroke="none" d="M10,10 H130 V110 H10 Z"/>
+        <path fill="none" stroke="#9370DB" stroke-width="1.3" d="M10,10 H130 V110 H10 Z"/>
+        <path fill="none" stroke="#9370DB" stroke-width="1.3" d="M10,44 H130"/>
+        <g class="label"><span class="nodeLabel"><p>USER</p></span></g>
+        <g class="label attribute-type"><span class="nodeLabel"><p>string</p></span></g>
+        <g class="label attribute-name"><span class="nodeLabel"><p>name</p></span></g>
+      </g>
+    </svg>`);
+    const user = flat(parts).find((p) => p.text?.includes("USER"));
+    const rule = flat(parts).find((p) => p.tag === "line");
+    expect(user?.props.color).not.toBe("white");
+    expect(user?.props.color).toBe("violet");
+    expect(user?.text).toContain("string name");
+    expect(user?.props.meta).toMatchObject({ solidrawMermaidCompartment: true });
+    expect(rule?.props.color).toBe("violet");
+    expect((rule?.props.points as Array<{ y: number }> | undefined)?.length).toBe(2);
+  });
+
   it("puts a single head on a relation that only has a start marker", () => {
     const parts = partsOf(`<svg id="cls" viewBox="0 0 200 200">
       <g class="nodes">

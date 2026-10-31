@@ -321,6 +321,25 @@ async function diagramQuality(page: Page): Promise<string[]> {
       }
     }
     for (const s of shapes) {
+      if (s.type !== "geo" || !String(textOf(s)).includes("\n")) continue;
+      if (s.props?.color === "white") violations.push(`border ${s.meta.solidrawKey} has no visible stroke`);
+      const dividers = Number(s.meta?.solidrawMermaidDividers ?? 0);
+      if (!dividers) continue;
+      const b = ed.getShapePageBounds(s.id);
+      if (!b) continue;
+      const ruled = shapes.some((line: any) => {
+        if (line.type !== "line") return false;
+        const lb = ed.getShapePageBounds(line.id);
+        if (!lb) return false;
+        const midY = (lb.y + lb.maxY) / 2;
+        const spans = lb.w > b.w * 0.55;
+        const inside = midY > b.y + 4 && midY < b.maxY - 4;
+        const aligned = Math.abs((lb.x + lb.maxX) / 2 - (b.x + b.maxX) / 2) < b.w * 0.35;
+        return spans && inside && aligned;
+      });
+      if (!ruled) violations.push(`divider ${s.meta.solidrawKey}`);
+    }
+    for (const s of shapes) {
       if (s.type !== "arrow") continue;
       if (s.props?.kind === "elbow") violations.push(`elbow ${s.meta.solidrawKey}`);
       if (!s.meta?.solidrawBindStart || !s.meta?.solidrawBindEnd) continue;
