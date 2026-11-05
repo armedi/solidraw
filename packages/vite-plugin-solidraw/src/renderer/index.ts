@@ -9,6 +9,8 @@
  */
 import { createRenderer } from "solid-js/universal";
 import { getIndicesBetween, type Editor, type IndexKey, type TLShape, type TLShapeId } from "tldraw";
+import { syncMermaidArrowBindings } from "../mermaid/bindings.ts";
+import { setMermaidLayoutListener, syncMermaidSources } from "../mermaid/expand.ts";
 import { syncArrowBindings } from "./arrow-bindings.ts";
 import { ensureMediaAssetId } from "./media-asset.ts";
 import { shapeRecord as buildShapeRecord, signature } from "./shape-props.ts";
@@ -429,10 +431,12 @@ function flushBatch(reason: string) {
       if (insertedEntries.some((e) => tagToTldrawType(e.node.type) === "arrow")) {
         syncArrowBindings(editor, insertedEntries, keyToShapeId);
       }
+      syncMermaidArrowBindings(editor);
     }, { history: "ignore" });
   });
 
   emitStats(stats, reason);
+  syncMermaidSources(root);
 }
 
 /** Full-tree reconcile — fallback when solid-refresh invalidates a module. */
@@ -477,7 +481,7 @@ export function reconcile(reason = "manual", opts?: ReconcileOptions): Reconcile
   for (const entry of plan) {
     if (matched.has(entry)) continue;
     const prev = existing.get(entry.key);
-    if (typeOk(entry, prev) && prev!.meta?.solidrawSig === contentSignature(entry)) take(entry, prev!);
+    if (typeOk(entry, prev)) take(entry, prev!);
   }
 
   const keyToShapeId = new Map<string, TLShapeId>();
@@ -533,10 +537,12 @@ export function reconcile(reason = "manual", opts?: ReconcileOptions): Reconcile
         reorderShapeList(editor, ids, stats);
       }
       syncArrowBindings(editor, plan, keyToShapeId);
+      syncMermaidArrowBindings(editor);
     }, { history: "ignore" });
   });
 
   emitStats(stats, reason);
+  syncMermaidSources(container);
   return stats;
 }
 
@@ -585,6 +591,12 @@ export function syncLayoutOrderFromTree(reason = "hmr"): ReconcileStats | null {
   emitStats(stats, reason);
   return stats;
 }
+
+setMermaidLayoutListener(() => {
+  queueMicrotask(() => {
+    if (editorRef && container) reconcile("mermaid");
+  });
+});
 
 const runtime = createRenderer<SolidrawNode>({
   createElement(type: string) {

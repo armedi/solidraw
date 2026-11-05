@@ -25,6 +25,7 @@ Convenience geo tags map to tldraw `geo` with a fixed `geo` kind; use `<geo geo=
 | `video` | `video` | `x y w h src/url altText playing autoplay time rotation opacity` |
 | `bookmark` | `bookmark` | `x y w h url rotation opacity` |
 | `embed` | `embed` | `x y w h url rotation opacity` |
+| `mermaid` | native shapes in a `group` | `x y` plus the diagram source as children or `code` |
 
 Shared on all tags: `x`, `y`, `rotation` (full precision degrees in source), `opacity`, `isLocked`, optional `meta` (JSON primitives merged into shape meta, never overwriting SoliDraw keys).
 
@@ -41,6 +42,22 @@ let b;
 ```
 
 Code → canvas creates tldraw arrow **bindings**. Canvas → code: rebinding writes `start={refName}` / `end={refName}`; if the target had no ref, SoliDraw adds `let refName;` and `ref={refName}` on that element. Unbinding writes a `{x,y}` point literal.
+
+### Mermaid
+
+`<mermaid>` lays out a diagram with Mermaid (bundled in SoliDraw — a project still only needs `solid-js`) and draws it as **native tldraw shapes** (geo, text, arrow, line, draw, note, frame) inside one group. The source is the child string, or a `code` prop when you set one:
+
+```tsx
+<mermaid x={80} y={80}>{`flowchart LR
+  A[Start] --> B{Decide}
+  B -->|yes| C((Done))`}</mermaid>
+```
+
+`x` and `y` are the group's page position. Optional `rotation`, `opacity`, and `isLocked` work like other tags.
+
+**Canvas → code.** The generated shapes are one computed unit. Dragging the diagram writes `x` and `y` (and `rotation` / `opacity` when those change) onto the `<mermaid>` tag. Individual nodes, arrows, and labels are not written back — moving, resizing, restyling, or deleting one of them is ignored or blocked. Deleting the whole diagram removes the `<mermaid>` element. Editing the diagram text in the file hot-updates the canvas; unchanged Mermaid node ids keep their tldraw shape ids.
+
+Arrow edges are tldraw arrows **bound** to the shapes they connect. The route is a straight or curved arc matching Mermaid's bend, with a head only where Mermaid drew one. Sequence messages stay on the lifeline instead of jumping to the actor boxes. Marker-less curves (git branches) follow the path as lines. Node boxes grow so each label line fits tldraw's font, and nodes that would collide are pushed apart. Class members, state children, and ER attributes are stacked in the node or its frame. A compartment keeps the Mermaid outline, plus a divider between the title and the rows beneath it. Subgraphs and other clusters become frames. Colors, dashes, and arrowheads map onto the nearest tldraw style. Complex silhouettes (pie slices, sankey bands, radar polygons) become `draw` shapes. ZenUML is not included — it ships as a separate Mermaid plugin.
 
 ### Assets
 
@@ -161,7 +178,7 @@ The module’s **default export** is the scene (same rules as before: frames, to
 import type { PagesMeta } from "solidraw";
 
 export default {
-  order: ["welcome", "canvas", "nested"],
+  order: ["welcome", "canvas", "nested", "diagrams"],
 } satisfies PagesMeta;
 ```
 

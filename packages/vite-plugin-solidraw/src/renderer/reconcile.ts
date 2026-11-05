@@ -1,5 +1,6 @@
 /** Pure helpers for mapping the rendered Solid tree onto tldraw shapes. */
 import type { TLShapeId } from "tldraw";
+import { expandedMermaidChildren } from "../mermaid/expand.ts";
 import { tagToTldrawType } from "../shared/shapes.ts";
 import { signature } from "./shape-props.ts";
 
@@ -65,6 +66,11 @@ export function buildPlan(container: SolidrawNode): PlanEntry[] {
       seen.set(base, n + 1);
       const key = n === 0 ? base : `${base}~${n}`;
       out.push({ key, sourceId, file, node, parentKey, siblingIndex: siblingIndex++ });
+      if (node.type.toLowerCase() === "mermaid") {
+        const generated = expandedMermaidChildren(node, key);
+        for (const child of generated) child.parent = node;
+        walk(generated, key);
+      }
       walk(node.children, key);
     }
   };

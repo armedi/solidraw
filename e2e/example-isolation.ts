@@ -11,7 +11,8 @@ const ASSETS_DIR = path.join(EXAMPLE, "public/solidraw-assets");
 const WELCOME_PAGE = path.join(EXAMPLE, "pages/welcome.tsx");
 const NESTED_PAGE = path.join(EXAMPLE, "pages/nested/index.tsx");
 const META_PAGE = path.join(EXAMPLE, "pages/_meta.ts");
-const SOURCE_FILES = [APP, WELCOME_PAGE, NESTED_PAGE, META_PAGE, BADGE, COUNTER, SHOWCASE] as const;
+const DIAGRAMS_PAGE = path.join(EXAMPLE, "pages/diagrams.tsx");
+const SOURCE_FILES = [APP, WELCOME_PAGE, NESTED_PAGE, DIAGRAMS_PAGE, META_PAGE, BADGE, COUNTER, SHOWCASE] as const;
 
 type AssetSnapshot = { name: string; data: Buffer };
 type Baseline = { sources: Record<string, string>; assets: AssetSnapshot[] };
@@ -28,7 +29,7 @@ function readGitSource(absFile: string): string {
   }
 }
 
-function fixturePage(name: "canvas.tsx" | "welcome.tsx" | "nested/index.tsx"): string {
+function fixturePage(name: "canvas.tsx" | "welcome.tsx" | "nested/index.tsx" | "diagrams.tsx"): string {
   return read(path.join(FIXTURE_PAGES, name));
 }
 
@@ -52,6 +53,7 @@ function getBaseline(): Baseline {
       [APP]: fixturePage("canvas.tsx").replace(/\.\.\/\.\.\/\.\.\/examples\/basic\//g, "../"),
       [WELCOME_PAGE]: fixturePage("welcome.tsx"),
       [NESTED_PAGE]: fixturePage("nested/index.tsx").replace(/\.\.\/\.\.\/\.\.\/\.\.\/examples\/basic\//g, "../../"),
+      [DIAGRAMS_PAGE]: fixturePage("diagrams.tsx"),
       [META_PAGE]: read(path.join(FIXTURE_PAGES, "_meta.ts")),
       [BADGE]: readGitSource(BADGE),
       [COUNTER]: readGitSource(COUNTER),
