@@ -26,12 +26,15 @@ import {
   type ReconcileStats,
   type SolidrawNode,
 } from "./reconcile.ts";
+import { isEventHandlerProp } from "../shared/event-props.ts";
 import { tagToTldrawType } from "../shared/shapes.ts";
+import { attachShapePointerEvents, resetShapePointerEvents } from "./shape-events.ts";
 
 export type { ReconcileStats, SolidrawNode };
 export { buildPlan, shapeTypeForElement };
 
 let editorRef: Editor | null = null;
+let detachShapeEvents: (() => void) | null = null;
 let container: SolidrawNode | null = null;
 let disposeRoot: (() => void) | null = null;
 let building = false;
@@ -65,7 +68,9 @@ const pending = {
 const removalHold = new Map<string, { shapeId: TLShapeId; meta: Record<string, unknown>; type: string }>();
 
 export function setEditor(editor: Editor) {
+  detachShapeEvents?.();
   editorRef = editor;
+  detachShapeEvents = attachShapePointerEvents(editor, () => container);
 }
 export function getEditor() {
   return editorRef;
@@ -616,6 +621,13 @@ const runtime = createRenderer<SolidrawNode>({
   },
   setProperty(node: SolidrawNode, name: string, value: unknown) {
     if (name === "children" || name === "ref") return;
+    // Handlers stay on the live node (HMR replaces them via setProperty) and never
+    // schedule a shape update, so a rebind cannot rewrite geometry or identity.
+    if (isEventHandlerProp(name)) {
+      if (value == null) delete node.props[name];
+      else node.props[name] = value;
+      return;
+    }
     node.props[name] = value;
     if (!incrementalSyncPaused() && shapeTypeForElement(node.type)) {
       pending.props.add(node);
@@ -732,6 +744,7 @@ export function fallbackRemount(getScene: () => () => unknown): ReconcileStats |
 
 /** Tear down the Solid scene root (e.g. before switching tldraw pages). */
 export function unmountScene(): void {
+  resetShapePointerEvents();
   disposeRoot?.();
   disposeRoot = null;
   container = null;

@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
+import { omitEventHandlerProps } from "../shared/event-props.ts";
 import { patchJsxAttribute } from "./patch-jsx.ts";
 import { ensureRefOnElement, patchArrowTerminal as patchArrowTerminalAst } from "./ref-jsx.ts";
 import {
@@ -61,7 +62,7 @@ export const api = {
   patchJsxProps(ctx: ApiContext, r: Req) {
     return mutate(ctx, r.file, (cur) => {
       let content = cur;
-      for (const [prop, value] of Object.entries(r.props ?? {})) {
+      for (const [prop, value] of Object.entries(omitEventHandlerProps(r.props ?? {}))) {
         if (value === undefined || value === null) continue;
         const res = patchJsxAttribute(content, r.line, r.column, prop, value as never, r.stableId);
         if (!res.ok) return res;
@@ -76,7 +77,7 @@ export const api = {
   },
   insertJsxChild(ctx: ApiContext, r: Req) {
     return mutate(ctx, r.file, (cur) =>
-      insertJsxChild(cur, r.parentLine, r.parentColumn, r.tag, r.props ?? {}, r.parentStableId) as never);
+      insertJsxChild(cur, r.parentLine, r.parentColumn, r.tag, omitEventHandlerProps(r.props ?? {}), r.parentStableId) as never);
   },
   deleteJsxElement(ctx: ApiContext, r: Req) {
     return mutate(ctx, r.file, (cur) => deleteJsxElement(cur, r.line, r.column, r.stableId) as never);

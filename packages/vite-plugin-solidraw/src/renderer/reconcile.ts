@@ -78,6 +78,37 @@ export function buildPlan(container: SolidrawNode): PlanEntry[] {
   return out;
 }
 
+/**
+ * Plan key for a layout node that exists in the live tree (not a generated
+ * mermaid part). Matches `buildPlan` for those nodes.
+ */
+export function findLayoutNodeByKey(root: SolidrawNode | null, key: string): SolidrawNode | null {
+  if (!root || !key) return null;
+  const seen = new Map<string, number>();
+  let anon = 0;
+  const walk = (nodes: SolidrawNode[]): SolidrawNode | null => {
+    for (const node of nodes) {
+      if (node.type === "#text") continue;
+      if (!shapeTypeForElement(node.type)) {
+        const nested = walk(node.children);
+        if (nested) return nested;
+        continue;
+      }
+      const sourceId = nodeSourceId(node);
+      const file = nodeFile(node);
+      const base = sourceId ? `${file}#${sourceId}` : `anon:${anon++}`;
+      const n = seen.get(base) ?? 0;
+      seen.set(base, n + 1);
+      const nodeKey = n === 0 ? base : `${base}~${n}`;
+      if (nodeKey === key) return node;
+      const nested = walk(node.children);
+      if (nested) return nested;
+    }
+    return null;
+  };
+  return walk(root.children);
+}
+
 export function textOf(node: SolidrawNode): string {
   if (node.props.text != null) return String(node.props.text);
   return node.children.filter((c) => c.type === "#text").map((c) => String(c.props.text ?? "")).join("");

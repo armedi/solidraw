@@ -39,7 +39,7 @@ registerExampleIsolation();
 
 test("discovers pages in natural sort and switches scenes", async ({ page }) => {
   const loads = await openEditor(page);
-  expect(await tldrawPageNames(page)).toEqual(["Welcome Board", "canvas", "nested", "Diagrams"]);
+  expect(await tldrawPageNames(page)).toEqual(["Welcome Board", "canvas", "nested", "Diagrams", "Events"]);
   await selectPageFromMenu(page, "Welcome Board");
   const all = await shapes(page);
   expect(Object.keys(all).some((k) => k.startsWith("pages/welcome.tsx#"))).toBe(true);
@@ -217,12 +217,12 @@ test("nested folder page renders shared component", async ({ page }) => {
 
 test("page menu reorder writes pages/_meta.ts and reload keeps order", async ({ page }) => {
   await openEditor(page);
-  expect(readMetaOrder(META)).toEqual(["welcome", "canvas", "nested", "diagrams"]);
+  expect(readMetaOrder(META)).toEqual(["welcome", "canvas", "nested", "diagrams", "events"]);
   await movePageDownInMenu(page, "Welcome Board");
-  await expect.poll(() => readMetaOrder(META), { timeout: 15_000 }).toEqual(["canvas", "welcome", "nested", "diagrams"]);
-  expect(await tldrawPageNames(page)).toEqual(["canvas", "Welcome Board", "nested", "Diagrams"]);
+  await expect.poll(() => readMetaOrder(META), { timeout: 15_000 }).toEqual(["canvas", "welcome", "nested", "diagrams", "events"]);
+  expect(await tldrawPageNames(page)).toEqual(["canvas", "Welcome Board", "nested", "Diagrams", "Events"]);
   await reloadEditor(page);
-  expect(await tldrawPageNames(page)).toEqual(["canvas", "Welcome Board", "nested", "Diagrams"]);
+  expect(await tldrawPageNames(page)).toEqual(["canvas", "Welcome Board", "nested", "Diagrams", "Events"]);
   await page.screenshot({ path: path.join(ARTIFACTS, "pages-08-meta-reorder-reload.png") });
 });
 

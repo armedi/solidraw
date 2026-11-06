@@ -3,6 +3,7 @@ import type { TLShape } from "tldraw";
 import { plainTextFromRichText, richTextFromProp } from "../shared/rich-text.ts";
 import type { PlanEntry, SolidrawNode } from "./reconcile.ts";
 import { textOf } from "./reconcile.ts";
+import { isEventHandlerProp } from "../shared/event-props.ts";
 import {
   ARROW_HEADS,
   ARROW_KINDS,
@@ -67,6 +68,8 @@ export function signature(entry: PlanEntry): string {
   for (const [k, v] of Object.entries(entry.node.props)) {
     if (k.startsWith("data-solidraw")) continue;
     if (k === "ref") continue;
+    // Handlers are live callbacks. They must not change shape identity or be snapshotted.
+    if (isEventHandlerProp(k) || typeof v === "function") continue;
     props[k] = isSolidrawNode(v) ? `@ref:${nodeSourceKey(v)}` : v;
   }
   return JSON.stringify([entry.node.type, entry.file, props, textOf(entry.node)]);
