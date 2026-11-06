@@ -198,8 +198,17 @@ export function DesignSurface({ options }: { options: SolidrawClientOptions }) {
     });
 
     const win = window as unknown as Record<string, unknown>;
+    // Only the newest in-flight load may touch the canvas. A same-URL refresh
+    // started before a child module's cache-busted reimport must not apply
+    // afterwards and put the pre-edit tree back.
+    let sceneLoadGen = 0;
     const loadLatestScene = (cb: (Scene: () => unknown) => void, cacheBust?: number) => {
+      const gen = ++sceneLoadGen;
       const rel = sceneEntryRelRef.current;
+      const apply = (Scene: () => unknown) => {
+        if (cancelled || gen !== sceneLoadGen) return;
+        cb(Scene);
+      };
       // Entry-file HMR must import the same URL Vite hot-updates. A cache-busted
       // `?t=` import is a second module instance; remounting it detaches
       // solid-refresh, so the next disk edit never reaches the canvas.
@@ -207,7 +216,7 @@ export function DesignSurface({ options }: { options: SolidrawClientOptions }) {
       // the updated module from disk.
       if (rel && options.pages) {
         void loadPageScene(rel, cacheBust)
-          .then((Scene) => cb(Scene))
+          .then(apply)
           .catch((e) => {
             console.error("[solidraw] scene reload failed", e);
             setSceneError(e instanceof Error ? e.message : String(e));
@@ -216,21 +225,40 @@ export function DesignSurface({ options }: { options: SolidrawClientOptions }) {
       }
       if (options.loadScene) {
         void options.loadScene(cacheBust)
-          .then((mod) => cb((mod as { default: () => unknown }).default))
+          .then((mod) => apply((mod as { default: () => unknown }).default))
           .catch((e) => {
             console.error("[solidraw] scene reload failed", e);
             setSceneError(e instanceof Error ? e.message : String(e));
           });
         return;
       }
-      if (options.getScene) cb(options.getScene() as () => unknown);
+      if (options.getScene) apply(options.getScene() as () => unknown);
     };
     const entryHotRefreshOpts = () => (options.pages?.length ? { preserveInstanceKeys: true } : undefined);
+    let childStructuralTimer: ReturnType<typeof setTimeout> | null = null;
+    const runChildStructuralRefreshNow = () => {
+      metrics.pendingStructuralRefreshTs = null;
+      loadLatestScene((Scene) => {
+        hotRefreshEntryScene(() => Scene, entryHotRefreshOpts());
+        commitStructuralRemovals();
+        clearCanvasOrderSnapshot();
+      }, Date.now());
+    };
     win.__solidrawRefreshScene = () => {
       if (cancelled) return;
-      if (childStructuralTimer) {
-        clearTimeout(childStructuralTimer);
-        childStructuralTimer = null;
+      // Group wrap (and the test's follow-up refresh) used to cancel the
+      // cache-busted child reload and render the entry URL, which still had
+      // the previous child module. The new `<group>` stayed on disk and the
+      // provisional tldraw group was already deleted, so the canvas never
+      // showed it. A pending child reload must win, and an older load must
+      // not apply after it.
+      if (childStructuralTimer != null || metrics.pendingStructuralRefreshTs != null) {
+        if (childStructuralTimer) {
+          clearTimeout(childStructuralTimer);
+          childStructuralTimer = null;
+        }
+        runChildStructuralRefreshNow();
+        return;
       }
       loadLatestScene((Scene) => hotRefreshEntryScene(() => Scene, entryHotRefreshOpts()));
     };
@@ -241,7 +269,6 @@ export function DesignSurface({ options }: { options: SolidrawClientOptions }) {
 
     let lastEntryRefreshTs = -1;
     let entryIncrementalSuppressed = false;
-    let childStructuralTimer: ReturnType<typeof setTimeout> | null = null;
     const runChildStructuralRefreshWhenIdle = () => {
       if (cancelled) return;
       const ed = win.__solidrawEditor as { inputs: { isPointing: boolean; isDragging: boolean }; getEditingShapeId: () => unknown } | undefined;
@@ -262,10 +289,7 @@ export function DesignSurface({ options }: { options: SolidrawClientOptions }) {
         return;
       }
       childStructuralTimer = null;
-      metrics.pendingStructuralRefreshTs = null;
-      loadLatestScene((Scene) => hotRefreshEntryScene(() => Scene, entryHotRefreshOpts()), Date.now());
-      commitStructuralRemovals();
-      clearCanvasOrderSnapshot();
+      runChildStructuralRefreshNow();
     };
     win.__solidrawChildStructuralRefreshPending = () => childStructuralTimer !== null;
     const scheduleChildStructuralRefresh = () => {

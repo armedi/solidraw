@@ -10,6 +10,8 @@ export const APP = path.join(EXAMPLE, "pages/canvas.tsx");
 export const PAGES_DIR = path.join(EXAMPLE, "pages");
 export const BADGE = path.join(EXAMPLE, "components/Badge.tsx");
 export const COUNTER = path.join(EXAMPLE, "components/Counter.tsx");
+export const EVENTS = path.join(EXAMPLE, "components/Events.tsx");
+export const EVENTS_PAGE = path.join(EXAMPLE, "pages/events.tsx");
 const defaultArtifacts = path.join(path.dirname(fileURLToPath(import.meta.url)), "../.e2e-artifacts");
 export const ARTIFACTS = process.env.SOLIDRAW_ARTIFACTS ?? defaultArtifacts;
 mkdirSync(ARTIFACTS, { recursive: true });

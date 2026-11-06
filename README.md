@@ -27,7 +27,49 @@ Convenience geo tags map to tldraw `geo` with a fixed `geo` kind; use `<geo geo=
 | `embed` | `embed` | `x y w h url rotation opacity` |
 | `mermaid` | native shapes in a `group` | `x y` plus the diagram source as children or `code` |
 
-Shared on all tags: `x`, `y`, `rotation` (full precision degrees in source), `opacity`, `isLocked`, optional `meta` (JSON primitives merged into shape meta, never overwriting SoliDraw keys).
+Shared on all tags: `x`, `y`, `rotation` (full precision degrees in source), `opacity`, `isLocked`, optional `meta` (JSON primitives merged into shape meta, never overwriting SoliDraw keys), and Solid-style pointer handlers (below).
+
+### Shape events
+
+Every shape tag accepts Solid-style handlers. `onClick`, `onclick`, and `on:click` are the same event; if more than one is set, they all run, in that order. `onClick={[fn, data]}` calls `fn(data, event)` (Solid's array form). The same three spellings exist for each event below.
+
+| Handler | When |
+|---------|------|
+| `onPointerDown` / `Up` / `Move` | Pointer over the topmost hit shape |
+| `onPointerEnter` / `onPointerLeave` | Pointer enters or leaves that shape. **Do not bubble** |
+| `onPointerOver` / `onPointerOut` | Same transition, **bubbling** (a parent also hears a child transition) |
+| `onClick` / `onDblClick` | Press and release on the same shape without a translate. A double-click also fires `click` |
+| `onContextMenu` | Right-click |
+| `onPointerCancel` | The pointer is cancelled |
+| `onDragStart` / `onDrag` / `onDragEnd` | Select-tool **shape translation** (tldraw `select.translating`), not HTML5 drag-and-drop. Fired on the shape that was grabbed, then bubbled. A drag does not also fire `click` |
+
+The hit shape is the topmost shape whose geometry contains the page point, including the interior of hollow shapes and the empty interior of a frame. tldraw does not hit-test groups; a group's handlers run only by bubbling from a child. Events then bubble through ancestor shapes (frames, groups, anything else that parents the target), the same direction as DOM bubbling.
+
+`<mermaid>` is one group of generated shapes. Handlers on that tag run for clicks, hover, and drags anywhere on the diagram. While the handler runs, `shapeId` / `shapeKey` are the `<mermaid>` group. `targetShapeId` / `targetShapeKey` are the generated part under the pointer (`pointerenter` / `pointerleave` still fire once for the whole diagram; moving between parts fires `pointerover` / `pointerout`).
+
+The handler receives a `SolidrawPointerEvent` (`import type` from `solidraw/jsx`):
+
+| Field | Meaning |
+|-------|---------|
+| `x`, `y` | Pointer in **page** coordinates |
+| `clientX`, `clientY` | Screen coordinates |
+| `shapeId`, `shapeKey` | Shape whose handler is running (`shapeKey` is `file#structuralId`). These change as the event bubbles |
+| `currentShapeId` | Same as `shapeId` |
+| `targetShapeId`, `targetShapeKey` | Topmost hit shape (stable for the whole bubble) |
+| `altKey`, `ctrlKey`, `metaKey`, `shiftKey`, `button`, `buttons`, `pointerId` | From the native event. `ctrl` and `meta` stay separate |
+| `detail` | `2` on the second click of a double-click, otherwise `1` |
+| `relatedShapeId`, `relatedShapeKey` | The other shape for enter/leave/over/out |
+| `nativeEvent` | The browser event, or `null` |
+| `preventDefault()` | Suppress the tldraw action for this event |
+| `stopPropagation()` | Stop ancestor handlers. Does **not** change tldraw |
+
+`preventDefault()` on `pointerdown` stops the native event before tldraw, so the shape is not selected and a drag or resize does not start. `preventDefault()` on `click` or `pointerup` cancels the in-progress select-tool gesture and restores the selection from before the press (so a click can opt out of selection without leaving the tool stuck). The context menu is suppressed when `contextmenu` or a right-button `pointerdown` calls `preventDefault()`. Without `preventDefault`, selection, dragging, resizing, and the context menu keep working.
+
+Handlers are not shape props. Canvas edits never write, rewrite, or delete them, and a shape with handlers stays editable. They are read from the live Solid node, so saving the component rebinds them (stock solid-refresh: signals **in that file** reset; the new function is what runs). Updating a signal from a handler updates the canvas in place and keeps the shape id.
+
+`onDrag*` reports the pointer in page space. Put a live label on a **different** shape if you update it during the drag; the dragged shape's own `x` / `y` still belong to the gesture until pointer-up write-back.
+
+See `examples/basic/pages/events.tsx` and `examples/basic/components/Events.tsx`.
 
 ### Arrow `ref` bindings
 

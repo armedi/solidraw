@@ -47,7 +47,135 @@ type GeoKind =
   | "arrow-left"
   | "arrow-right";
 
-type LayoutCommon = {
+/**
+ * Pointer event delivered to shape handlers.
+ *
+ * `x` / `y` are tldraw page coordinates. `shapeId` is the shape whose handler
+ * is running and changes as the event bubbles; `targetShapeId` stays the
+ * topmost hit shape. `shapeKey` is the SoliDraw key (`file#structuralId`).
+ *
+ * `preventDefault()` suppresses the matching tldraw action: on `pointerdown`
+ * the gesture never starts (no selection, drag, or resize); on `click` or
+ * `pointerup` the in-progress select-tool gesture is cancelled and the
+ * selection from before the gesture is restored. `stopPropagation()` stops
+ * bubbling to ancestor frames, groups, and other ancestor shapes. It does not
+ * affect tldraw.
+ *
+ * `onDragStart` / `onDrag` / `onDragEnd` fire when the select tool translates
+ * the shape that was grabbed (not HTML5 drag-and-drop). They bubble. A
+ * translate does not also fire `click`. `pointerenter` / `pointerleave` do
+ * not bubble; the other pointer events do, from the hit shape outward.
+ */
+export interface SolidrawPointerEvent {
+  type:
+    | "click"
+    | "dblclick"
+    | "contextmenu"
+    | "pointerdown"
+    | "pointerup"
+    | "pointermove"
+    | "pointerenter"
+    | "pointerleave"
+    | "pointerover"
+    | "pointerout"
+    | "pointercancel"
+    | "dragstart"
+    | "drag"
+    | "dragend";
+  shapeId: string;
+  targetShapeId: string;
+  currentShapeId: string;
+  shapeKey: string;
+  targetShapeKey: string;
+  x: number;
+  y: number;
+  clientX: number;
+  clientY: number;
+  altKey: boolean;
+  ctrlKey: boolean;
+  metaKey: boolean;
+  shiftKey: boolean;
+  button: number;
+  buttons: number;
+  pointerId: number;
+  /** 2 on the second click of a double-click, otherwise 1. */
+  detail: number;
+  bubbles: boolean;
+  relatedShapeId: string | null;
+  relatedShapeKey: string | null;
+  nativeEvent: {
+    clientX: number;
+    clientY: number;
+    altKey: boolean;
+    ctrlKey: boolean;
+    metaKey: boolean;
+    shiftKey: boolean;
+    button: number;
+    buttons: number;
+    pointerId?: number;
+    preventDefault(): void;
+    stopPropagation(): void;
+  } | null;
+  defaultPrevented: boolean;
+  propagationStopped: boolean;
+  preventDefault(): void;
+  stopPropagation(): void;
+}
+
+/** Solid handler or delegated array form `onClick={[fn, data]}` (`fn(data, event)`). */
+export type SolidrawEventHandler<E extends SolidrawPointerEvent = SolidrawPointerEvent> =
+  | ((event: E) => void)
+  | [(data: any, event: E) => void, any];
+
+type ShapeEventProps = {
+  onClick?: SolidrawEventHandler;
+  onclick?: SolidrawEventHandler;
+  "on:click"?: SolidrawEventHandler;
+  onDblClick?: SolidrawEventHandler;
+  ondblclick?: SolidrawEventHandler;
+  "on:dblclick"?: SolidrawEventHandler;
+  onContextMenu?: SolidrawEventHandler;
+  oncontextmenu?: SolidrawEventHandler;
+  "on:contextmenu"?: SolidrawEventHandler;
+  onPointerDown?: SolidrawEventHandler;
+  onpointerdown?: SolidrawEventHandler;
+  "on:pointerdown"?: SolidrawEventHandler;
+  onPointerUp?: SolidrawEventHandler;
+  onpointerup?: SolidrawEventHandler;
+  "on:pointerup"?: SolidrawEventHandler;
+  onPointerMove?: SolidrawEventHandler;
+  onpointermove?: SolidrawEventHandler;
+  "on:pointermove"?: SolidrawEventHandler;
+  onPointerEnter?: SolidrawEventHandler;
+  onpointerenter?: SolidrawEventHandler;
+  "on:pointerenter"?: SolidrawEventHandler;
+  onPointerLeave?: SolidrawEventHandler;
+  onpointerleave?: SolidrawEventHandler;
+  "on:pointerleave"?: SolidrawEventHandler;
+  onPointerOver?: SolidrawEventHandler;
+  onpointerover?: SolidrawEventHandler;
+  "on:pointerover"?: SolidrawEventHandler;
+  onPointerOut?: SolidrawEventHandler;
+  onpointerout?: SolidrawEventHandler;
+  "on:pointerout"?: SolidrawEventHandler;
+  onPointerCancel?: SolidrawEventHandler;
+  onpointercancel?: SolidrawEventHandler;
+  "on:pointercancel"?: SolidrawEventHandler;
+  /** Select-tool translation started on this shape. Page coordinates. */
+  onDragStart?: SolidrawEventHandler;
+  ondragstart?: SolidrawEventHandler;
+  "on:dragstart"?: SolidrawEventHandler;
+  /** Select-tool translation moved. Page coordinates. */
+  onDrag?: SolidrawEventHandler;
+  ondrag?: SolidrawEventHandler;
+  "on:drag"?: SolidrawEventHandler;
+  /** Select-tool translation finished. Page coordinates. */
+  onDragEnd?: SolidrawEventHandler;
+  ondragend?: SolidrawEventHandler;
+  "on:dragend"?: SolidrawEventHandler;
+};
+
+type LayoutCommon = ShapeEventProps & {
   x?: number;
   y?: number;
   rotation?: number;

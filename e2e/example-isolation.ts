@@ -2,7 +2,7 @@ import { test, type Page } from "@playwright/test";
 import { execSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import { APP, BADGE, COUNTER, EXAMPLE, expectEditorSyncIdle, read, save } from "./helpers.ts";
+import { APP, BADGE, COUNTER, EXAMPLE, EVENTS, EVENTS_PAGE, expectEditorSyncIdle, read, save } from "./helpers.ts";
 
 const REPO = path.resolve(EXAMPLE, "../..");
 const FIXTURE_PAGES = path.resolve(REPO, "e2e/fixtures/basic-pages");
@@ -12,7 +12,7 @@ const WELCOME_PAGE = path.join(EXAMPLE, "pages/welcome.tsx");
 const NESTED_PAGE = path.join(EXAMPLE, "pages/nested/index.tsx");
 const META_PAGE = path.join(EXAMPLE, "pages/_meta.ts");
 const DIAGRAMS_PAGE = path.join(EXAMPLE, "pages/diagrams.tsx");
-const SOURCE_FILES = [APP, WELCOME_PAGE, NESTED_PAGE, DIAGRAMS_PAGE, META_PAGE, BADGE, COUNTER, SHOWCASE] as const;
+const SOURCE_FILES = [APP, WELCOME_PAGE, NESTED_PAGE, DIAGRAMS_PAGE, META_PAGE, BADGE, COUNTER, SHOWCASE, EVENTS, EVENTS_PAGE] as const;
 
 type AssetSnapshot = { name: string; data: Buffer };
 type Baseline = { sources: Record<string, string>; assets: AssetSnapshot[] };
@@ -58,6 +58,8 @@ function getBaseline(): Baseline {
       [BADGE]: readGitSource(BADGE),
       [COUNTER]: readGitSource(COUNTER),
       [SHOWCASE]: readGitSource(SHOWCASE),
+      [EVENTS]: readGitSource(EVENTS),
+      [EVENTS_PAGE]: readGitSource(EVENTS_PAGE),
     },
     assets: captureAssetsFromGit(),
   };
