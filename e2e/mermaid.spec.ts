@@ -111,6 +111,24 @@ test("source edits update the displayed SVG in place; syntax and empty errors re
   await page.screenshot({ path: path.join(ARTIFACTS, "mermaid-pele-hmr-recovered.png") });
 });
 
+test("an empty diagram is an error at the default size on first paint", async ({ page }) => {
+  save(FILE, scene(`<mermaid x={40} y={40} />`));
+  await openEditor(page, { pageName: "Diagrams" });
+  const host = page.locator(".solidraw-mermaid-picture");
+  await expect(host.locator('[role="alert"]')).toHaveText("Mermaid source is empty.");
+  const diagram = (await diagrams(page))[0];
+  expect(diagram.state.ok).toBe(false);
+  expect([diagram.props.w, diagram.props.h]).toEqual([320, 180]);
+  expect([diagram.bounds.w, diagram.bounds.h]).toEqual([320, 180]);
+  const at = await center(page, key(0));
+  await page.mouse.click(at.x, at.y);
+  await expect.poll(() => page.evaluate(() => (window as any).__solidrawEditor.getSelectedShapeIds()))
+    .toEqual([diagram.id]);
+  await page.keyboard.press("Delete");
+  await expect.poll(() => read(FILE)).not.toContain("<mermaid");
+  await page.screenshot({ path: path.join(ARTIFACTS, "mermaid-pele-empty-source.png") });
+});
+
 test("SVG links cannot hijack selection/drag; move/rotation/opacity and delete write only the tag", async ({ page }) => {
   save(FILE, read(FILE).replace("A[Start] --> B{Decide}", 'A[Start] --> B{Decide}\n  click A href "https://example.com" "Open" _blank'));
   await openEditor(page, { pageName: "Diagrams" });
@@ -174,6 +192,7 @@ test("duplicate and paste persist new Mermaid tags with distinct SVG ids and no 
   }, first.id);
   await expect.poll(() => (read(FILE).match(/<mermaid\b/g) ?? []).length).toBe(2);
   await expectEditorSyncIdle(page);
+  expectParses(FILE);
   await expectNoUnmanagedShapes(page);
   await page.evaluate((id) => {
     const ed = (window as any).__solidrawEditor;
@@ -182,6 +201,7 @@ test("duplicate and paste persist new Mermaid tags with distinct SVG ids and no 
   }, first.id);
   await expect.poll(() => (read(FILE).match(/<mermaid\b/g) ?? []).length).toBe(3);
   await expectEditorSyncIdle(page);
+  expectParses(FILE);
   await expectNoUnmanagedShapes(page);
   await ready(page, 3);
   const all = await diagrams(page);
