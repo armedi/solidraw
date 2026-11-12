@@ -2,8 +2,8 @@
 export const name = "Diagrams";
 
 /**
- * Mermaid diagrams drawn as native tldraw shapes.
- * Each `<mermaid>` is one group; x/y is the group's page position.
+ * Mermaid syntax rendered locally by Pele.
+ * Each `<mermaid>` is one diagram object at x/y, sized by its natural layout.
  */
 export default function DiagramsPage() {
   return (

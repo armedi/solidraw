@@ -23,7 +23,7 @@ import {
   handlerPropNames,
   type ShapeEventName,
 } from "../shared/event-props.ts";
-import { findLayoutNodeByKey, shapeTypeForElement, type SolidrawNode } from "./reconcile.ts";
+import { shapeTypeForElement, type SolidrawNode } from "./reconcile.ts";
 
 export interface SolidrawPointerEvent {
   readonly type: ShapeEventName;
@@ -218,8 +218,6 @@ type Gesture = {
 
 type Session = {
   hovered: SolidrawNode | null;
-  /** Geometric shape under the pointer, which may be a mermaid part inside `hovered`. */
-  hoveredTargetId: string | null;
   gestures: Map<number, Gesture>;
   lastClick: { time: number; x: number; y: number; shapeId: string } | null;
   dragStarted: boolean;
@@ -232,7 +230,6 @@ let session: Session | null = null;
 export function resetShapePointerEvents() {
   if (!session) return;
   session.hovered = null;
-  session.hoveredTargetId = null;
   session.gestures.clear();
   session.lastClick = null;
   session.dragStarted = false;
@@ -256,19 +253,8 @@ function hitTest(editor: Editor, root: SolidrawNode | null, clientX: number, cli
     renderingOnly: true,
   });
   const shapeId = shape?.id ?? null;
-  // Generated mermaid parts are not Solid nodes. Dispatch on the `<mermaid>`
-  // group and keep the part id as the event target.
-  const node = shape ? resolveDispatchNode(editor, root, shape.id) : null;
+  const node = shape ? findNodeByShapeId(root, shape.id) : null;
   return { page, shapeId, node };
-}
-
-function resolveDispatchNode(editor: Editor, root: SolidrawNode | null, shapeId: string): SolidrawNode | null {
-  const direct = findNodeByShapeId(root, shapeId);
-  if (direct) return direct;
-  const meta = editor.getShape(shapeId as TLShapeId)?.meta;
-  if (meta?.solidrawMermaidPart !== true) return null;
-  const parentKey = typeof meta.solidrawMermaidParent === "string" ? meta.solidrawMermaidParent : "";
-  return findLayoutNodeByKey(root, parentKey);
 }
 
 function isOnCanvas(editor: Editor, event: Event): boolean {
@@ -330,30 +316,8 @@ function applyHover(
   page: { x: number; y: number },
   targetShapeId: string | null,
 ) {
-  const keys = (id: string) => shapeKeyOf(editor, id);
-  if (
-    next &&
-    state.hovered === next &&
-    targetShapeId &&
-    state.hoveredTargetId &&
-    targetShapeId !== state.hoveredTargetId &&
-    next.shapeId
-  ) {
-    const point = { x: page.x, y: page.y, clientX: native.clientX, clientY: native.clientY };
-    const out = makeEvent(editor, "pointerout", { shapeId: state.hoveredTargetId }, point, native, 0);
-    out.relatedShapeId = targetShapeId;
-    out.relatedShapeKey = shapeKeyOf(editor, targetShapeId);
-    dispatchBubbling(next, out, keys);
-    const over = makeEvent(editor, "pointerover", { shapeId: targetShapeId }, point, native, 0);
-    over.relatedShapeId = state.hoveredTargetId;
-    over.relatedShapeKey = shapeKeyOf(editor, state.hoveredTargetId);
-    dispatchBubbling(next, over, keys);
-    state.hoveredTargetId = targetShapeId;
-    return;
-  }
   const effects = planHover(state.hovered, next);
   state.hovered = next;
-  state.hoveredTargetId = targetShapeId;
   for (const effect of effects) {
     const fromNode = effect.kind === "out" ? effect.from : effect.kind === "over" ? effect.to : effect.node;
     const related = effect.related;
@@ -384,7 +348,7 @@ function applyHover(
 }
 
 function fireDrag(editor: Editor, root: SolidrawNode | null, gesture: Gesture, type: ShapeEventName, native: PointerEvent) {
-  const node = gesture.node ?? (gesture.shapeId ? resolveDispatchNode(editor, root, gesture.shapeId) : null);
+  const node = gesture.node ?? (gesture.shapeId ? findNodeByShapeId(root, gesture.shapeId) : null);
   if (!node?.shapeId) return;
   const page = editor.screenToPage({ x: native.clientX, y: native.clientY });
   const event = makeEvent(
@@ -413,7 +377,6 @@ function finishCancelledGesture(editor: Editor, gesture: Gesture) {
 export function attachShapePointerEvents(editor: Editor, getRoot: () => SolidrawNode | null): () => void {
   const state: Session = {
     hovered: null,
-    hoveredTargetId: null,
     gestures: new Map(),
     lastClick: null,
     dragStarted: false,
@@ -516,8 +479,7 @@ export function attachShapePointerEvents(editor: Editor, getRoot: () => Solidraw
       );
       const downId = gesture.node?.shapeId ?? null;
       const upId = hit.node?.shapeId ?? null;
-      // Same dispatch node covers a press and release on different generated
-      // parts of one `<mermaid>` diagram. A translate is not a click.
+      // A translate is not a click.
       if (!moved && downId && upId === downId && gesture.node) {
         const now = performance.now();
         const prev = state.lastClick;

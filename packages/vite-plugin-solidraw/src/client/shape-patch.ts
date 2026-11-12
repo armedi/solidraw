@@ -1,4 +1,4 @@
-import type { Editor, TLArrowBinding, TLAssetId, TLShape } from "tldraw";
+import { sortByIndex, type IndexKey, type Editor, type TLArrowBinding, type TLAssetId, type TLShape } from "tldraw";
 import { plainTextFromRichText, richTextToSourceLiteral } from "../shared/rich-text.ts";
 import { type PatchProps } from "./design-bridge.ts";
 
@@ -22,10 +22,12 @@ export function shapeToPatchProps(shape: TLShape, editor?: Editor): PatchProps {
     rotation: rotationDeg(shape.rotation),
     opacity: round2(shape.opacity),
   };
-  if (shape.isLocked) props.isLocked = true;
+  props.isLocked = shape.isLocked;
 
   const type = shape.type === "solidraw-rect" ? "geo" : shape.type;
-  if (type === "geo") {
+  if (type === "solidraw-mermaid") {
+    props.code = String(p.source ?? "");
+  } else if (type === "geo") {
     props.w = round2(Number(p.w));
     props.h = round2(Number(p.h));
     if (typeof p.geo === "string") {
@@ -94,9 +96,7 @@ export function shapeToPatchProps(shape: TLShape, editor?: Editor): PatchProps {
   } else if (type === "line") {
     for (const k of ["color", "dash", "size", "spline"]) if (typeof p[k] === "string") props[k] = p[k] as string;
     props.scale = Number(p.scale ?? 1);
-    const pts = Object.values((p.points as Record<string, { x: number; y: number }>) ?? {}).sort((a, b) =>
-      String(a).localeCompare(String(b)),
-    );
+    const pts = Object.values((p.points as Record<string, { index: IndexKey; x: number; y: number }>) ?? {}).sort(sortByIndex);
     props.points = JSON.stringify(pts.map((pt) => ({ x: round2(pt.x), y: round2(pt.y) })));
   } else if (type === "draw" || type === "highlight") {
     if (typeof p.color === "string") props.color = p.color;
@@ -104,6 +104,12 @@ export function shapeToPatchProps(shape: TLShape, editor?: Editor): PatchProps {
     if (typeof p.dash === "string") props.dash = p.dash;
     props.scale = Number(p.scale ?? 1);
     props.segments = JSON.stringify(p.segments ?? []);
+    props.isComplete = Boolean(p.isComplete);
+    props.isPen = Boolean(p.isPen);
+    if (type === "draw") {
+      if (typeof p.fill === "string") props.fill = p.fill;
+      props.isClosed = Boolean(p.isClosed);
+    }
   } else if (type === "image" || type === "video") {
     props.w = round2(Number(p.w));
     props.h = round2(Number(p.h));

@@ -21,6 +21,7 @@ import {
   unmountScene,
 } from "vite-plugin-solidraw/renderer";
 import { clearCanvasOrderSnapshot, setCanvasSyncEntryFile, wireCanvasToCode } from "./canvas-sync.ts";
+import { MermaidShapeUtil } from "./MermaidShapeUtil.tsx";
 import {
   exposeSolidrawSyncMetricsOnWindow,
   metrics,
@@ -70,6 +71,7 @@ const errorStyle: React.CSSProperties = {
   whiteSpace: "pre-wrap",
   pointerEvents: "none",
 };
+const shapeUtils = [MermaidShapeUtil];
 
 /** The SoliDraw page: tldraw with its default UI, driven by the user's Solid scene. */
 export function DesignSurface({ options }: { options: SolidrawClientOptions }) {
@@ -441,6 +443,7 @@ export function DesignSurface({ options }: { options: SolidrawClientOptions }) {
   return (
     <div style={{ position: "fixed", inset: 0 }}>
       <Tldraw
+        shapeUtils={shapeUtils}
         onMount={(ed) => {
           editorRef.current = ed;
           setRendererEditor(ed);

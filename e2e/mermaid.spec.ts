@@ -1,469 +1,264 @@
 import { expect, test, type Page } from "@playwright/test";
-import { createRequire } from "node:module";
-import { mkdirSync, readFileSync } from "node:fs";
+import { writeFileSync } from "node:fs";
 import path from "node:path";
 import { registerExampleIsolation } from "./example-isolation.ts";
-import {
-  ARTIFACTS,
-  center,
-  dragOnCanvas,
-  expectParses,
-  openEditor,
-  read,
-  save,
-  selectPageFromMenu,
-} from "./helpers.ts";
+import { ARTIFACTS, center, dragOnCanvas, expectEditorSyncIdle, expectNoUnmanagedShapes, expectParses,
+  openEditor, read, reloadEditor, save, shapes } from "./helpers.ts";
 
 registerExampleIsolation();
-
 const FILE = path.resolve("examples/basic/pages/diagrams.tsx");
-const rootKey = (index: number) => `pages/diagrams.tsx#${index}`;
-const require = createRequire(path.resolve("packages/vite-plugin-solidraw/package.json"));
-const MERMAID_JS = require.resolve("mermaid/dist/mermaid.min.js");
-const COMPARE = path.join(ARTIFACTS, "mermaid-compare");
+const RENDERER = `/@fs${path.resolve("packages/vite-plugin-solidraw/dist/renderer.js")}`;
+const key = (i: number) => `pages/diagrams.tsx#${i}`;
+const scene = (jsx: string) => `/** @solidraw-page-id solidraw-e2e000000000004 */
+export const name = "Diagrams";
+export default function DiagramsPage() { return (<>${jsx}</>); }\n`;
+const names = ["flowchart", "sequence", "class", "state", "er", "journey", "gantt", "pie", "quadrant",
+  "requirement", "git", "c4", "mindmap", "timeline", "sankey", "xychart", "block", "packet", "kanban",
+  "architecture", "radar", "treemap", "ishikawa", "swimlane", "venn", "wardley", "treeview", "eventmodeling",
+  "cynefin", "railroad", "delete-me"];
 
-type Part = {
-  key: string;
-  id: string;
-  type: string;
-  geo?: string;
-  text: string;
-  dash?: string;
-  kind?: string;
-  arrowheadStart?: string;
-  arrowheadEnd?: string;
-};
-
-type Binding = { from: string; terminal: string; toKey: string; toText: string };
-
-async function readCanvas(page: Page): Promise<{ parts: Part[]; bindings: Binding[] }> {
-  return page.evaluate(() => {
+async function diagrams(page: Page) {
+  return page.evaluate(async (url) => {
+    const { getDisplayedMermaidDiagram } = await import(/* @vite-ignore */ url);
     const ed = (window as any).__solidrawEditor;
-    const textOf = (s: any) => {
-      if (!s) return "";
-      if (typeof s.props?.text === "string" && s.props.text) return s.props.text;
-      if (typeof s.props?.name === "string" && s.props.name) return s.props.name;
-      const rt = s.props?.richText;
-      if (!rt?.content) return "";
-      return rt.content
-        .flatMap((b: any) => (b.content ?? []).map((c: any) => c.text ?? ""))
-        .join("");
-    };
-    const parts: Part[] = [];
-    for (const s of ed.getCurrentPageShapes()) {
-      const key = s.meta?.solidrawKey;
-      if (typeof key !== "string" || !key.startsWith("pages/diagrams.tsx#")) continue;
-      parts.push({
-        key,
-        id: s.id,
-        type: s.type,
-        geo: s.props?.geo,
-        text: textOf(s),
-        dash: s.props?.dash,
-        kind: s.props?.kind,
-        arrowheadStart: s.props?.arrowheadStart,
-        arrowheadEnd: s.props?.arrowheadEnd,
-      });
-    }
-    const bindings: Binding[] = [];
-    for (const s of ed.getCurrentPageShapes()) {
-      if (s.type !== "arrow" || s.meta?.solidrawMermaidPart !== true) continue;
-      for (const b of ed.getBindingsFromShape(s.id, "arrow")) {
-        const to = ed.getShape(b.toId);
-        bindings.push({
-          from: String(s.meta.solidrawKey),
-          terminal: b.props.terminal,
-          toKey: String(to?.meta?.solidrawKey ?? ""),
-          toText: textOf(to),
-        });
-      }
-    }
-    return { parts, bindings };
-  });
-}
-
-function owned(parts: Part[], index: number) {
-  const key = rootKey(index);
-  return parts.filter((p) => p.key === key || p.key.startsWith(`${key}.`));
-}
-
-function hasText(parts: Part[], needle: string) {
-  return parts.some((p) => p.text.replace(/\s+/g, " ").includes(needle));
-}
-
-function arrowBetween(parts: Part[], bindings: Binding[], from: string, to: string) {
-  const mine = new Set(parts.map((p) => p.key));
-  return bindings.some((b) => {
-    if (!mine.has(b.from) || b.terminal !== "end") return false;
-    if (!b.toText.includes(to)) return false;
-    const start = bindings.find((s) => s.from === b.from && s.terminal === "start");
-    return !!start && start.toText.includes(from);
-  });
-}
-
-async function waitForDiagrams(page: Page) {
-  await expect
-    .poll(async () => {
-      const { parts } = await readCanvas(page);
-      return hasText(owned(parts, 0), "Start") && hasText(owned(parts, 30), "Remove me") && hasText(owned(parts, 28), "Investigate");
-    }, { timeout: 90_000 })
-    .toBe(true);
-}
-
-async function shoot(page: Page, index: number, name: string) {
-  const key = rootKey(index);
-  await page.evaluate((root) => {
-    const ed = (window as any).__solidrawEditor;
-    const shapes = ed.getCurrentPageShapes().filter((s: any) => {
-      const k = String(s.meta?.solidrawKey ?? "");
-      return k === root || k.startsWith(`${root}.`);
+    return ed.getCurrentPageShapes().map((s: any) => {
+      const state = getDisplayedMermaidDiagram(s.id);
+      const host = document.querySelector(`[data-mermaid-shape-id="${s.id}"]`);
+      const normalized = document.createElement("div");
+      if (state.ok) normalized.innerHTML = state.result.svg;
+      return { id: s.id, key: s.meta?.solidrawKey, type: s.type, x: s.x, y: s.y, props: s.props,
+        bounds: ed.getShapeGeometry(s).bounds.toJson(), state,
+        svg: host?.querySelector("svg")?.outerHTML ?? "", displayedMatches: !!state.ok && normalized.innerHTML === host?.lastElementChild?.innerHTML };
     });
-    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
-    for (const s of shapes) {
-      const b = ed.getShapePageBounds(s.id);
-      if (!b) continue;
-      minX = Math.min(minX, b.x);
-      minY = Math.min(minY, b.y);
-      maxX = Math.max(maxX, b.maxX);
-      maxY = Math.max(maxY, b.maxY);
-    }
-    if (!Number.isFinite(minX)) return;
-    ed.zoomToBounds({ x: minX, y: minY, w: maxX - minX, h: maxY - minY }, { animation: { duration: 0 }, inset: 48 });
-  }, key);
-  await page.waitForTimeout(80);
-  await page.screenshot({ path: path.join(ARTIFACTS, `mermaid-${name}.png`) });
+  }, RENDERER);
 }
 
-test("mermaid diagrams render as native shapes", async ({ page }) => {
-  test.setTimeout(300_000);
-  await openEditor(page);
-  await selectPageFromMenu(page, "Diagrams");
-  await waitForDiagrams(page);
-  const { parts, bindings } = await readCanvas(page);
-  const parseErrors = parts.filter((p) => /parse error|lexical error|could not render|no diagram type/i.test(p.text));
-  expect(parseErrors.map((p) => `${p.key}\n${p.text}`).join("\n---\n"), "mermaid parse errors").toBe("");
+async function ready(page: Page, count = names.length) {
+  await expect.poll(async () => {
+    const all = await diagrams(page);
+    return all.length === count && all.every((d: any) => d.type === "solidraw-mermaid" && d.state.ok && d.svg)
+      ? true
+      : all.map((d: any) => ({ key: d.key, type: d.type, state: d.state.ok ? "ready" : d.state.message, svgLength: d.svg.length }));
+  }, { timeout: 45_000 }).toBe(true);
+}
 
-  const flow = owned(parts, 0);
-  expect(hasText(flow, "Start")).toBe(true);
-  expect(hasText(flow, "Decide")).toBe(true);
-  expect(hasText(flow, "Done")).toBe(true);
-  expect(hasText(flow, "yes")).toBe(true);
-  expect(flow.some((p) => p.type === "geo" && p.geo === "diamond" && p.text.includes("Decide"))).toBe(true);
-  expect(flow.some((p) => p.type === "geo" && p.geo === "ellipse" && p.text.includes("Done"))).toBe(true);
-  expect(flow.some((p) => p.type === "geo" && p.geo === "hexagon")).toBe(true);
-  expect(flow.some((p) => p.type === "frame" && p.text.includes("Cluster"))).toBe(true);
-  expect(flow.some((p) => p.type === "arrow" && p.dash === "dotted")).toBe(true);
-  expect(arrowBetween(flow, bindings, "Start", "Decide") || arrowBetween(flow, bindings, "Decide", "Done")).toBe(true);
-
-  const seq = owned(parts, 1);
-  expect(hasText(seq, "User")).toBe(true);
-  expect(hasText(seq, "Site")).toBe(true);
-  expect(hasText(seq, "Request")).toBe(true);
-  expect(hasText(seq, "Response")).toBe(true);
-  expect(hasText(seq, "saved")).toBe(true);
-  expect(arrowBetween(seq, bindings, "User", "Site")).toBe(true);
-  expect(arrowBetween(seq, bindings, "Site", "User")).toBe(true);
-  expect(seq.filter((p) => p.type === "arrow")).toHaveLength(2);
-
-  const cls = owned(parts, 2);
-  expect(hasText(cls, "Animal")).toBe(true);
-  expect(hasText(cls, "+String name")).toBe(true);
-  expect(hasText(cls, "+eat()")).toBe(true);
-  expect(hasText(cls, "+bark()")).toBe(true);
-  const classArrows = cls.filter((p) => p.type === "arrow");
-  expect(classArrows).toHaveLength(1);
-  expect(arrowBetween(cls, bindings, "Animal", "Dog") || arrowBetween(cls, bindings, "Dog", "Animal")).toBe(true);
-  const classHeads = [classArrows[0]?.arrowheadStart, classArrows[0]?.arrowheadEnd].filter((h) => h && h !== "none");
-  expect(classHeads).toHaveLength(1);
-
-  const state = owned(parts, 3);
-  expect(hasText(state, "Idle")).toBe(true);
-  expect(hasText(state, "Busy")).toBe(true);
-  expect(hasText(state, "Work")).toBe(true);
-  expect(hasText(state, "start")).toBe(true);
-  expect(hasText(state, "done")).toBe(true);
-  expect(state.some((p) => p.type === "arrow")).toBe(true);
-  expect(bindings.some((b) => state.some((p) => p.key === b.from) && b.toText.includes("Idle"))).toBe(true);
-
-  const er = owned(parts, 4);
-  expect(hasText(er, "USER")).toBe(true);
-  expect(hasText(er, "string name")).toBe(true);
-  expect(hasText(er, "ORDER")).toBe(true);
-  expect(hasText(er, "string status")).toBe(true);
-  expect(arrowBetween(er, bindings, "USER", "ORDER") || arrowBetween(er, bindings, "ORDER", "USER")).toBe(true);
-  expect(arrowBetween(er, bindings, "ORDER", "ITEM") || arrowBetween(er, bindings, "ITEM", "ORDER")).toBe(true);
-  const erArrows = er.filter((p) => p.type === "arrow");
-  expect(erArrows.length).toBe(2);
-
-  expect(hasText(owned(parts, 5), "Coffee")).toBe(true);
-  expect(hasText(owned(parts, 6), "Task A")).toBe(true);
-  expect(hasText(owned(parts, 7), "Dogs")).toBe(true);
-  expect(owned(parts, 7).some((p) => p.type === "draw" || p.type === "geo")).toBe(true);
-  expect(hasText(owned(parts, 8), "Item A")).toBe(true);
-  expect(hasText(owned(parts, 9), "Requirement") || hasText(owned(parts, 9), "login")).toBe(true);
-  expect(owned(parts, 9).some((p) => p.type === "arrow")).toBe(true);
-  expect(hasText(owned(parts, 10), "init") || hasText(owned(parts, 10), "main")).toBe(true);
-  expect(owned(parts, 10).some((p) => p.type === "geo" && p.geo === "ellipse")).toBe(true);
-
-  const c4 = owned(parts, 11);
-  expect(hasText(c4, "User")).toBe(true);
-  expect(hasText(c4, "System")).toBe(true);
-  expect(c4.some((p) => p.type === "arrow")).toBe(true);
-  expect(bindings.some((b) => c4.some((p) => p.key === b.from))).toBe(true);
-
-  const mind = owned(parts, 12);
-  expect(hasText(mind, "Idea")).toBe(true);
-  expect(hasText(mind, "Branch")).toBe(true);
-  expect(mind.some((p) => p.type === "arrow")).toBe(true);
-  expect(bindings.some((b) => mind.some((p) => p.key === b.from) && (b.toText.includes("Idea") || b.toText.includes("Branch")))).toBe(true);
-
-  expect(hasText(owned(parts, 13), "Ship") || hasText(owned(parts, 13), "2024")).toBe(true);
-  const sankey = owned(parts, 14);
-  expect(sankey.some((p) => p.type === "draw")).toBe(true);
-  expect(sankey.some((p) => /[ABC]/.test(p.text))).toBe(true);
-  expect(hasText(owned(parts, 15), "Sales") || hasText(owned(parts, 15), "jan")).toBe(true);
-  expect(owned(parts, 15).some((p) => p.type === "geo")).toBe(true);
-
-  const block = owned(parts, 16);
-  expect(hasText(block, "Block C") || hasText(block, "A")).toBe(true);
-  expect(block.some((p) => p.type === "arrow")).toBe(true);
-  expect(bindings.some((b) => block.some((p) => p.key === b.from))).toBe(true);
-
-  expect(hasText(owned(parts, 17), "Source")).toBe(true);
-  const kanban = owned(parts, 18);
-  expect(hasText(kanban, "Task A")).toBe(true);
-  expect(kanban.some((p) => p.type === "frame" && p.text.includes("Todo"))).toBe(true);
-
-  const arch = owned(parts, 19);
-  expect(hasText(arch, "Database")).toBe(true);
-  expect(hasText(arch, "Server")).toBe(true);
-  expect(arch.some((p) => p.type === "arrow")).toBe(true);
-  expect(bindings.some((b) => arch.some((p) => p.key === b.from))).toBe(true);
-
-  expect(hasText(owned(parts, 20), "Speed")).toBe(true);
-  expect(hasText(owned(parts, 21), "Alpha")).toBe(true);
-  expect(hasText(owned(parts, 22), "Training") || hasText(owned(parts, 22), "Problem")).toBe(true);
-
-  const swim = owned(parts, 23);
-  expect(hasText(swim, "Request service") || hasText(swim, "Triage")).toBe(true);
-  expect(swim.some((p) => p.type === "arrow")).toBe(true);
-  expect(bindings.some((b) => swim.some((p) => p.key === b.from))).toBe(true);
-
-  const venn = owned(parts, 24);
-  expect(hasText(venn, "1, 2")).toBe(true);
-  expect(hasText(venn, "2, 3")).toBe(true);
-  expect(hasText(owned(parts, 25), "Cup") || hasText(owned(parts, 25), "Tea")).toBe(true);
-  expect(hasText(owned(parts, 26), "index.ts")).toBe(true);
-  expect(hasText(owned(parts, 27), "CartUI") || hasText(owned(parts, 27), "AddItem")).toBe(true);
-  expect(hasText(owned(parts, 28), "Investigate")).toBe(true);
-  const rail = owned(parts, 29);
-  expect(rail.filter((p) => p.type !== "group").length).toBeGreaterThan(0);
-  expect(hasText(rail, "expr") || hasText(rail, "term") || rail.some((p) => p.type === "note" || p.type === "geo" || p.type === "text" || p.type === "line")).toBe(true);
-  expect(hasText(owned(parts, 30), "Remove me")).toBe(true);
-
-  const violations = await diagramQuality(page);
-  expect(violations, violations.join("\n")).toEqual([]);
-
-  const names = [
-    "flowchart", "sequence", "class", "state", "er", "journey", "gantt", "pie", "quadrant",
-    "requirement", "git", "c4", "mindmap", "timeline", "sankey", "xychart", "block", "packet",
-    "kanban", "architecture", "radar", "treemap", "ishikawa", "swimlane", "venn", "wardley",
-    "treeview", "eventmodeling", "cynefin", "railroad", "delete-me",
-  ];
-  for (let i = 0; i < names.length; i++) await shoot(page, i, names[i]!);
-  await saveSideBySides(page, names, read(FILE));
-});
-
-async function diagramQuality(page: Page): Promise<string[]> {
-  return page.evaluate(async () => {
-    const fonts = (document as Document & { fonts?: { ready: Promise<unknown> } }).fonts;
-    if (fonts?.ready) await fonts.ready;
+async function zoomTo(page: Page, index: number) {
+  await page.evaluate((k) => {
     const ed = (window as any).__solidrawEditor;
-    const textOf = (s: any) => {
-      if (!s) return "";
-      if (typeof s.props?.text === "string" && s.props.text) return s.props.text;
-      if (typeof s.props?.name === "string" && s.props.name) return s.props.name;
-      const rt = s.props?.richText;
-      if (!rt?.content) return "";
-      return rt.content.map((b: any) => (b.content ?? []).map((c: any) => c.text ?? "").join("")).join("\n");
-    };
-    const canvas = document.createElement("canvas");
-    const ctx = canvas.getContext("2d");
-    if (!ctx) return ["no canvas"];
-    ctx.font = "18px tldraw_sans, sans-serif";
-    const shapes = ed.getCurrentPageShapes().filter((s: any) => String(s.meta?.solidrawKey ?? "").startsWith("pages/diagrams.tsx#"));
-    const violations: string[] = [];
-    for (const s of shapes) {
-      if (s.type !== "geo" && s.type !== "note") continue;
-      const text = textOf(s);
-      if (!text) continue;
-      const inner = Number(s.props.w) - 32;
-      for (const line of String(text).split("\n")) {
-        for (const word of line.split(/\s+/)) {
-          if (!word) continue;
-          const w = ctx.measureText(word).width;
-          if (w > inner + 1) violations.push(`wrap ${s.meta.solidrawKey} "${word}" needs ${w.toFixed(0)}px in ${inner.toFixed(0)}px`);
-        }
-      }
-    }
-    const nodes = shapes.filter((s: any) => s.type === "geo" && s.meta?.solidrawMermaidRole === "node");
-    for (let i = 0; i < nodes.length; i++) {
-      for (let j = i + 1; j < nodes.length; j++) {
-        if (nodes[i].parentId !== nodes[j].parentId) continue;
-        const A = ed.getShapePageBounds(nodes[i].id);
-        const B = ed.getShapePageBounds(nodes[j].id);
-        if (!A || !B) continue;
-        const ox = Math.min(A.maxX, B.maxX) - Math.max(A.x, B.x);
-        const oy = Math.min(A.maxY, B.maxY) - Math.max(A.y, B.y);
-        if (ox > 2 && oy > 2) {
-          violations.push(`overlap ${nodes[i].meta.solidrawKey} × ${nodes[j].meta.solidrawKey} (${ox.toFixed(0)}×${oy.toFixed(0)})`);
-        }
-      }
-    }
-    for (const s of shapes) {
-      if (s.type !== "geo" || !String(textOf(s)).includes("\n")) continue;
-      if (s.props?.color === "white") violations.push(`border ${s.meta.solidrawKey} has no visible stroke`);
-      const dividers = Number(s.meta?.solidrawMermaidDividers ?? 0);
-      if (!dividers) continue;
-      const b = ed.getShapePageBounds(s.id);
-      if (!b) continue;
-      const ruled = shapes.some((line: any) => {
-        if (line.type !== "line") return false;
-        const lb = ed.getShapePageBounds(line.id);
-        if (!lb) return false;
-        const midY = (lb.y + lb.maxY) / 2;
-        const spans = lb.w > b.w * 0.55;
-        const inside = midY > b.y + 4 && midY < b.maxY - 4;
-        const aligned = Math.abs((lb.x + lb.maxX) / 2 - (b.x + b.maxX) / 2) < b.w * 0.35;
-        return spans && inside && aligned;
-      });
-      if (!ruled) violations.push(`divider ${s.meta.solidrawKey}`);
-    }
-    for (const s of shapes) {
-      if (s.type !== "arrow") continue;
-      if (s.props?.kind === "elbow") violations.push(`elbow ${s.meta.solidrawKey}`);
-      if (!s.meta?.solidrawBindStart || !s.meta?.solidrawBindEnd) continue;
-      const terms = new Set(ed.getBindingsFromShape(s.id, "arrow").map((b: any) => b.props.terminal));
-      if (!terms.has("start") || !terms.has("end")) violations.push(`unbound ${s.meta.solidrawKey}`);
-    }
-    return violations;
-  });
+    const s = ed.getCurrentPageShapes().find((s: any) => s.meta?.solidrawKey === k);
+    ed.zoomToBounds(ed.getShapePageBounds(s.id), { animation: { duration: 0 }, inset: 90 });
+  }, key(index));
 }
 
-function diagramSources(src: string): string[] {
-  return [...src.matchAll(/<mermaid\b[^>]*>\{`([\s\S]*?)`\}<\/mermaid>/g)].map((m) => m[1]!);
-}
-
-async function saveSideBySides(page: Page, names: string[], src: string) {
-  mkdirSync(COMPARE, { recursive: true });
-  const sources = diagramSources(src);
-  expect(sources.length).toBe(names.length);
-  const mermaidPage = await page.context().newPage();
-  await mermaidPage.setViewportSize({ width: 900, height: 700 });
-  await mermaidPage.setContent("<!doctype html><body style='margin:0;background:#fff'></body>");
-  await mermaidPage.addScriptTag({ path: MERMAID_JS });
-  await mermaidPage.evaluate(() => (window as any).mermaid.initialize({ startOnLoad: false, securityLevel: "loose", fontFamily: "sans-serif" }));
-  const comparePage = await page.context().newPage();
-  await comparePage.setViewportSize({ width: 1500, height: 860 });
-  for (let i = 0; i < names.length; i++) {
-    const name = names[i]!;
-    await mermaidPage.evaluate(async (code) => {
-      const id = "cmp" + Math.random().toString(36).slice(2);
-      try {
-        const { svg } = await (window as any).mermaid.render(id, code);
-        document.body.innerHTML = `<div id="shot" style="display:inline-block;background:#fff;padding:16px">${svg}</div>`;
-      } catch (err) {
-        document.body.innerHTML = `<div id="shot" style="padding:16px;color:#900;font:16px sans-serif">${String(err)}</div>`;
-      }
-    }, sources[i]);
-    await mermaidPage.locator("#shot").screenshot({ path: path.join(COMPARE, `${name}-mermaid.png`) });
-    const left = readFileSync(path.join(COMPARE, `${name}-mermaid.png`)).toString("base64");
-    const right = readFileSync(path.join(ARTIFACTS, `mermaid-${name}.png`)).toString("base64");
-    await comparePage.setContent(`<!doctype html>
-      <body style="margin:0;background:#f4f4f4;font-family:sans-serif">
-        <div style="display:flex;gap:12px;padding:12px;align-items:flex-start">
-          <figure style="margin:0;background:#fff;padding:8px">
-            <figcaption style="font-weight:700;margin-bottom:8px">Mermaid</figcaption>
-            <img alt="Mermaid ${name}" style="max-width:700px;height:auto" src="data:image/png;base64,${left}" />
-          </figure>
-          <figure style="margin:0;background:#fff;padding:8px">
-            <figcaption style="font-weight:700;margin-bottom:8px">SoliDraw</figcaption>
-            <img alt="SoliDraw ${name}" style="max-width:700px;height:auto" src="data:image/png;base64,${right}" />
-          </figure>
-        </div>
-      </body>`);
-    await comparePage.screenshot({ path: path.join(COMPARE, `${name}-side-by-side.png`), fullPage: true });
+test("all 31 example diagrams are one Pele object at natural size, stable across zoom/resize", async ({ page }) => {
+  await openEditor(page, { pageName: "Diagrams" });
+  await ready(page);
+  const all = await diagrams(page);
+  expect(all).toHaveLength(names.length);
+  for (const [i, diagram] of all.entries()) {
+    expect(diagram.key).toBe(key(i));
+    expect(diagram.state.ok, JSON.stringify(diagram.state)).toBe(true);
+    expect(diagram.svg).toContain('class="pele ');
+    expect(diagram.displayedMatches, names[i]).toBe(true);
+    expect(diagram.props.w).toBe(diagram.state.result.width);
+    expect(diagram.props.h).toBe(diagram.state.result.height);
+    expect(diagram.bounds.w).toBe(diagram.state.result.width);
+    expect(diagram.bounds.h).toBe(diagram.state.result.height);
   }
-  await mermaidPage.close();
-  await comparePage.close();
-}
-
-test("editing mermaid source hot-updates shapes in place", async ({ page }) => {
-  await openEditor(page);
-  await selectPageFromMenu(page, "Diagrams");
-  await waitForDiagrams(page);
-  const before = await readCanvas(page);
-  const decide = owned(before.parts, 0).find((p) => p.text.includes("Decide"));
-  const start = owned(before.parts, 0).find((p) => p.text === "Start" || p.text.includes("Start"));
-  expect(decide?.id).toBeTruthy();
-  expect(start?.id).toBeTruthy();
-  save(FILE, read(FILE).replace("A[Start]", "A[Begin]"));
-  await expect
-    .poll(async () => hasText(owned((await readCanvas(page)).parts, 0), "Begin"), { timeout: 30_000 })
-    .toBe(true);
-  const after = await readCanvas(page);
-  const decideAfter = owned(after.parts, 0).find((p) => p.key === decide!.key);
-  const startAfter = owned(after.parts, 0).find((p) => p.key === start!.key);
-  expect(decideAfter?.id).toBe(decide!.id);
-  expect(startAfter?.id).toBe(start!.id);
-  expect(startAfter?.text.includes("Begin")).toBe(true);
-  expect(hasText(owned(after.parts, 0), "Decide")).toBe(true);
-  await page.screenshot({ path: path.join(ARTIFACTS, "mermaid-hmr-begin.png") });
+  const sizes = all.map((d: any) => [d.id, d.props.w, d.props.h]);
+  for (const z of [0.1, 0.5, 1, 2]) {
+    await page.evaluate((z) => (window as any).__solidrawEditor.setCamera({ x: 0, y: 0, z }), z);
+    expect((await diagrams(page)).map((d: any) => [d.id, d.props.w, d.props.h])).toEqual(sizes);
+  }
+  await page.setViewportSize({ width: 850, height: 650 });
+  expect((await diagrams(page)).map((d: any) => [d.id, d.props.w, d.props.h])).toEqual(sizes);
+  await page.setViewportSize({ width: 1400, height: 900 });
+  for (const [i, name] of names.entries()) {
+    await zoomTo(page, i);
+    await expect(page.locator(`[data-mermaid-shape-id="${all[i].id}"] svg`).first()).toBeVisible();
+    await page.screenshot({ path: path.join(ARTIFACTS, `mermaid-pele-${name}.png`) });
+  }
 });
 
-test("moving a mermaid diagram writes x and y back to the tag", async ({ page }) => {
-  await openEditor(page);
-  await selectPageFromMenu(page, "Diagrams");
-  await waitForDiagrams(page);
-  const before = read(FILE);
-  const start = (await readCanvas(page)).parts.find((p) => p.key.startsWith(`${rootKey(0)}.`) && p.text.includes("Start"));
-  expect(start).toBeTruthy();
-  const from = await center(page, start!.key);
-  await dragOnCanvas(page, from, { x: from.x + 90, y: from.y + 50 });
-  await expect.poll(() => read(FILE), { timeout: 20_000 }).not.toBe(before);
-  const after = expectParses(FILE);
-  expect(after).toContain("<mermaid");
-  expect(after).not.toMatch(/<mermaid x=\{40\} y=\{40\}>\{`flowchart LR/);
-  await page.screenshot({ path: path.join(ARTIFACTS, "mermaid-move-writeback.png") });
+test("source edits update the displayed SVG in place; syntax and empty errors recover at the previous size", async ({ page }) => {
+  await openEditor(page, { pageName: "Diagrams" });
+  await ready(page);
+  await expectEditorSyncIdle(page);
+  const before = (await diagrams(page))[0];
+  const original = read(FILE);
+  save(FILE, original.replace("A[Start]", "A[Begin]"));
+  await expect.poll(async () => (await diagrams(page))[0].svg, { timeout: 15_000 }).toContain("Begin");
+  expect((await diagrams(page))[0].id).toBe(before.id);
+  await zoomTo(page, 0);
+  const updated = (await diagrams(page))[0];
+  const bad = 'flowchart LR\n A[<img src=x onerror=alert(1)>] --> B[';
+  save(FILE, read(FILE).replace(/flowchart LR[\s\S]*?end`/, `${bad}\u0060`));
+  const host = page.locator(`[data-mermaid-shape-id="${before.id}"]`);
+  await expect(host.locator('[role="alert"]')).toContainText(/syntax|expecting|invalid/i);
+  expect(await host.locator("img, script").count()).toBe(0);
+  const failed = (await diagrams(page))[0];
+  expect(failed.state.ok).toBe(false);
+  expect([failed.props.w, failed.props.h]).toEqual([updated.props.w, updated.props.h]);
+  expect(failed.id).toBe(before.id);
+  expect((await diagrams(page))[1].state.ok).toBe(true);
+  await page.screenshot({ path: path.join(ARTIFACTS, "mermaid-pele-syntax-error.png") });
+  save(FILE, original.replace(/flowchart LR[\s\S]*?end`/, "`"));
+  await expect(host.locator('[role="alert"]')).toHaveText("Mermaid source is empty.");
+  save(FILE, original);
+  await expect.poll(async () => (await diagrams(page))[0].svg, { timeout: 15_000 }).toContain("Start");
+  expect((await diagrams(page))[0].id).toBe(before.id);
+  expect((await diagrams(page))[0].state.result.svg).toBe(before.state.result.svg);
+  await page.screenshot({ path: path.join(ARTIFACTS, "mermaid-pele-hmr-recovered.png") });
 });
 
-test("deleting a mermaid diagram removes the tag from source", async ({ page }) => {
-  await openEditor(page);
-  await selectPageFromMenu(page, "Diagrams");
-  await waitForDiagrams(page);
-  expect(read(FILE)).toContain("DELETE_ME_NODE");
-  const target = (await readCanvas(page)).parts.find((p) => p.text.includes("Remove me"));
-  expect(target).toBeTruthy();
-  await page.evaluate((key) => {
-    const ed = (window as any).__solidrawEditor;
-    const s = ed.getCurrentPageShapes().find((sh: any) => sh.meta?.solidrawKey === key);
-    const b = ed.getShapePageBounds(s.id);
-    ed.zoomToBounds(b, { animation: { duration: 0 }, inset: 80 });
-  }, target!.key);
-  const at = await center(page, target!.key);
+test("SVG links cannot hijack selection/drag; move/rotation/opacity and delete write only the tag", async ({ page }) => {
+  save(FILE, read(FILE).replace("A[Start] --> B{Decide}", 'A[Start] --> B{Decide}\n  click A href "https://example.com" "Open" _blank'));
+  await openEditor(page, { pageName: "Diagrams" });
+  await ready(page);
+  await zoomTo(page, 0);
+  const first = (await diagrams(page))[0];
+  const original = read(FILE);
+  const host = page.locator(`[data-mermaid-shape-id="${first.id}"]`);
+  expect(await host.locator("a, [tabindex], [contenteditable=true]").count()).toBe(0);
+  // Pele emits no focusable nodes, and the whole picture is inert: keyboard and
+  // pointer events belong to tldraw's shape layer, never to SVG content.
+  expect(await host.evaluate((el) => (el as HTMLElement).inert)).toBe(true);
+  expect(await host.evaluate((el) => el.hasAttribute("inert"))).toBe(true);
+  expect(await host.locator(".solidraw-mermaid-picture *").evaluateAll((els) =>
+    els.every((el) => getComputedStyle(el).pointerEvents === "none"))).toBe(true);
+  const label = await host.locator('[data-id="A"] text').first().boundingBox();
+  expect(label).toBeTruthy();
+  const at = { x: label!.x + label!.width / 2, y: label!.y + label!.height / 2 };
   await page.mouse.click(at.x, at.y);
-  const selected = await page.evaluate(() =>
-    (window as any).__solidrawEditor.getSelectedShapes().map((s: any) => ({
-      type: s.type,
-      tag: s.meta?.solidrawTag,
-      key: s.meta?.solidrawKey,
-      part: s.meta?.solidrawMermaidPart,
-    })),
-  );
-  expect(selected.some((s: { tag?: string }) => s.tag === "mermaid")).toBe(true);
+  await expect.poll(() =>
+    page.evaluate(() => (window as any).__solidrawEditor.getSelectedShapeIds())
+  ).toEqual([first.id]);
+  await dragOnCanvas(page, at, { x: at.x + 80, y: at.y + 40 });
+  await expect.poll(() => read(FILE), { timeout: 20_000 }).not.toBe(original);
+  await expectEditorSyncIdle(page);
+  const moved = (await diagrams(page))[0];
+  expect(moved.x).toBeGreaterThan(first.x);
+  expect(moved.y).toBeGreaterThan(first.y);
+  await page.evaluate((id) => {
+    const ed = (window as any).__solidrawEditor;
+    ed.updateShape({ id, type: "solidraw-mermaid", rotation: Math.PI / 6, opacity: 0.5 });
+  }, first.id);
+  await expect.poll(() => read(FILE)).toMatch(/rotation=\{29\.999|rotation=\{30\}/);
+  await expect.poll(() => read(FILE)).toContain("opacity={0.5}");
+  const stripTransform = (src: string) => src.replace(/^(\s*)<mermaid\b[^>]*>/m, "$1<mermaid>");
+  expect(stripTransform(expectParses(FILE))).toBe(stripTransform(original));
+  await page.screenshot({ path: path.join(ARTIFACTS, "mermaid-pele-move-writeback.png") });
+  expect(page.context().pages()).toHaveLength(1);
+
+  await zoomTo(page, 30);
+  const target = await center(page, key(30));
+  await page.mouse.click(target.x, target.y);
   await page.keyboard.press("Delete");
-  await expect.poll(() => read(FILE).includes("DELETE_ME_NODE"), { timeout: 20_000 }).toBe(false);
+  await expect.poll(() => read(FILE)).not.toContain("DELETE_ME_NODE");
+  await expect.poll(async () => (await shapes(page))[key(30)]).toBeUndefined();
   expectParses(FILE);
   expect(read(FILE)).toContain("flowchart LR");
-  await page.screenshot({ path: path.join(ARTIFACTS, "mermaid-delete-writeback.png") });
+  await page.screenshot({ path: path.join(ARTIFACTS, "mermaid-pele-delete-writeback.png") });
+});
+
+test("duplicate and paste persist new Mermaid tags with distinct SVG ids and no unmanaged ghosts", async ({ page }) => {
+  save(FILE, scene(`<mermaid x={40} y={40} code={\`flowchart LR\n A[Same] --> B[Source]\`} />`));
+  await openEditor(page, { pageName: "Diagrams" });
+  await ready(page, 1);
+  await expectEditorSyncIdle(page);
+  const first = (await diagrams(page))[0];
+  await page.evaluate((id) => {
+    const ed = (window as any).__solidrawEditor;
+    ed.select(id);
+    ed.duplicateShapes([id], { x: 0, y: 180 });
+  }, first.id);
+  await expect.poll(() => (read(FILE).match(/<mermaid\b/g) ?? []).length).toBe(2);
+  await expectEditorSyncIdle(page);
+  await expectNoUnmanagedShapes(page);
+  await page.evaluate((id) => {
+    const ed = (window as any).__solidrawEditor;
+    ed.putContentOntoCurrentPage(ed.getContentFromCurrentPage([id]), { point: { x: 600, y: 300 } });
+    ed.zoomToFit({ animation: { duration: 0 } });
+  }, first.id);
+  await expect.poll(() => (read(FILE).match(/<mermaid\b/g) ?? []).length).toBe(3);
+  await expectEditorSyncIdle(page);
+  await expectNoUnmanagedShapes(page);
+  await ready(page, 3);
+  const all = await diagrams(page);
+  expect(new Set(all.map((d: any) => d.key)).size).toBe(3);
+  expect(new Set(all.map((d: any) => d.state.idPrefix)).size).toBe(3);
+  expect(new Set(all.map((d: any) => d.state.source)).size).toBe(1);
+  const svgIds = await page.locator(".solidraw-mermaid-picture svg [id]").evaluateAll((els) => els.map((el) => el.id));
+  expect(new Set(svgIds).size).toBe(svgIds.length);
+  await page.screenshot({ path: path.join(ARTIFACTS, "mermaid-pele-duplicate-paste.png") });
+  await reloadEditor(page, { pageName: "Diagrams" });
+  await ready(page, 3);
+});
+
+test("theme changes keep layout; SVG and PNG exports include resolved diagrams and all sans faces", async ({ page }) => {
+  save(FILE, scene(`<mermaid code={\`flowchart LR\n accTitle: Export diagram\n A["<b>Bold</b> and <i>italic</i>"] --> B[Exported]\`} />`));
+  await openEditor(page, { pageName: "Diagrams" });
+  await ready(page, 1);
+  const initial = (await diagrams(page))[0];
+  const styledText = await page.locator(".solidraw-mermaid-picture tspan").evaluateAll((els) => els.map((el) => ({
+    text: el.textContent, weight: getComputedStyle(el).fontWeight, style: getComputedStyle(el).fontStyle,
+  })));
+  expect(styledText).toContainEqual({ text: "Bold", weight: "700", style: "normal" });
+  expect(styledText).toContainEqual({ text: "italic", weight: "400", style: "italic" });
+  const colour = () => page.locator(".solidraw-mermaid-picture text").first().evaluate((el) => getComputedStyle(el).fill);
+  const light = await colour();
+  await page.evaluate(() => (window as any).__solidrawEditor.user.updateUserPreferences({ colorScheme: "dark" }));
+  await expect.poll(colour).not.toBe(light);
+  expect((await diagrams(page))[0].state.result.svg).toBe(initial.state.result.svg);
+  const exported = await page.evaluate(async (id) => {
+    const ed = (window as any).__solidrawEditor;
+    const light = await ed.getSvgString([id], { darkMode: false });
+    const dark = await ed.getSvgString([id], { darkMode: true });
+    const png = await ed.toImage([id], { format: "png", background: true });
+    const bytes = new Uint8Array(await png.blob.arrayBuffer());
+    return { light: light.svg, dark: dark.svg, png: Array.from(bytes) };
+  }, initial.id);
+  const lightSvg = exported.light as string;
+  expect(lightSvg).toContain("Exported");
+  expect(lightSvg).toContain("pele-flowchart");
+  expect(lightSvg).not.toContain("var(--");
+  expect(lightSvg).not.toContain('foreignObject');
+  expect(exported.dark).not.toBe(lightSvg);
+  expect(lightSvg).toContain('font-family="tldraw_sans, sans-serif"');
+  expect((lightSvg.match(/@font-face/g) ?? []).length).toBe(4);
+  expect(lightSvg).toMatch(/font-style: italic/);
+  expect(lightSvg).toMatch(/font-weight: bold/);
+  const exportedIds = [...lightSvg.matchAll(/\sid="([^"]+)"/g)].map((m) => m[1]);
+  const displayedIds = [...initial.state.result.svg.matchAll(/\sid="([^"]+)"/g)].map((m) => m[1]);
+  expect(exportedIds.some((id) => displayedIds.includes(id))).toBe(false);
+  expect(exported.png.slice(0, 8)).toEqual([137, 80, 78, 71, 13, 10, 26, 10]);
+  writeFileSync(path.join(ARTIFACTS, "mermaid-pele-export.svg"), lightSvg);
+  writeFileSync(path.join(ARTIFACTS, "mermaid-pele-export.png"), Buffer.from(exported.png));
+  await page.screenshot({ path: path.join(ARTIFACTS, "mermaid-pele-dark-theme.png") });
+});
+
+test("late sans fonts are loaded before measurement and invalidate the diagram geometry", async ({ page }) => {
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  await page.route("**/fonts/IBMPlexSans*", async (route) => { await gate; await route.continue(); });
+  save(FILE, scene(`<mermaid code={\`flowchart LR\n A[This label uses the loaded sans metrics] --> B[Ready]\`} />`));
+  try {
+    await openEditor(page, { pageName: "Diagrams" });
+    await expect(page.getByText("Loading diagram font…", { exact: true })).toBeVisible();
+    const before = (await diagrams(page))[0];
+    expect([before.props.w, before.props.h]).toEqual([320, 180]);
+    release();
+    await ready(page, 1);
+    const after = (await diagrams(page))[0];
+    expect(after.id).toBe(before.id);
+    expect([after.bounds.w, after.bounds.h]).toEqual([after.state.result.width, after.state.result.height]);
+    expect([after.props.w, after.props.h]).not.toEqual([before.props.w, before.props.h]);
+    const font = await page.locator(".solidraw-mermaid-picture text").first().evaluate((el) => ({
+      family: getComputedStyle(el).fontFamily,
+      loaded: [...document.fonts].filter((f) => f.family === "tldraw_sans" && f.status === "loaded").length,
+    }));
+    expect(font.family).toBe("tldraw_sans, sans-serif");
+    expect(font.loaded).toBe(4);
+    await page.screenshot({ path: path.join(ARTIFACTS, "mermaid-pele-font-ready.png") });
+  } finally { release(); }
 });

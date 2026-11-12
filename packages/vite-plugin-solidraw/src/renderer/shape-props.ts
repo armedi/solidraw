@@ -1,5 +1,7 @@
 /** Map Solid layout nodes ↔ tldraw shape records (props + meta). */
-import type { TLShape } from "tldraw";
+import { getIndices, type TLShape } from "tldraw";
+import { MERMAID_DEFAULT_SIZE } from "../mermaid/diagram.ts";
+import { mermaidSourceOf } from "../mermaid/source.ts";
 import { plainTextFromRichText, richTextFromProp } from "../shared/rich-text.ts";
 import type { PlanEntry, SolidrawNode } from "./reconcile.ts";
 import { textOf } from "./reconcile.ts";
@@ -124,14 +126,13 @@ function geoProps(n: SolidrawNode, prev: Record<string, unknown>) {
 function linePointsFromProp(p: Record<string, unknown>, prev: Record<string, unknown>) {
   if (Array.isArray(p.points)) {
     const pts: Record<string, { id: string; index: string; x: number; y: number }> = {};
-    let i = 0;
-    for (const pt of p.points) {
-      if (!isPoint(pt)) continue;
-      i++;
-      const id = `a${i}`;
-      pts[id] = { id, index: id as never, x: num(pt.x, 0), y: num(pt.y, 0) };
-    }
-    if (i >= 2) return pts;
+    const points = p.points.filter(isPoint);
+    const indices = getIndices(points.length);
+    points.forEach((pt, i) => {
+      const id = indices[i]!;
+      pts[id] = { id, index: id, x: num(pt.x, 0), y: num(pt.y, 0) };
+    });
+    if (points.length >= 2) return pts;
   }
   return (prev.points as Record<string, unknown>) ?? {};
 }
@@ -154,12 +155,15 @@ export function shapeRecord(entry: PlanEntry, parentId: string, existing?: TLSha
     y: num(p.y, 0),
     rotation: num(p.rotation, 0) * (Math.PI / 180),
     opacity: Math.max(0, Math.min(1, num(p.opacity, 1))),
-    isLocked: Boolean(p.isLocked ?? existing?.isLocked ?? false),
+    isLocked: Boolean(p.isLocked ?? false),
     meta: metaFor(entry, sig),
   };
 
   let props: Record<string, unknown>;
   switch (type) {
+    case "solidraw-mermaid":
+      props = { source: mermaidSourceOf(n), w: Number(prev.w ?? MERMAID_DEFAULT_SIZE.w), h: Number(prev.h ?? MERMAID_DEFAULT_SIZE.h), fontReady: Boolean(prev.fontReady) };
+      break;
     case "geo":
       props = geoProps(n, prev);
       break;

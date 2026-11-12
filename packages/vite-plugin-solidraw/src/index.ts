@@ -186,7 +186,8 @@ export default function solidraw(options: SolidrawOptions = {}): Plugin[] {
         appType: "custom",
         resolve: { dedupe: ["solid-js"] },
         optimizeDeps: {
-          // Crawl the prebuilt editor where it is installed. A nested include
+          // Crawl the prebuilt editor (including Pele's renderer import) where
+          // it is installed. A nested include
           // (`vite-plugin-solidraw > react`) only resolves when the user
           // project itself depends on this package, which the CLI does not.
           entries: [clientFile, rendererFile],

@@ -1,6 +1,5 @@
 /** Pure helpers for mapping the rendered Solid tree onto tldraw shapes. */
 import type { TLShapeId } from "tldraw";
-import { expandedMermaidChildren } from "../mermaid/expand.ts";
 import { tagToTldrawType } from "../shared/shapes.ts";
 import { signature } from "./shape-props.ts";
 
@@ -66,47 +65,11 @@ export function buildPlan(container: SolidrawNode): PlanEntry[] {
       seen.set(base, n + 1);
       const key = n === 0 ? base : `${base}~${n}`;
       out.push({ key, sourceId, file, node, parentKey, siblingIndex: siblingIndex++ });
-      if (node.type.toLowerCase() === "mermaid") {
-        const generated = expandedMermaidChildren(node, key);
-        for (const child of generated) child.parent = node;
-        walk(generated, key);
-      }
-      walk(node.children, key);
+      if (node.type.toLowerCase() !== "mermaid") walk(node.children, key);
     }
   };
   walk(container.children, null);
   return out;
-}
-
-/**
- * Plan key for a layout node that exists in the live tree (not a generated
- * mermaid part). Matches `buildPlan` for those nodes.
- */
-export function findLayoutNodeByKey(root: SolidrawNode | null, key: string): SolidrawNode | null {
-  if (!root || !key) return null;
-  const seen = new Map<string, number>();
-  let anon = 0;
-  const walk = (nodes: SolidrawNode[]): SolidrawNode | null => {
-    for (const node of nodes) {
-      if (node.type === "#text") continue;
-      if (!shapeTypeForElement(node.type)) {
-        const nested = walk(node.children);
-        if (nested) return nested;
-        continue;
-      }
-      const sourceId = nodeSourceId(node);
-      const file = nodeFile(node);
-      const base = sourceId ? `${file}#${sourceId}` : `anon:${anon++}`;
-      const n = seen.get(base) ?? 0;
-      seen.set(base, n + 1);
-      const nodeKey = n === 0 ? base : `${base}~${n}`;
-      if (nodeKey === key) return node;
-      const nested = walk(node.children);
-      if (nested) return nested;
-    }
-    return null;
-  };
-  return walk(root.children);
 }
 
 export function textOf(node: SolidrawNode): string {

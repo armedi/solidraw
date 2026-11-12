@@ -9,8 +9,7 @@
  */
 import { createRenderer } from "solid-js/universal";
 import { getIndicesBetween, type Editor, type IndexKey, type TLShape, type TLShapeId } from "tldraw";
-import { syncMermaidArrowBindings } from "../mermaid/bindings.ts";
-import { setMermaidLayoutListener, syncMermaidSources } from "../mermaid/expand.ts";
+import { initializeMermaidFonts } from "../mermaid/diagram.ts";
 import { syncArrowBindings } from "./arrow-bindings.ts";
 import { ensureMediaAssetId } from "./media-asset.ts";
 import { shapeRecord as buildShapeRecord, signature } from "./shape-props.ts";
@@ -32,9 +31,16 @@ import { attachShapePointerEvents, resetShapePointerEvents } from "./shape-event
 
 export type { ReconcileStats, SolidrawNode };
 export { buildPlan, shapeTypeForElement };
+export {
+  getDisplayedMermaidDiagram, getMermaidRenderState, getMermaidThemeContext,
+  MERMAID_DEFAULT_SIZE, MERMAID_FONT_FACES, MERMAID_FONT_FAMILY, MERMAID_FONT_SIZE, MERMAID_PICTURE_CSS,
+  prepareMermaidShape, publishDisplayedMermaidDiagram,
+  type DisplayedMermaidDiagram, type MermaidRenderState, type MermaidShape, type MermaidThemeContext,
+} from "../mermaid/diagram.ts";
 
 let editorRef: Editor | null = null;
 let detachShapeEvents: (() => void) | null = null;
+let detachMermaidFonts: (() => void) | null = null;
 let container: SolidrawNode | null = null;
 let disposeRoot: (() => void) | null = null;
 let building = false;
@@ -69,8 +75,10 @@ const removalHold = new Map<string, { shapeId: TLShapeId; meta: Record<string, u
 
 export function setEditor(editor: Editor) {
   detachShapeEvents?.();
+  detachMermaidFonts?.();
   editorRef = editor;
   detachShapeEvents = attachShapePointerEvents(editor, () => container);
+  detachMermaidFonts = initializeMermaidFonts(editor);
 }
 export function getEditor() {
   return editorRef;
@@ -157,6 +165,7 @@ function updateOrRecreateShape(editor: Editor, prev: TLShape, rec: ShapeRec): TL
     y: rec.y,
     rotation: rec.rotation,
     opacity: rec.opacity,
+    isLocked: rec.isLocked,
     props: propsForShapeUpdate(prev, rec.props),
     meta: rec.meta,
   } as never);
@@ -277,7 +286,7 @@ export function commitStructuralRemovals(): ReconcileStats | null {
     editor.run(() => {
       editor.deleteShapes(deleteIds);
       stats.deleted = deleteIds.length;
-    }, { history: "ignore" });
+    }, { history: "ignore", ignoreShapeLock: true });
   });
   emitStats(stats, "hmr");
   return stats;
@@ -344,7 +353,7 @@ function flushBatch(reason: string) {
         if (prev.parentId !== parentId) editor.reparentShapes([prev.id], parentId);
         const cur = editor.getShape(prev.id)!;
         if (
-          cur.x !== rec.x || cur.y !== rec.y || cur.rotation !== rec.rotation || cur.opacity !== rec.opacity ||
+          cur.x !== rec.x || cur.y !== rec.y || cur.rotation !== rec.rotation || cur.opacity !== rec.opacity || cur.isLocked !== rec.isLocked ||
           !sameJson(cur.props, rec.props) || !sameJson(cur.meta, rec.meta) ||
           !reconcileTypesCompatible(prev.type, rec.type)
         ) {
@@ -436,12 +445,10 @@ function flushBatch(reason: string) {
       if (insertedEntries.some((e) => tagToTldrawType(e.node.type) === "arrow")) {
         syncArrowBindings(editor, insertedEntries, keyToShapeId);
       }
-      syncMermaidArrowBindings(editor);
-    }, { history: "ignore" });
+    }, { history: "ignore", ignoreShapeLock: true });
   });
 
   emitStats(stats, reason);
-  syncMermaidSources(root);
 }
 
 /** Full-tree reconcile — fallback when solid-refresh invalidates a module. */
@@ -542,12 +549,10 @@ export function reconcile(reason = "manual", opts?: ReconcileOptions): Reconcile
         reorderShapeList(editor, ids, stats);
       }
       syncArrowBindings(editor, plan, keyToShapeId);
-      syncMermaidArrowBindings(editor);
-    }, { history: "ignore" });
+    }, { history: "ignore", ignoreShapeLock: true });
   });
 
   emitStats(stats, reason);
-  syncMermaidSources(container);
   return stats;
 }
 
@@ -591,17 +596,11 @@ export function syncLayoutOrderFromTree(reason = "hmr"): ReconcileStats | null {
         stats.reordered++;
       }
       reorderShapeList(editor, topLevelLayoutShapeIds(root), stats);
-    }, { history: "ignore" });
+    }, { history: "ignore", ignoreShapeLock: true });
   });
   emitStats(stats, reason);
   return stats;
 }
-
-setMermaidLayoutListener(() => {
-  queueMicrotask(() => {
-    if (editorRef && container) reconcile("mermaid");
-  });
-});
 
 const runtime = createRenderer<SolidrawNode>({
   createElement(type: string) {
