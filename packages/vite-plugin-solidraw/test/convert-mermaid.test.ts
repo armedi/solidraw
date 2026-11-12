@@ -8,7 +8,7 @@ import { computeStructuralIds, jsxTagName } from "../src/server/ids.ts";
 import { parseModule } from "../src/server/source-tag.ts";
 import { commitSource } from "../src/server/file-store.ts";
 import type { ConvertedNode } from "../src/server/convert-mermaid.ts";
-import { mermaidSourceOf } from "../src/mermaid/expand.ts";
+import { mermaidSourceOf } from "../src/mermaid/source.ts";
 
 let root: string, full: string, ctx: ApiContext;
 const file = "pages/diagram.tsx";

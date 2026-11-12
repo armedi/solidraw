@@ -17,8 +17,19 @@ async function call(page: Page, method: string, body: Record<string, unknown>) {
 async function snapshot(page: Page) {
   return page.evaluate(() => {
     const ed = (window as any).__solidrawEditor;
+    const sortablePoints = (points: any) => {
+      if (!points || typeof points !== "object") return points;
+      return Object.values(points)
+        .sort((a: any, b: any) => (a.index < b.index ? -1 : a.index > b.index ? 1 : 0))
+        .map((p: any) => ({ x: p.x, y: p.y }));
+    };
     return ed.getCurrentPageShapes().filter((s: any) => s.meta.solidrawFile === "pages/diagrams.tsx")
-      .map((s: any) => ({ key: s.meta.solidrawKey, type: s.type, x: s.x, y: s.y, rotation: s.rotation, opacity: s.opacity, props: s.props }))
+      .map((s: any) => ({
+        key: s.meta.solidrawKey, type: s.type, x: s.x, y: s.y, rotation: s.rotation, opacity: s.opacity,
+        // Line-point ids/indices are freshly jittered fractional keys on every
+        // shape creation; compare the geometry they order, not their aliases.
+        props: s.type === "line" ? { ...s.props, points: sortablePoints(s.props.points) } : s.props,
+      }))
       .sort((a: any, b: any) => a.key.localeCompare(b.key));
   });
 }
@@ -34,7 +45,14 @@ test("conversion API, server undo and server redo reconcile exact source snapsho
   const original = source(`<mermaid x={40} y={40} rotation={30} opacity={0.5}>{\`flowchart LR\nA-->B\`}</mermaid>`);
   save(FILE, original);
   await openEditor(page, { pageName: "Diagrams" });
-  await expect.poll(async () => (await snapshot(page)).length).toBeGreaterThan(2);
+  await expect.poll(async () => (await snapshot(page)).map((s: any) => s.type)).toEqual(["solidraw-mermaid"]);
+  // T1 renders the tag as one diagram object. Wait for Pele's natural size and
+  // the font-ready flag so the undo snapshot compares settled props.
+  await expect.poll(() => page.evaluate(() => {
+    const ed = (window as any).__solidrawEditor;
+    const shape = ed.getCurrentPageShapes().find((s: any) => s.meta?.solidrawFile === "pages/diagrams.tsx");
+    return Boolean(shape && shape.props.fontReady && shape.props.w > 0);
+  })).toBe(true);
   const before = await snapshot(page);
   const selected = { file, stableId: "0" };
   const checked = await call(page, "checkMermaidConvertible", selected);
