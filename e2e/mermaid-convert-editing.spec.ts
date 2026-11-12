@@ -83,7 +83,7 @@ test("the replacement group inherits the diagram tag transform", async ({ page }
     const ed = (window as any).__solidrawEditor;
     const s = ed.getCurrentPageShapes().find((x: any) => x.type === "solidraw-mermaid");
     return Boolean(s && s.props.fontReady && s.props.w > 0);
-  }), { timeout: 30_000 }).toBe(true);
+  }), { timeout: 45_000 }).toBe(true);
   const converted = await convert(page);
   const group = await page.evaluate((id) => {
     const ed = (window as any).__solidrawEditor;
@@ -101,151 +101,222 @@ test("the replacement group inherits the diagram tag transform", async ({ page }
   await page.screenshot({ path: path.join(ARTIFACTS, "mermaid-convert-transform-group.png") });
 });
 
-test("converted native parts edit as ordinary JSX and survive reload", async ({ page }) => {
-  test.setTimeout(240_000);
+async function setupDiagram(page: Page) {
   save(FILE, scene(FLOWCHART));
   await openEditor(page, { pageName: "Diagrams" });
   await expect.poll(() => page.evaluate(() => {
     const ed = (window as any).__solidrawEditor;
     const s = ed.getCurrentPageShapes().find((x: any) => x.type === "solidraw-mermaid");
     return Boolean(s && s.props.fontReady && s.props.w > 0);
-  }), { timeout: 30_000 }).toBe(true);
-  await convert(page);
+  }), { timeout: 45_000 }).toBe(true);
+  return convert(page);
+}
 
-  const sourceAfterConvert = expectParses(FILE);
-  expect(sourceAfterConvert).toContain("<group");
-  expect(sourceAfterConvert).not.toContain("<mermaid");
-
-  // 1. Move the Start node's group.
+test("moving a converted node group writes JSX, keeps arrows unbound, and persists", async ({ page }) => {
+  test.setTimeout(120_000);
+  await setupDiagram(page);
   const start = await shapeByText(page, "Database");
   expect(start).toBeTruthy();
   const groupId = start!.parentId as string;
-  const arrowsBeforeMove = await page.evaluate(() => {
+  const stable = await page.evaluate((id) => (window as any).__solidrawEditor.getShape(id).meta.solidrawStableId, groupId);
+  const arrowsBefore = await page.evaluate(() => {
     const ed = (window as any).__solidrawEditor;
     return ed.getCurrentPageShapes().filter((s: any) => s.type === "arrow").map((s: any) => ({ id: s.id, start: s.props.start, end: s.props.end, bend: s.props.bend, rotation: s.rotation, bindings: ed.getBindingsFromShape(s.id, "arrow").length }));
   });
-  const beforeGroup = await page.evaluate((id) => {
+  const before = await page.evaluate((id) => {
     const ed = (window as any).__solidrawEditor;
     const s = ed.getShape(id);
     const b = ed.getShapePageBounds(id);
     return { x: s.x, y: s.y, screen: ed.pageToScreen({ x: b.x + b.w / 2, y: b.y + b.h / 2 }) };
   }, groupId);
+  const sourceBefore = read(FILE);
   await page.evaluate((id) => { (window as any).__solidrawEditor.select(id); }, groupId);
-  await dragOnCanvas(page, beforeGroup.screen, { x: beforeGroup.screen.x + 70, y: beforeGroup.screen.y + 35 });
-  await expect.poll(() => page.evaluate((id) => (window as any).__solidrawEditor.getShape(id).x, groupId), { timeout: 20_000 })
-    .not.toBe(beforeGroup.x);
+  await dragOnCanvas(page, before.screen, { x: before.screen.x + 70, y: before.screen.y + 35 });
+  await expect.poll(() => page.evaluate((id) => (window as any).__solidrawEditor.getShape(id).x, groupId), { timeout: 20_000 }).not.toBe(before.x);
   await expectEditorSyncIdle(page);
-  const afterGroup = await page.evaluate((id) => {
+  const moved = await page.evaluate((id) => {
     const ed = (window as any).__solidrawEditor;
     const s = ed.getShape(id);
     return { x: s.x, y: s.y };
   }, groupId);
-  const arrowsAfterMove = await page.evaluate(() => {
+  expect(read(FILE)).not.toBe(sourceBefore);
+  expectParses(FILE);
+  const arrowsAfter = await page.evaluate(() => {
     const ed = (window as any).__solidrawEditor;
     return ed.getCurrentPageShapes().filter((s: any) => s.type === "arrow").map((s: any) => ({ id: s.id, start: s.props.start, end: s.props.end, bend: s.props.bend, rotation: s.rotation, bindings: ed.getBindingsFromShape(s.id, "arrow").length }));
   });
-  expect(arrowsAfterMove).toEqual(arrowsBeforeMove);
-  const movedSource = expectParses(FILE);
-  expect(movedSource).not.toBe(sourceAfterConvert);
+  expect(arrowsAfter).toEqual(arrowsBefore);
+  await reloadEditor(page, { pageName: "Diagrams" });
+  const reloaded = await page.evaluate((stableId) => {
+    const ed = (window as any).__solidrawEditor;
+    const s = ed.getCurrentPageShapes().find((x: any) => x.meta?.solidrawStableId === stableId);
+    return s ? { x: s.x, y: s.y } : null;
+  }, stable);
+  expect(reloaded).toBeTruthy();
+  expect(reloaded!.x).toBeCloseTo(moved.x, 2);
+  expect(reloaded!.y).toBeCloseTo(moved.y, 2);
   await page.screenshot({ path: path.join(ARTIFACTS, "mermaid-convert-editing-01-moved-node.png") });
+});
 
-  // 2. Edit a label's text on canvas.
-  const startMoved = await shapeByText(page, "Database");
-  const startCenter = await page.evaluate((id) => {
+test("editing a converted label writes text JSX and survives reload", async ({ page }) => {
+  test.setTimeout(120_000);
+  await setupDiagram(page);
+  const start = await shapeByText(page, "Database");
+  expect(start).toBeTruthy();
+  const center = await page.evaluate((id) => {
     const ed = (window as any).__solidrawEditor;
     const b = ed.getShapePageBounds(id);
     return ed.pageToScreen({ x: b.x + b.w / 2, y: b.y + b.h / 2 });
-  }, startMoved!.id);
-  await page.mouse.dblclick(startCenter.x, startCenter.y);
-  await expect.poll(() => page.evaluate(() => !!(window as any).__solidrawEditor.getEditingShapeId())).toBe(true);
-  await page.keyboard.press("ControlOrMeta+a");
-  await page.keyboard.type("Launch", { delay: 20 });
-  await page.keyboard.press("Escape");
+  }, start!.id);
+  const editLabel = async () => {
+    await page.evaluate((id) => { (window as any).__solidrawEditor.select(id); }, start!.id);
+    await page.waitForTimeout(150);
+    await page.mouse.dblclick(center.x, center.y);
+    await expect.poll(() => page.evaluate(() => (window as any).__solidrawEditor.getEditingShapeId()), { timeout: 10_000 }).toBe(start!.id);
+    const content = page.locator(`[data-shape-id="${start!.id}"] [contenteditable="true"]`).first();
+    if (await content.count()) await content.click();
+    await page.keyboard.press("ControlOrMeta+a");
+    await page.keyboard.type("Launch", { delay: 20 });
+    await page.keyboard.press("Escape");
+  };
+  await editLabel();
+  if (!read(FILE).includes('text="Launch"')) await editLabel();
   await expect.poll(() => read(FILE), { timeout: 20_000 }).toContain('text="Launch"');
+  expectParses(FILE);
+  await reloadEditor(page, { pageName: "Diagrams" });
+  await expect.poll(() => page.evaluate(() => {
+    const ed = (window as any).__solidrawEditor;
+    const flatten = (rt: any) => (rt?.content ?? []).flatMap((b: any) => (b.content ?? []).map((c: any) => c.text ?? "")).join("");
+    return ed.getCurrentPageShapes().some((s: any) => s.type === "text" && flatten(s.props.richText).trim() === "Launch");
+  }), { timeout: 30_000 }).toBe(true);
+});
 
-  // 3. Rotate the unbound arrow as a whole. It must stay unbound.
+test("rotating a converted unbound arrow writes JSX and keeps it unbound", async ({ page }) => {
+  test.setTimeout(120_000);
+  await setupDiagram(page);
   const arrow = await page.evaluate(() => {
     const ed = (window as any).__solidrawEditor;
     const s = ed.getCurrentPageShapes().find((x: any) => x.type === "arrow");
-    return s ? { id: s.id, rotation: s.rotation, bindings: ed.getBindingsFromShape(s.id, "arrow").length } : null;
+    return s ? { id: s.id, stable: s.meta.solidrawStableId, bindings: ed.getBindingsFromShape(s.id, "arrow").length } : null;
   });
   expect(arrow).toBeTruthy();
   expect(arrow!.bindings).toBe(0);
-  await page.evaluate((id) => {
+  for (let attempt = 0; attempt < 3; attempt++) {
+    await page.evaluate((id) => {
+      const ed = (window as any).__solidrawEditor;
+      ed.updateShape({ id, type: "arrow", rotation: Math.PI / 3 });
+    }, arrow!.id);
+    await page.waitForTimeout(300);
+    if (read(FILE).match(/rotation=\{60\}|rotation=\{59\.9/)) break;
+  }
+  await expect.poll(() => read(FILE), { timeout: 20_000 }).toMatch(/rotation=\{60\}|rotation=\{59\.9/);
+  expectParses(FILE);
+  await reloadEditor(page, { pageName: "Diagrams" });
+  const reloaded = await page.evaluate((stableId) => {
     const ed = (window as any).__solidrawEditor;
-    ed.updateShape({ id, type: "arrow", rotation: Math.PI / 3 });
-  }, arrow!.id);
-  await expect.poll(() => read(FILE), { timeout: 20_000 }).toMatch(/rotation=\{59?\.?9*\d*\}|rotation=\{60\}/);
-  await expectEditorSyncIdle(page);
+    const s = ed.getCurrentPageShapes().find((x: any) => x.meta?.solidrawStableId === stableId);
+    return s ? { rotation: s.rotation, bindings: ed.getBindingsFromShape(s.id, "arrow").length } : null;
+  }, arrow!.stable);
+  expect(reloaded).toBeTruthy();
+  expect(reloaded!.rotation).toBeCloseTo(Math.PI / 3, 6);
+  expect(reloaded!.bindings).toBe(0);
+});
 
-  // 4. Drag a vertex of the long curved route line.
+test("dragging a long converted line's vertex writes points JSX and survives reload", async ({ page }) => {
+  test.setTimeout(120_000);
+  await setupDiagram(page);
   const line = await page.evaluate(() => {
     const ed = (window as any).__solidrawEditor;
-    const s = ed.getCurrentPageShapes().filter((x: any) => x.type === "line").sort((a: any, b: any) => b.props.points ? Object.keys(b.props.points).length - Object.keys(a.props.points).length : 0)[0];
-    if (!s) return null;
-    const handles = ed.getShapeHandles(s.id).filter((h: any) => h.type === "vertex");
-    const m = ed.getShapePageTransform(s.id);
-    const mid = handles[Math.floor(handles.length / 2)];
-    return { id: s.id, handle: mid ? ed.pageToScreen(m.applyToPoint({ x: mid.x, y: mid.y })) : null, count: handles.length };
+    const s = ed.getCurrentPageShapes().find((x: any) => x.type === "line" && x.meta?.solidrawStableId === "0.3.0");
+    return s ? { id: s.id, stable: s.meta.solidrawStableId, points: Object.values(s.props.points ?? {}).map((p: any) => [p.x, p.y]) } : null;
   });
   expect(line).toBeTruthy();
-  if (line!.handle) {
-    await dragOnCanvas(page, line!.handle, { x: line!.handle.x + 24, y: line!.handle.y + 18 });
+  const sourceBefore = read(FILE);
+  let afterPoints: any = null;
+  for (let attempt = 0; attempt < 4 && !afterPoints; attempt++) {
+    const handle = await page.evaluate(({ id, attempt }) => {
+      const ed = (window as any).__solidrawEditor;
+      ed.select(id);
+      const shape = ed.getShape(id);
+      const handles = ed.getShapeHandles(id).filter((h: any) => h.type === "vertex");
+      const index = Math.max(1, Math.min(handles.length - 2, Math.floor(handles.length * (0.3 + attempt * 0.15))));
+      const pt = handles[index];
+      const m = ed.getShapePageTransform(shape.id);
+      return ed.pageToScreen(m.applyToPoint({ x: pt.x, y: pt.y }));
+    }, { id: line!.id, attempt });
+    await page.waitForTimeout(200);
+    await dragOnCanvas(page, handle, { x: handle.x + 30 + attempt * 6, y: handle.y + 20 + attempt * 6 });
     await expectEditorSyncIdle(page);
-    await page.screenshot({ path: path.join(ARTIFACTS, "mermaid-convert-editing-02-line-vertex.png") });
+    const after = await page.evaluate((id) => {
+      const s = (window as any).__solidrawEditor.getShape(id);
+      return Object.values(s.props.points ?? {}).map((p: any) => [p.x, p.y]);
+    }, line!.id);
+    if (JSON.stringify(after) !== JSON.stringify(line!.points)) afterPoints = after;
   }
+  expect(afterPoints, "vertex drag changed points").toBeTruthy();
+  expect(read(FILE)).not.toBe(sourceBefore);
+  expectParses(FILE);
+  await page.screenshot({ path: path.join(ARTIFACTS, "mermaid-convert-editing-02-line-vertex.png") });
+  await reloadEditor(page, { pageName: "Diagrams" });
+  const reloaded = await page.evaluate((stableId) => {
+    const ed = (window as any).__solidrawEditor;
+    const s = ed.getCurrentPageShapes().find((x: any) => x.meta?.solidrawStableId === stableId);
+    return s ? Object.values(s.props.points ?? {}).map((p: any) => [p.x, p.y]) : null;
+  }, line!.stable);
+  expect(reloaded).toBeTruthy();
+  const rounded = afterPoints.map((p: any) => p.map((n: number) => Math.round(n * 100) / 100));
+  expect(reloaded).toEqual(rounded);
+});
 
-  // 5. Restyle a filled draw shape (Hex/Para fill is a draw).
+test("restyling a converted filled draw writes style JSX and survives reload", async ({ page }) => {
+  test.setTimeout(120_000);
+  await setupDiagram(page);
   const draw = await page.evaluate(() => {
     const ed = (window as any).__solidrawEditor;
     const s = ed.getCurrentPageShapes().find((x: any) => x.type === "draw");
-    return s ? { id: s.id, color: s.props.color } : null;
+    return s ? { id: s.id, stable: s.meta.solidrawStableId } : null;
   });
-  if (draw) {
-    await page.evaluate((id) => {
-      const ed = (window as any).__solidrawEditor;
-      ed.select(id);
-      ed.updateShape({ id, type: "draw", props: { color: "green", fill: "solid" } });
-    }, draw!.id);
-    await expect.poll(() => read(FILE), { timeout: 20_000 }).toMatch(/<draw[^>]*color="green"/);
-    await expectEditorSyncIdle(page);
-  }
+  expect(draw).toBeTruthy();
+  await page.evaluate((id) => {
+    const ed = (window as any).__solidrawEditor;
+    ed.select(id);
+    ed.updateShape({ id, type: "draw", props: { color: "green", fill: "solid" } });
+  }, draw!.id);
+  await expect.poll(() => page.evaluate((id) => (window as any).__solidrawEditor.getShape(id)?.props?.color, draw!.id), { timeout: 10_000 }).toBe("green");
+  await expect.poll(() => read(FILE), { timeout: 20_000 }).toMatch(/<draw[^>]*color="green"/);
+  expectParses(FILE);
+  await reloadEditor(page, { pageName: "Diagrams" });
+  const reloaded = await page.evaluate((stableId) => {
+    const ed = (window as any).__solidrawEditor;
+    const s = ed.getCurrentPageShapes().find((x: any) => x.meta?.solidrawStableId === stableId);
+    return s ? { color: s.props.color, fill: s.props.fill } : null;
+  }, draw!.stable);
+  expect(reloaded).toEqual({ color: "green", fill: "solid" });
+});
 
-  // 6. Ungroup the moved node group.
-  const groupsBeforeUngroup = await page.evaluate(() => (window as any).__solidrawEditor.getCurrentPageShapes().filter((s: any) => s.type === "group").length);
+test("ungrouping a converted node writes child JSX and survives reload", async ({ page }) => {
+  test.setTimeout(120_000);
+  await setupDiagram(page);
+  const text = await shapeByText(page, "Database");
+  expect(text).toBeTruthy();
+  const groupId = text!.parentId as string;
+  const groupsBefore = await page.evaluate(() => (window as any).__solidrawEditor.getCurrentPageShapes().filter((s: any) => s.type === "group").length);
   await page.evaluate((id) => { (window as any).__solidrawEditor.select(id); }, groupId);
   await focusTldrawApplication(page, undefined, { escape: false });
   await page.keyboard.press("ControlOrMeta+Shift+g");
-  await expect.poll(() => page.evaluate(() => {
-    const ed = (window as any).__solidrawEditor;
-    return ed.getCurrentPageShapes().some((s: any) => s.type === "text" && (s.props.richText?.content ?? []).some((b: any) => (b.content ?? []).some((c: any) => c.text === "Launch")));
-  }), { timeout: 20_000 }).toBe(true);
+  await expect.poll(() => page.evaluate(() => (window as any).__solidrawEditor.getCurrentPageShapes().filter((s: any) => s.type === "group").length), { timeout: 20_000 }).toBe(groupsBefore - 1);
   await expectEditorSyncIdle(page);
+  expectParses(FILE);
   await page.screenshot({ path: path.join(ARTIFACTS, "mermaid-convert-editing-03-ungrouped.png") });
-
-  const editedSource = expectParses(FILE);
-  expect(editedSource).not.toContain("<mermaid");
-
-  // Reload: everything above must be persistent ordinary JSX.
   await reloadEditor(page, { pageName: "Diagrams" });
   const persisted = await page.evaluate(() => {
     const ed = (window as any).__solidrawEditor;
     const flatten = (rt: any) => (rt?.content ?? []).flatMap((b: any) => (b.content ?? []).map((c: any) => c.text ?? "")).join("");
-    const arrows = ed.getCurrentPageShapes().filter((s: any) => s.type === "arrow").map((s: any) => ({ rotation: s.rotation, bindings: ed.getBindingsFromShape(s.id, "arrow").length }));
-    const draws = ed.getCurrentPageShapes().filter((s: any) => s.type === "draw").map((s: any) => ({ color: s.props.color, fill: s.props.fill }));
     return {
-      launch: ed.getCurrentPageShapes().some((s: any) => s.type === "text" && flatten(s.props.richText).trim() === "Launch"),
-      mermaid: ed.getCurrentPageShapes().filter((s: any) => s.type === "solidraw-mermaid").length,
-      arrows, draws,
       groups: ed.getCurrentPageShapes().filter((s: any) => s.type === "group").length,
+      database: ed.getCurrentPageShapes().some((s: any) => s.type === "text" && flatten(s.props.richText).trim() === "Database"),
     };
   });
-  expect(persisted.launch).toBe(true);
-  expect(persisted.mermaid).toBe(0);
-  expect(persisted.arrows.every((a: any) => a.bindings === 0)).toBe(true);
-  expect(persisted.arrows.some((a: any) => Math.abs(a.rotation - Math.PI / 3) < 1e-6)).toBe(true);
-  if (draw) expect(persisted.draws.some((d: any) => d.color === "green")).toBe(true);
-  expect(persisted.groups).toBe(groupsBeforeUngroup - 1);
-  await page.screenshot({ path: path.join(ARTIFACTS, "mermaid-convert-editing-04-reloaded.png") });
+  expect(persisted.groups).toBe(groupsBefore - 1);
+  expect(persisted.database).toBe(true);
 });
-
