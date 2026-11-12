@@ -37,6 +37,11 @@ export {
   prepareMermaidShape, publishDisplayedMermaidDiagram,
   type DisplayedMermaidDiagram, type MermaidRenderState, type MermaidShape, type MermaidThemeContext,
 } from "../mermaid/diagram.ts";
+export { convertDisplayedDiagram, ConversionError } from "../mermaid/convert/index.ts";
+export type {
+  ConversionMapping, ConversionReport, ConvertFailure, ConvertFailureReason,
+  ConvertResult, ConvertSuccess, ConvertedNode, ReportEntry, ReportSource,
+} from "../mermaid/convert/index.ts";
 
 let editorRef: Editor | null = null;
 let detachShapeEvents: (() => void) | null = null;

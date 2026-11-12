@@ -11,6 +11,7 @@ import {
 import {
   beginSuppressIncrementalSync,
   commitStructuralRemovals,
+  convertDisplayedDiagram,
   endSuppressIncrementalSync,
   fallbackRemount,
   getLastReconcileStats,
@@ -450,6 +451,9 @@ export function DesignSurface({ options }: { options: SolidrawClientOptions }) {
           const win = window as unknown as Record<string, unknown>;
           win.__solidrawEditor = ed;
           win.__solidrawLastReconcile = getLastReconcileStats;
+          // T3 test/debug seam: freeze the displayed Pele picture into native
+          // ConvertedNode[] without touching source or history.
+          win.__solidrawConvertDiagram = (shapeId: string) => convertDisplayedDiagram(ed, shapeId as never);
           exposeSolidrawSyncMetricsOnWindow();
           wireCanvasToCode(ed, sceneEntryRelRef.current);
           if (options.pages?.length && !sceneBootedRef.current) {
