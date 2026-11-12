@@ -237,8 +237,11 @@ export default function About() {
     await page.keyboard.press("Escape");
 
     await selectPageFromMenu(page, "About");
-    await expect(page.locator(".solidraw-mermaid-picture svg")).toBeVisible();
-    await expect(page.locator(".solidraw-mermaid-picture")).toContainText("Local Pele");
+    await page.evaluate(() => { (window as any).__solidrawEditor.zoomToFit({ animation: { duration: 0 } }); });
+    const picture = page.locator('.solidraw-mermaid-picture[data-mermaid-status="ready"]');
+    await expect(picture).toBeVisible({ timeout: 30_000 });
+    await expect(picture.locator("svg")).toBeVisible();
+    await expect(picture).toContainText("Local Pele");
 
     await selectPageFromMenu(page, "Home");
     const indexFile = path.join(project, "pages/index.tsx");
