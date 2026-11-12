@@ -1,6 +1,6 @@
 import { expect, type Page } from "@playwright/test";
 import { parse } from "@babel/parser";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -22,9 +22,16 @@ export function read(file: string) {
   return readFileSync(file, "utf8");
 }
 
-/** Like an editor saving: plain overwrite of the file on disk. */
+let saveSeq = 0;
+
+/**
+ * Like an editor saving: replace the file in one step. Vite may read at any
+ * moment, so a truncate-then-write would occasionally serve half a page module.
+ */
 export function save(file: string, content: string) {
-  writeFileSync(file, content);
+  const tmp = path.join(path.dirname(file), `.${path.basename(file)}.${process.pid}.${++saveSeq}.tmp`);
+  writeFileSync(tmp, content);
+  renameSync(tmp, file);
 }
 
 export function expectParses(file: string) {
