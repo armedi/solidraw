@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { omitEventHandlerProps } from "../shared/event-props.ts";
+import { checkMermaidConvertible, convertMermaidToShapes, changeMermaidConversion, mermaidConversionStatus } from "./convert-mermaid.ts";
 import { patchJsxAttribute } from "./patch-jsx.ts";
 import { ensureRefOnElement, patchArrowTerminal as patchArrowTerminalAst } from "./ref-jsx.ts";
 import {
@@ -8,6 +9,7 @@ import {
   insertJsxChild,
   moveJsxToParent,
   reorderJsxChildrenByKeys,
+  restoreJsxElement,
   unwrapJsxGroup,
   wrapJsxChildrenInGroup,
 } from "./jsx-structure.ts";
@@ -40,16 +42,17 @@ export function resolveInRoot(root: string, file: string): string {
   return full;
 }
 
-type MutateBuild = BuildResult & { line?: number; column?: number; stableId?: string; refName?: string };
+type MutateBuild = BuildResult & { line?: number; column?: number; stableId?: string; refName?: string; removed?: import("./jsx-structure.ts").RemovedJsxElement };
 
 async function mutate(ctx: ApiContext, file: string, build: (current: string) => MutateBuild) {
   const full = resolveInRoot(ctx.root, file);
-  let meta: { line?: number; column?: number; stableId?: string; refName?: string } = {};
+  let meta: Omit<MutateBuild, "ok" | "content" | "error"> = {};
   const res = await commitSource(full, (cur) => {
     const r = build(cur);
     if (r.ok) {
       meta = { line: r.line, column: r.column, stableId: r.stableId };
       if (r.refName) meta.refName = r.refName;
+      if (r.removed) meta.removed = r.removed;
     }
     return r;
   }, ctx.log);
@@ -59,6 +62,21 @@ async function mutate(ctx: ApiContext, file: string, build: (current: string) =>
 }
 
 export const api = {
+  checkMermaidConvertible(ctx: ApiContext, r: Req) {
+    return checkMermaidConvertible(ctx, r as never);
+  },
+  convertMermaidToShapes(ctx: ApiContext, r: Req) {
+    return convertMermaidToShapes(ctx, r as never);
+  },
+  undoMermaidConversion(ctx: ApiContext, r: Req) {
+    return changeMermaidConversion(ctx, r.txId, "original");
+  },
+  redoMermaidConversion(ctx: ApiContext, r: Req) {
+    return changeMermaidConversion(ctx, r.txId, "converted");
+  },
+  mermaidConversionStatus(ctx: ApiContext, r: Req) {
+    return mermaidConversionStatus(ctx, r.txId);
+  },
   patchJsxProps(ctx: ApiContext, r: Req) {
     return mutate(ctx, r.file, (cur) => {
       let content = cur;
@@ -81,6 +99,9 @@ export const api = {
   },
   deleteJsxElement(ctx: ApiContext, r: Req) {
     return mutate(ctx, r.file, (cur) => deleteJsxElement(cur, r.line, r.column, r.stableId) as never);
+  },
+  restoreJsxElement(ctx: ApiContext, r: Req) {
+    return mutate(ctx, r.file, (cur) => restoreJsxElement(cur, r.parentLine, r.parentColumn, r.parentStableId, r.index, r.text));
   },
   moveJsxToParent(ctx: ApiContext, r: Req) {
     return mutate(ctx, r.file, (cur) =>

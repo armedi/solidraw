@@ -23,7 +23,9 @@ export function isJsxPath(p: string): boolean {
 export function enqueue<T>(fullPath: string, op: () => Promise<T>): Promise<T> {
   const prev = queues.get(fullPath) ?? Promise.resolve();
   const next = prev.then(op, op);
-  queues.set(fullPath, next.then(() => undefined, () => undefined));
+  const settled = next.then(() => undefined, () => undefined);
+  queues.set(fullPath, settled);
+  void settled.then(() => { if (queues.get(fullPath) === settled) queues.delete(fullPath); });
   return next;
 }
 

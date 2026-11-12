@@ -1,15 +1,24 @@
 // @ts-nocheck — locate the default-export scene JSX root (fragment or single element).
-import recast from "recast";
 import * as t from "@babel/types";
-import { defaultExportScopeName } from "./ids.ts";
 import { parseAst } from "./jsx-locator.ts";
 
 /** Synthetic stable id for the scene root container (return JSX fragment or wrapper). */
 export const SCENE_ROOT_STABLE_ID = "__root__";
 
-function functionScopeName(node) {
-  if (node.type === "FunctionDeclaration") return node.id ? String(node.id.name) : "default";
-  if (node.type === "FunctionExpression" || node.type === "ArrowFunctionExpression") return "default";
+/** Resolve ordinary default exports without changing structural-id scoping. */
+export function defaultPageFunction(ast: t.File): t.Function | null {
+  const declaration = ast.program.body.find((n) => t.isExportDefaultDeclaration(n));
+  if (!declaration || !t.isExportDefaultDeclaration(declaration)) return null;
+  const value = declaration.declaration;
+  if (t.isFunction(value)) return value;
+  if (!t.isIdentifier(value)) return null;
+  for (const statement of ast.program.body) {
+    const stmt = t.isExportNamedDeclaration(statement) ? statement.declaration : statement;
+    if (t.isFunctionDeclaration(stmt) && stmt.id?.name === value.name) return stmt;
+    if (t.isVariableDeclaration(stmt)) for (const decl of stmt.declarations) {
+      if (t.isIdentifier(decl.id, { name: value.name }) && t.isFunction(decl.init)) return decl.init;
+    }
+  }
   return null;
 }
 
@@ -34,23 +43,7 @@ function returnArgument(body) {
 }
 
 function defaultExportFunctionBody(ast) {
-  const body = ast.program?.body ?? [];
-  for (const stmt of body) {
-    if (stmt.type !== "ExportDefaultDeclaration") continue;
-    const d = stmt.declaration;
-    if (d.type === "FunctionDeclaration" || d.type === "FunctionExpression" || d.type === "ArrowFunctionExpression") {
-      return d.body;
-    }
-  }
-  for (const stmt of body) {
-    if (stmt.type !== "VariableDeclaration") continue;
-    for (const decl of stmt.declarations) {
-      if (decl.id?.type !== "Identifier" || decl.id.name !== defaultExportScopeName(ast)) continue;
-      const init = decl.init;
-      if (init?.type === "ArrowFunctionExpression") return init.body;
-    }
-  }
-  return null;
+  return defaultPageFunction(ast)?.body ?? null;
 }
 
 /** The JSX node returned by the scene entry's default export (`JSXFragment` or `JSXElement`). */
@@ -78,35 +71,6 @@ export function resolveSceneRoot(source: string): SceneRootInfo {
 
 /** recast path to the scene root JSX node, if any. */
 export function findSceneRootPath(ast) {
-  let found = null;
-  recast.types.visit(ast, {
-    visitExportDefaultDeclaration(path) {
-      const d = path.node.declaration;
-      if (d.type !== "FunctionDeclaration" && d.type !== "FunctionExpression" && d.type !== "ArrowFunctionExpression") {
-        return this.traverse(path);
-      }
-      const arg = returnArgument(d.body);
-      if (arg) {
-        found = { node: arg, path: null };
-        return false;
-      }
-      this.traverse(path);
-    },
-  });
-  if (found) return found;
-  recast.types.visit(ast, {
-    visitVariableDeclarator(path) {
-      const id = path.node.id;
-      if (id?.type !== "Identifier" || id.name !== defaultExportScopeName(ast)) return this.traverse(path);
-      const init = path.node.init;
-      if (init?.type !== "ArrowFunctionExpression") return this.traverse(path);
-      const arg = returnArgument(init.body);
-      if (arg) {
-        found = { node: arg, path };
-        return false;
-      }
-      this.traverse(path);
-    },
-  });
-  return found;
+  const node = sceneRootJsxNode(ast);
+  return node ? { node, path: null } : null;
 }

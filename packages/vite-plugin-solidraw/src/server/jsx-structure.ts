@@ -9,10 +9,12 @@ import {
   printAst,
 } from "./jsx-locator.ts";
 import { literalText } from "./patch-jsx.ts";
-import { findSceneRootPath, SCENE_ROOT_STABLE_ID, sceneRootJsxNode } from "./scene-root.ts";
+import { LAYOUT_TAGS } from "../shared/shapes.ts";
+import { defaultPageFunction, findSceneRootPath, SCENE_ROOT_STABLE_ID, sceneRootJsxNode } from "./scene-root.ts";
 
+export type RemovedJsxElement = { text: string; parentStableId: string; index: number };
 export type StructureResult =
-  | { ok: true; content: string; line?: number; column?: number; stableId?: string }
+  | { ok: true; content: string; line?: number; column?: number; stableId?: string; removed?: RemovedJsxElement }
   | { ok: false; error: string; locked?: boolean };
 
 function parentJsxElementPath(path) {
@@ -48,27 +50,20 @@ function wrapSceneRootInFragment(ast) {
     t.jsxClosingFragment(),
     [t.jsxText("\n    "), el, t.jsxText("\n  ")],
   );
-  recast.types.visit(ast, {
-    visitExportDefaultDeclaration(path) {
-      const d = path.node.declaration;
-      if (d.type !== "FunctionDeclaration" && d.type !== "FunctionExpression" && d.type !== "ArrowFunctionExpression") {
-        return this.traverse(path);
-      }
-      const body = d.body;
-      if (t.isBlockStatement(body)) {
-        for (const stmt of body.body) {
-          if (t.isReturnStatement(stmt) && stmt.argument === el) {
-            stmt.argument = frag;
-            return false;
-          }
+  const fn = defaultPageFunction(ast);
+  if (fn) {
+    const body = fn.body;
+    if (t.isBlockStatement(body)) {
+      for (const stmt of body.body) {
+        if (t.isReturnStatement(stmt) && stmt.argument === el) {
+          stmt.argument = frag;
+          break;
         }
-      } else if (body === el) {
-        d.body = frag;
-        return false;
       }
-      this.traverse(path);
-    },
-  });
+    } else if (body === el) {
+      fn.body = frag;
+    }
+  }
   return frag;
 }
 
@@ -141,8 +136,6 @@ function insertIntoJsxContainer(
 function jsxElementChildren(path) {
   return path.node.children ?? [];
 }
-
-const LAYOUT_TAGS = new Set(["frame", "rect", "text"]);
 
 function isLockedChildrenList(children) {
   return hasComputedChildren(children);
@@ -217,7 +210,7 @@ export function reorderJsxChildrenByKeys(
   }
   const slots = layoutSlotsFromChildren(children);
   const byKey = new Map(slots.map((c) => [elementStableKey(c.openingElement), c]));
-  if (orderedKeys.length !== slots.length || orderedKeys.some((k) => !byKey.has(k))) {
+  if (orderedKeys.length !== slots.length || new Set(orderedKeys).size !== orderedKeys.length || orderedKeys.some((k) => !byKey.has(k))) {
     return { ok: false, error: "Ordered keys do not match the layout children" };
   }
   let out = source;
@@ -392,6 +385,11 @@ export function deleteJsxElement(
   const parentNode = parentPath?.node ?? elPath.parentPath?.node;
   const inSceneRootFragment =
     parentNode?.type === "JSXFragment" && sceneRootJsxNode(parsed.ast) === parentNode;
+  if (!parentPath && sceneRootJsxNode(parsed.ast) === elPath.node) {
+    return { ok: true, content: source.slice(0, elPath.node.start) + "<></>" + source.slice(elPath.node.end), removed: {
+      text: source.slice(elPath.node.start, elPath.node.end), parentStableId: SCENE_ROOT_STABLE_ID, index: 0,
+    } };
+  }
   if (!parentPath && !inSceneRootFragment) return { ok: false, error: "Cannot delete root JSX element" };
   // Only a literal, direct child can be removed by a plain splice; elements
   // inside expressions (`{cond && <rect/>}`, `.map(...)`) are code, not layout.
@@ -414,7 +412,66 @@ export function deleteJsxElement(
     end = le + 1;
   }
   const content = source.slice(0, start) + source.slice(end);
-  return { ok: true, content };
+  const slots = layoutSlotsFromChildren(parentNode.children);
+  const index = slots.indexOf(elPath.node);
+  if (index < 0) return { ok: false, error: "Only layout children can be deleted" };
+  return { ok: true, content, removed: {
+    text: source.slice(elPath.node.start, elPath.node.end),
+    parentStableId: inSceneRootFragment ? SCENE_ROOT_STABLE_ID : elementStableKey(parentNode.openingElement),
+    index,
+  } };
+}
+
+/** Restore an exact source element at its previous layout-sibling slot. */
+export function restoreJsxElement(
+  source: string, parentLine: number, parentColumn: number, parentStableId: string,
+  index: number, text: string,
+): StructureResult {
+  if (typeof text !== "string" || !Number.isInteger(index) || index < 0) return { ok: false, error: "Invalid deleted element or layout index" };
+  const fragment = parseAst(`const restored = (${text});`);
+  if (fragment.error) return { ok: false, error: fragment.error };
+  const element = fragment.ast.program.body[0]?.declarations?.[0]?.init;
+  if (!t.isJSXElement(element) || !t.isJSXIdentifier(element.openingElement.name) || !LAYOUT_TAGS.has(element.openingElement.name.name)) return { ok: false, error: "Restore text must be one layout JSX element" };
+  let parsed = parseAst(source);
+  if (parsed.error) return { ok: false, error: parsed.error };
+  let container = isSceneRootId(parentStableId) ? sceneRootContainerNode(parsed.ast, parentStableId) : findJsxByLocator(parsed.ast, parentLine, parentColumn, parentStableId)?.node;
+  if (isSceneRootId(parentStableId) && t.isJSXElement(container)) {
+    source = source.slice(0, container.start) + "<>" + source.slice(container.start, container.end) + "</>" + source.slice(container.end);
+    parsed = parseAst(source);
+    if (parsed.error) return { ok: false, error: parsed.error };
+    container = sceneRootContainerNode(parsed.ast, parentStableId);
+  }
+  if (!container || !(t.isJSXElement(container) || t.isJSXFragment(container))) return { ok: false, error: "Restore parent JSX not found" };
+  if (hasComputedChildren(container.children)) return { ok: false, error: "Parent children are computed — restore locked", locked: true };
+  const slots = layoutSlotsFromChildren(container.children);
+  if (index > slots.length) return { ok: false, error: "Restore index is outside the parent's layout children" };
+  const open = container.openingElement ?? container.openingFragment;
+  const parentIndent = source.slice(source.lastIndexOf("\n", open.start - 1) + 1, open.start).match(/^[ \t]*/)[0];
+  const indent = parentIndent + "  ";
+  let content: string, insertedAt: number;
+  if (t.isJSXElement(container) && open.selfClosing) {
+    const head = source.slice(open.start, open.end).replace(/\s*\/>$/, ">");
+    insertedAt = open.start + head.length + 1 + indent.length;
+    const replacement = `${head}\n${indent}${text}\n${parentIndent}</${source.slice(open.name.start, open.name.end)}>`;
+    content = source.slice(0, open.start) + replacement + source.slice(open.end);
+  } else if (slots[index]) {
+    const at = slots[index].start;
+    insertedAt = at;
+    content = source.slice(0, at) + text + `\n${indent}` + source.slice(at);
+  } else {
+    const close = container.closingElement ?? container.closingFragment;
+    insertedAt = close.start + 1 + indent.length;
+    content = source.slice(0, close.start) + `\n${indent}${text}\n${parentIndent}` + source.slice(close.start);
+  }
+  const reparsed = parseAst(content);
+  if (reparsed.error) return { ok: false, error: reparsed.error };
+  let restored;
+  recast.types.visit(reparsed.ast, { visitJSXElement(p) {
+    if (p.node.start === insertedAt) { restored = p.node; return false; }
+    this.traverse(p);
+  } });
+  if (!restored) return { ok: false, error: "Restored element could not be located" };
+  return { ok: true, content, line: restored.loc.start.line, column: restored.loc.start.column, stableId: restored.__solidrawId };
 }
 
 const slotHash = (s: string) => createHash("sha1").update(s).digest("hex");
@@ -488,9 +545,10 @@ export function wrapJsxChildrenInGroup(
 ): StructureResult {
   const parsed = parseAst(source);
   if (parsed.error) return { ok: false, error: parsed.error };
-  if (orderedChildStableIds.length < 1) return { ok: false, error: "No children to wrap" };
+  if (orderedChildStableIds.length < 1 || new Set(orderedChildStableIds).size !== orderedChildStableIds.length) return { ok: false, error: "Choose distinct children to wrap" };
 
-  let parentPath = findJsxByLocator(parsed.ast, parentLine, parentColumn, parentStableId);
+  let parentPath = isSceneRootId(parentStableId) ? { node: sceneRootContainerNode(parsed.ast, parentStableId) } : findJsxByLocator(parsed.ast, parentLine, parentColumn, parentStableId);
+  if (!parentPath?.node) parentPath = null;
   let children = parentPath ? jsxElementChildren(parentPath) : null;
   if (!parentPath || !children) {
     parentPath = findLayoutParentPathForChildKeys(parsed.ast, orderedChildStableIds);
@@ -552,7 +610,7 @@ export function wrapJsxChildrenInGroup(
   const reparsed = parseAst(printed.content);
   if (reparsed.error) return { ok: false, error: reparsed.error };
 
-  let parentPath2 = findJsxByLocator(reparsed.ast, parentLine, parentColumn, parentStableId);
+  let parentPath2 = isSceneRootId(parentStableId) ? { node: sceneRootContainerNode(reparsed.ast, parentStableId) } : findJsxByLocator(reparsed.ast, parentLine, parentColumn, parentStableId);
   if (!parentPath2 && parentStableId) {
     recast.types.visit(reparsed.ast, {
       visitJSXElement(path) {
@@ -744,54 +802,58 @@ export function unwrapJsxGroup(
     return { ok: false, error: "Element is not a group" };
   }
 
-  const parentPath = parentJsxElementPath(groupPath);
-  if (!parentPath) return { ok: false, error: "Group has no parent" };
+  const directParent = groupPath.parentPath?.node;
+  const root = sceneRootJsxNode(parsed.ast);
+  const atSceneRoot = root === groupPath.node;
+  const parentNode = directParent?.type === "JSXElement" || (directParent?.type === "JSXFragment" && directParent === root) ? directParent : null;
+  if (!parentNode && !atSceneRoot) return { ok: false, error: "Group must be a direct layout child or scene-root child to ungroup", locked: true };
 
-  const parentChildren = jsxElementChildren(parentPath);
+  const parentChildren = parentNode?.children ?? [];
   if (isLockedChildrenList(parentChildren)) {
     return { ok: false, error: "Dynamic children — unwrap locked", locked: true };
   }
 
-  const gx = readNumericJsxAttr(opening, "x");
-  const gy = readNumericJsxAttr(opening, "y");
-
-  const hoisted: t.JSXElement[] = [];
-  for (const child of groupPath.node.children ?? []) {
-    if (!t.isJSXElement(child)) continue;
-    const n = child.openingElement.name;
-    if (!t.isJSXIdentifier(n) || !LAYOUT_TAGS.has(n.name)) continue;
-    const cx = readNumericJsxAttr(child.openingElement, "x");
-    const cy = readNumericJsxAttr(child.openingElement, "y");
-    const newX = Math.round((cx + gx) * 100) / 100;
-    const newY = Math.round((cy + gy) * 100) / 100;
-    let hasX = false;
-    let hasY = false;
-    for (const attr of child.openingElement.attributes ?? []) {
-      if (!t.isJSXAttribute(attr) || !t.isJSXIdentifier(attr.name)) continue;
-      if (attr.name.name === "x" && attr.value && t.isJSXExpressionContainer(attr.value) && t.isNumericLiteral(attr.value.expression)) {
-        attr.value.expression.value = newX;
-        hasX = true;
-      }
-      if (attr.name.name === "y" && attr.value && t.isJSXExpressionContainer(attr.value) && t.isNumericLiteral(attr.value.expression)) {
-        attr.value.expression.value = newY;
-        hasY = true;
-      }
+  try {
+    const read = (op, name, fallback) => {
+      if (op.attributes.some((a) => t.isJSXSpreadAttribute(a))) throw new Error("Spread props prevent safe ungrouping; write the transform explicitly first");
+      const attr = op.attributes.find((a) => t.isJSXAttribute(a) && t.isJSXIdentifier(a.name, { name }));
+      if (!attr) return fallback;
+      const e = t.isJSXExpressionContainer(attr.value) ? attr.value.expression : attr.value;
+      const value = t.isNumericLiteral(e) ? e.value : t.isUnaryExpression(e, { operator: "-" }) && t.isNumericLiteral(e.argument) ? -e.argument.value : t.isStringLiteral(e) ? Number(e.value) : NaN;
+      if (!Number.isFinite(value)) throw new Error(`Computed ${name} prevents safe ungrouping; use a numeric literal first`);
+      return value;
+    };
+    for (const attr of opening.attributes) {
+      if (!t.isJSXAttribute(attr) || !t.isJSXIdentifier(attr.name) || !["x", "y", "rotation", "opacity", "name"].includes(attr.name.name) && !attr.name.name.startsWith("data-solidraw-")) throw new Error("Group has behavior or props that cannot be hoisted safely; remove them before ungrouping");
     }
-    if (!hasX) child.openingElement.attributes.push(t.jsxAttribute(t.jsxIdentifier("x"), t.jsxExpressionContainer(t.numericLiteral(newX))));
-    if (!hasY) child.openingElement.attributes.push(t.jsxAttribute(t.jsxIdentifier("y"), t.jsxExpressionContainer(t.numericLiteral(newY))));
-    hoisted.push(child);
-  }
-  if (!hoisted.length) return { ok: false, error: "Group has no layout children" };
-
-  const idx = parentChildren.indexOf(groupPath.node);
-  if (idx < 0) return { ok: false, error: "Group not in parent children" };
-
-  const nextChildren = parentChildren.filter((c) => c !== groupPath.node);
-  const insertAt = parentChildren.slice(0, idx).filter((c) => c !== groupPath.node).length;
-  nextChildren.splice(insertAt, 0, ...hoisted.flatMap((n, i) => (i ? [t.jsxText("\n      "), n] : [n])));
-  parentPath.node.children = nextChildren;
-
-  const printed = printAst(parsed.ast);
-  if (printed.error) return { ok: false, error: printed.error };
-  return { ok: true, content: printed.content };
+    const gx = read(opening, "x", 0), gy = read(opening, "y", 0), gr = read(opening, "rotation", 0);
+    const go = Math.max(0, Math.min(1, read(opening, "opacity", 1)));
+    const cos = Math.cos(gr * Math.PI / 180), sin = Math.sin(gr * Math.PI / 180);
+    const edits = [];
+    let count = 0;
+    for (const child of groupPath.node.children ?? []) {
+      if (t.isJSXText(child) && !child.value.trim() || t.isJSXExpressionContainer(child) && t.isJSXEmptyExpression(child.expression)) continue;
+      if (!t.isJSXElement(child) || !t.isJSXIdentifier(child.openingElement.name) || !LAYOUT_TAGS.has(child.openingElement.name.name)) throw new Error("Group contains non-layout or computed children; move them out before ungrouping (nothing was removed)");
+      count++;
+      const op = child.openingElement;
+      const cx = read(op, "x", 0), cy = read(op, "y", 0), cr = read(op, "rotation", 0), co = Math.max(0, Math.min(1, read(op, "opacity", 1)));
+      // Every shape uses x/y as its origin. Arrow start/end, line points and
+      // draw segments stay LOCAL to that origin (shape-props.ts).
+      const values = { x: gx + cos * cx - sin * cy, y: gy + sin * cx + cos * cy, ...(gr ? { rotation: gr + cr } : {}), ...(go !== 1 ? { opacity: go * co } : {}) };
+      let append = "";
+      for (const [name, value] of Object.entries(values)) {
+        const attr = op.attributes.find((a) => t.isJSXAttribute(a) && t.isJSXIdentifier(a.name, { name }));
+        const text = `{${value}}`;
+        if (attr?.value) edits.push({ start: attr.value.start, end: attr.value.end, text });
+        else if (attr) throw new Error(`Boolean ${name} prevents safe ungrouping`);
+        else append += ` ${name}=${text}`;
+      }
+      if (append) edits.push({ start: op.name.end, end: op.name.end, text: append });
+    }
+    if (!count) return { ok: false, error: "Group has no layout children" };
+    const start = opening.end, end = groupPath.node.closingElement.start;
+    let inner = source.slice(start, end);
+    for (const edit of edits.sort((a, b) => b.start - a.start)) inner = inner.slice(0, edit.start - start) + edit.text + inner.slice(edit.end - start);
+    return { ok: true, content: source.slice(0, groupPath.node.start) + (atSceneRoot ? `<>${inner}</>` : inner) + source.slice(groupPath.node.end) };
+  } catch (e) { return { ok: false, error: e.message, locked: true }; }
 }

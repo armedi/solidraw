@@ -13,16 +13,25 @@ export type PatchResult =
 const NUMERIC_PROPS = new Set(["x", "y", "w", "h", "width", "height", "r", "bend", "scale", "growY", "labelPosition", "opacity"]);
 const FULL_PRECISION_NUMERIC = new Set(["rotation"]);
 
+/** Data literals are editable; executable expressions remain source-owned. */
+export function isLiteralData(expr): boolean {
+  if (t.isStringLiteral(expr) || t.isNumericLiteral(expr) || t.isBooleanLiteral(expr) || t.isNullLiteral(expr)) return true;
+  if (t.isUnaryExpression(expr) && expr.operator === "-" && t.isNumericLiteral(expr.argument)) return true;
+  if (t.isTemplateLiteral(expr)) return expr.expressions.length === 0;
+  if (t.isArrayExpression(expr)) return expr.elements.every((e) => e != null && isLiteralData(e));
+  if (t.isObjectExpression(expr)) return expr.properties.every((p) =>
+    t.isObjectProperty(p) && !p.computed && !p.shorthand &&
+    (t.isIdentifier(p.key) || t.isStringLiteral(p.key) || t.isNumericLiteral(p.key)) && isLiteralData(p.value));
+  return false;
+}
+
 function isLockedAttribute(attr) {
   if (t.isJSXSpreadAttribute(attr)) return true;
   if (!attr.value) return false;
   if (t.isStringLiteral(attr.value)) return false;
   if (t.isJSXExpressionContainer(attr.value)) {
     const expr = attr.value.expression;
-    if (t.isStringLiteral(expr) || t.isNumericLiteral(expr) || t.isBooleanLiteral(expr)) {
-      return false;
-    }
-    return true;
+    return !isLiteralData(expr);
   }
   return false;
 }
@@ -68,17 +77,20 @@ export function patchJsxAttribute(
   return { ok: true, content: next };
 }
 
-export function literalText(prop: string, value: string | number | boolean, preferQuoted: boolean): string {
+export function literalText(prop: string, value: unknown, preferQuoted: boolean): string {
+  if (value != null && typeof value === "object") return `{${JSON.stringify(value)}}`;
   if (typeof value === "boolean") return `{${value}}`;
   if (typeof value === "number" || NUMERIC_PROPS.has(prop) || FULL_PRECISION_NUMERIC.has(prop)) {
     const n = typeof value === "number" ? value : Number(value);
-    if (!Number.isNaN(n)) {
+    if (Number.isFinite(n)) {
       if (FULL_PRECISION_NUMERIC.has(prop)) return `{${n}}`;
-      return `{${Math.round(n * 100) / 100}}`;
+      return `{${Number.isFinite(n * 100) ? Math.round(n * 100) / 100 : n}}`;
     }
   }
   if ((prop === "start" || prop === "end" || prop === "points" || prop === "segments" || prop === "richText") && typeof value === "string") {
-    if (value.startsWith("{")) return value;
+    // Canvas patches send JSON strings for these props. They need a JSX
+    // expression wrapper even when the JSON itself starts with an object.
+    if (value.startsWith("{")) return `{${value}}`;
     if (prop === "richText") return `{${value}}`;
     if (value.startsWith("[")) return `{${value}}`;
   }
@@ -87,6 +99,6 @@ export function literalText(prop: string, value: string | number | boolean, pref
   }
   const str = String(value);
   // JSX attribute strings have no escapes; fall back to an expression when needed.
-  if (preferQuoted && !/["\\\n\r{}<>]/.test(str)) return `"${str}"`;
+  if (preferQuoted && !/["\\\n\r{}<>&]/.test(str)) return `"${str}"`;
   return `{${JSON.stringify(str)}}`;
 }

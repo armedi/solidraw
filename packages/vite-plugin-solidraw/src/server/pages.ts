@@ -81,28 +81,38 @@ function readPageSpec(root: string, pagesDir: string, absFile: string, slug: str
   }
 }
 
-function discoverPageEntries(root: string, pagesDir: string): PageSpec[] {
+function discoverPageEntryFiles(root: string, pagesDir: string): Array<{ absFile: string; slug: string }> {
   const absDir = path.resolve(root, pagesDir);
   if (!existsSync(absDir) || !statSync(absDir).isDirectory()) return [];
 
-  const specs: PageSpec[] = [];
+  const specs: Array<{ absFile: string; slug: string }> = [];
   for (const ent of readdirSync(absDir, { withFileTypes: true })) {
     if (ent.name.startsWith(".")) continue;
     if (ent.name === META_TS || ent.name === META_JS) continue;
     if (ent.isFile() && isPageFile(ent.name)) {
       const slug = ent.name.replace(/\.(tsx|jsx)$/i, "");
-      const spec = readPageSpec(root, pagesDir, path.join(absDir, ent.name), slug);
-      if (spec) specs.push(spec);
+      specs.push({ absFile: path.join(absDir, ent.name), slug });
       continue;
     }
     if (ent.isDirectory()) {
       const idx = indexInDir(path.join(absDir, ent.name));
       if (!idx) continue;
-      const spec = readPageSpec(root, pagesDir, path.join(absDir, ent.name, idx), ent.name);
-      if (spec) specs.push(spec);
+      specs.push({ absFile: path.join(absDir, ent.name, idx), slug: ent.name });
     }
   }
   return specs;
+}
+
+/** Read-only entry discovery: unlike manifest loading, never seeds page ids. */
+export function discoverPageModulePaths(root: string, pagesDir = "pages"): string[] {
+  return discoverPageEntryFiles(root, pagesDir).map(({ absFile }) => posix(path.relative(root, absFile)));
+}
+
+function discoverPageEntries(root: string, pagesDir: string): PageSpec[] {
+  return discoverPageEntryFiles(root, pagesDir).flatMap(({ absFile, slug }) => {
+    const spec = readPageSpec(root, pagesDir, absFile, slug);
+    return spec ? [spec] : [];
+  });
 }
 
 /**

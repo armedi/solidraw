@@ -427,6 +427,22 @@ test("showcase: toolbar arrow binds shapes with auto refs", async ({ page }) => 
   expectParses(SHOWCASE);
   await page.screenshot({ path: path.join(ARTIFACTS, "shapes-06-arrow-unbind-point.png"), fullPage: true });
 
+  // Unbinding can move the arrow in tldraw's z-order. Native JSX reorder now
+  // persists that order, so its structural key can change after HMR. Locate
+  // the sole toolbar arrow again rather than following the old source slot.
+  await expectCanvasQuiescent(page, 90_000);
+  toolbarArrowKey = await page.evaluate(() => {
+    const ed = (window as any).__solidrawEditor;
+    const arrows = ed.getCurrentPageShapes().filter((s: any) =>
+      s.type === "arrow" && String(s.meta?.solidrawFile ?? "").includes("Showcase") && s.y > 480 && s.y < 620,
+    );
+    if (arrows.length !== 1) throw new Error(`Expected one toolbar arrow, got ${arrows.length}`);
+    if (!ed.getBindingsFromShape(arrows[0].id, "arrow").some((b: any) => b.props.terminal === "start")) {
+      throw new Error("Unbinding the end lost the arrow's start binding");
+    }
+    return String(arrows[0].meta.solidrawKey);
+  });
+
   const thirdCenter = await page.evaluate(() => {
     const ed = (window as any).__solidrawEditor;
     const rects = ed
