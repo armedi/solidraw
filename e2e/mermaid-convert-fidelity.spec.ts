@@ -15,6 +15,8 @@ import { registerExampleIsolation } from "./example-isolation.ts";
 import {
   ARTIFACTS, expectEditorSyncIdle, expectParses, openEditor, read, reloadEditor, save,
 } from "./helpers.ts";
+import { colorDistance, parseCssColor, type Rgb } from "../packages/vite-plugin-solidraw/src/mermaid/convert/color.ts";
+import { STYLE_COLORS } from "../packages/vite-plugin-solidraw/src/shared/shapes.ts";
 
 registerExampleIsolation();
 
@@ -31,9 +33,13 @@ type SourceItem = {
   tag: string; className: string; dataId: string | null; text?: string;
   localBbox: Bounds; pageBbox: Bounds; fontSize?: number;
   points: Point[][]; closed: boolean; rounded?: boolean; rotation?: number;
+  fill: string; stroke: string; fillOpacity: number; strokeOpacity: number;
+  opacity: number; strokeWidth: number; fillVisible: boolean; strokeVisible: boolean;
+  gradient: boolean;
+  fillSample?: Point; strokeSample?: Point;
 };
 type TargetItem = {
-  stable: string; type: string; bounds: Bounds; outline: Point[][];
+  stable: string; type: string; bounds: Bounds; outline: Point[][]; strokeWidths: number[];
   start?: Point; end?: Point; arrowheadStart?: string; arrowheadEnd?: string;
   scale?: number; text?: string; bindings: number;
 };
@@ -192,10 +198,26 @@ async function recordSource(page: Page) {
       const cs = getComputedStyle(el);
       const fontPx = tag === "text" ? parseFloat(cs.fontSize) * Math.hypot(m.a, m.b) : undefined;
       const rotation = tag === "text" ? Math.atan2(m.b, m.a) : undefined;
+      let cumulativeOpacity = 1;
+      for (let n: Element | null = el; n; n = n.parentElement) {
+        cumulativeOpacity *= Number.parseFloat(getComputedStyle(n).opacity || "1") || 1;
+        if (n === root) break;
+      }
+      const fillRaw = cs.fill;
+      const strokeRaw = cs.stroke;
+      const fillOpacity = Number.parseFloat(cs.fillOpacity || "1") || 1;
+      const strokeOpacity = Number.parseFloat(cs.strokeOpacity || "1") || 1;
+      const effectiveStrokeWidth = parseFloat(cs.strokeWidth || "0") * Math.hypot(m.a, m.b);
       items.push({
         tag, className: el.getAttribute("class") ?? "", dataId: el.getAttribute("data-id"),
         text: el.textContent ?? "", localBbox: bboxOf(localCorners), pageBbox: bboxOf(pageCorners),
         fontSize: fontPx, points, closed, rounded, rotation,
+        fill: fillRaw, stroke: strokeRaw, fillOpacity, strokeOpacity,
+        opacity: cumulativeOpacity, strokeWidth: effectiveStrokeWidth,
+        fillVisible: fillRaw !== "none" && fillRaw !== "" && fillOpacity * cumulativeOpacity > 0.001 &&
+          (tag === "rect" || tag === "circle" || tag === "ellipse" || tag === "polygon" || closed),
+        strokeVisible: strokeRaw !== "none" && strokeRaw !== "" && effectiveStrokeWidth > 0.001 && strokeOpacity * cumulativeOpacity > 0.001,
+        gradient: fillRaw.startsWith("url(") || strokeRaw.startsWith("url("),
       });
     }
     return { shapeId: shape.id, meta: shape.meta, items };
@@ -242,6 +264,190 @@ function hausdorff(a: Point[][], b: Point[][]): number {
   const ap = a.flat(), bp = b.flat();
   if (!ap.length || !bp.length) return Infinity;
   return Math.max(oneWay(ap, b), oneWay(bp, a));
+}
+
+function pointInPolygon(p: Point, poly: Point[]): boolean {
+  let inside = false;
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+    const a = poly[i]!, b = poly[j]!;
+    if ((a.y > p.y) !== (b.y > p.y) && p.x < ((b.x - a.x) * (p.y - a.y)) / (b.y - a.y) + a.x) inside = !inside;
+  }
+  return inside;
+}
+
+function sampleFillPoint(item: SourceItem, items: SourceItem[]): Point | undefined {
+  if (!item.points.length) return undefined;
+  const polys = item.points.filter((p) => p.length >= 3);
+  if (!polys.length) return undefined;
+  const textBoxes = items.filter((x) => x.tag === "text").map((x) => x.pageBbox);
+  const b = item.pageBbox;
+  const margin = Math.min(3, Math.max(0.6, Math.min(b[2], b[3]) * 0.12));
+  let best: { p: Point; score: number } | null = null;
+  let bestAny: { p: Point; score: number } | null = null;
+  for (let gy = 0; gy <= 30; gy++) {
+    for (let gx = 0; gx <= 30; gx++) {
+      const p = { x: b[0] + (b[2] * gx) / 30, y: b[1] + (b[3] * gy) / 30 };
+      if (!polys.some((poly) => pointInPolygon(p, poly))) continue;
+      let edge = Infinity;
+      for (const poly of polys) for (let i = 0; i + 1 < poly.length; i++) edge = Math.min(edge, pointSeg(p.x, p.y, poly[i]!, poly[i + 1]!));
+      if (textBoxes.some((t) => p.x >= t[0] - 0.75 && p.x <= t[0] + t[2] + 0.75 && p.y >= t[1] - 0.75 && p.y <= t[1] + t[3] + 0.75)) continue;
+      if (!bestAny || edge > bestAny.score) bestAny = { p, score: edge };
+      if (edge >= margin && (!best || edge > best.score)) best = { p, score: edge };
+    }
+  }
+  return (best ?? bestAny)?.p ?? { x: b[0] + b[2] / 2, y: b[1] + b[3] / 2 };
+}
+
+function sampleStrokePoints(item: SourceItem, items: SourceItem[]): Point[] {
+  if (!item.points.length) return [];
+  const textBoxes = items.filter((x) => x.tag === "text").map((x) => x.pageBbox);
+  const path = [...item.points].sort((a, b) => polylineLengthLocal(b) - polylineLengthLocal(a))[0];
+  if (!path || path.length < 2) return [];
+  const length = polylineLengthLocal(path);
+  const out: Point[] = [];
+  for (const f of [0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8]) {
+    const p = pointAtLengthLocal(path, length * f);
+    if (!textBoxes.some((t) => p.x >= t[0] - 1.5 && p.x <= t[0] + t[2] + 1.5 && p.y >= t[1] - 1.5 && p.y <= t[1] + t[3] + 1.5)) out.push(p);
+  }
+  return out.length ? out : [pointAtLengthLocal(path, length * 0.5)];
+}
+
+function polylineLengthLocal(points: Point[]): number {
+  let n = 0;
+  for (let i = 1; i < points.length; i++) n += Math.hypot(points[i]!.x - points[i - 1]!.x, points[i]!.y - points[i - 1]!.y);
+  return n;
+}
+
+function pointAtLengthLocal(points: Point[], length: number): Point {
+  let left = length;
+  for (let i = 1; i < points.length; i++) {
+    const a = points[i - 1]!, b = points[i]!;
+    const d = Math.hypot(b.x - a.x, b.y - a.y);
+    if (left <= d) return { x: a.x + ((b.x - a.x) * left) / d, y: a.y + ((b.y - a.y) * left) / d };
+    left -= d;
+  }
+  return { ...points[points.length - 1]! };
+}
+
+type Palette = {
+  fills: Array<{ name: string; fill: string; rgb: Rgb }>;
+  strokes: Array<{ name: string; rgb: Rgb }>;
+  background: Rgb;
+};
+
+async function readPalette(page: Page): Promise<Palette> {
+  const theme = await page.evaluate(() => (window as any).__solidrawConvertTheme());
+  const rgb = (value: string): Rgb => { const c = parseCssColor(value)!; return { r: c.r, g: c.g, b: c.b }; };
+  const fills: Palette["fills"] = [];
+  const strokes: Palette["strokes"] = [];
+  for (const name of STYLE_COLORS) {
+    const color = theme[name] as { semi: string; fill: string; solid: string };
+    fills.push({ name, fill: "solid", rgb: rgb(color.semi) });
+    fills.push({ name, fill: "semi", rgb: rgb(theme.solid) });
+    fills.push({ name, fill: "fill", rgb: rgb(color.fill) });
+    strokes.push({ name, rgb: rgb(color.solid) });
+  }
+  return { fills, strokes, background: rgb(theme.background) };
+}
+
+function nearestRenderedColor(rgb: Rgb, entries: Array<{ rgb: Rgb }>): number {
+  return Math.min(...entries.map((e) => colorDistance(rgb, e.rgb)));
+}
+
+function nearestRenderedEntry<T extends { rgb: Rgb }>(rgb: Rgb, entries: T[]): { entry: T; distance: number } | null {
+  let best: { entry: T; distance: number } | null = null;
+  for (const entry of entries) {
+    const distance = colorDistance(rgb, entry.rgb);
+    if (!best || distance < best.distance) best = { entry, distance };
+  }
+  return best;
+}
+
+function nearestPixel(patches: Rgb[][], target: Rgb): Rgb {
+  let best: { color: Rgb; distance: number } | null = null;
+  for (const patch of patches) for (const color of patch) {
+    const distance = colorDistance(color, target);
+    if (!best || distance < best.distance) best = { color, distance };
+  }
+  return best?.color ?? target;
+}
+
+async function samplePng(page: Page, png: Buffer, points: Point[]): Promise<Rgb[]> {
+  const data = png.toString("base64");
+  return page.evaluate(async ({ data, points }) => {
+    const img = new Image();
+    img.src = `data:image/png;base64,${data}`;
+    await img.decode();
+    const canvas = document.createElement("canvas");
+    canvas.width = img.naturalWidth; canvas.height = img.naturalHeight;
+    const ctx = canvas.getContext("2d")!;
+    ctx.drawImage(img, 0, 0);
+    return points.map((p) => {
+      const d = ctx.getImageData(Math.max(0, Math.min(canvas.width - 1, Math.round(p.x))), Math.max(0, Math.min(canvas.height - 1, Math.round(p.y))), 1, 1).data;
+      return { r: d[0]!, g: d[1]!, b: d[2]! };
+    });
+  }, { data, points });
+}
+
+async function samplePatchPixels(page: Page, png: Buffer, points: Point[], radius = 2): Promise<Rgb[][]> {
+  const data = png.toString("base64");
+  return page.evaluate(async ({ data, points, radius }) => {
+    const img = new Image();
+    img.src = `data:image/png;base64,${data}`;
+    await img.decode();
+    const canvas = document.createElement("canvas");
+    canvas.width = img.naturalWidth; canvas.height = img.naturalHeight;
+    const ctx = canvas.getContext("2d")!;
+    ctx.drawImage(img, 0, 0);
+    return points.map((p) => {
+      const cx = Math.max(0, Math.min(canvas.width - 1, Math.round(p.x)));
+      const cy = Math.max(0, Math.min(canvas.height - 1, Math.round(p.y)));
+      const out: Array<{ r: number; g: number; b: number }> = [];
+      for (let y = cy - radius; y <= cy + radius; y++) {
+        for (let x = cx - radius; x <= cx + radius; x++) {
+          if (x < 0 || y < 0 || x >= canvas.width || y >= canvas.height) continue;
+          const d = ctx.getImageData(x, y, 1, 1).data;
+          out.push({ r: d[0]!, g: d[1]!, b: d[2]! });
+        }
+      }
+      return out;
+    });
+  }, { data, points, radius });
+}
+
+/** Dominant glyph colour inside a text box, ignoring the most frequent backdrop. */
+async function dominantGlyphColor(page: Page, png: Buffer, box: Bounds): Promise<Rgb | null> {
+  const data = png.toString("base64");
+  return page.evaluate(async ({ data, box }) => {
+    const img = new Image();
+    img.src = `data:image/png;base64,${data}`;
+    await img.decode();
+    const canvas = document.createElement("canvas");
+    canvas.width = img.naturalWidth; canvas.height = img.naturalHeight;
+    const ctx = canvas.getContext("2d")!;
+    ctx.drawImage(img, 0, 0);
+    const x0 = Math.max(0, Math.floor(box[0])), y0 = Math.max(0, Math.floor(box[1]));
+    const w = Math.max(1, Math.min(canvas.width - x0, Math.ceil(box[2])));
+    const h = Math.max(1, Math.min(canvas.height - y0, Math.ceil(box[3])));
+    const pixels = ctx.getImageData(x0, y0, w, h).data;
+    const buckets = new Map<string, { r: number; g: number; b: number; n: number }>();
+    for (let i = 0; i < pixels.length; i += 4) {
+      const r = pixels[i]!, g = pixels[i + 1]!, b = pixels[i + 2]!;
+      const key = `${r >> 4},${g >> 4},${b >> 4}`;
+      const cur = buckets.get(key) ?? { r: 0, g: 0, b: 0, n: 0 };
+      cur.r += r; cur.g += g; cur.b += b; cur.n++;
+      buckets.set(key, cur);
+    }
+    const sorted = [...buckets.values()].sort((a, b) => b.n - a.n);
+    const pick = sorted.length > 1 ? sorted[1]! : sorted[0];
+    if (!pick) return null;
+    return { r: Math.round(pick.r / pick.n), g: Math.round(pick.g / pick.n), b: Math.round(pick.b / pick.n) };
+  }, { data, box });
+}
+
+function rgbOf(value: string | null | undefined): Rgb | null {
+  const c = parseCssColor(value);
+  return c ? { r: c.r, g: c.g, b: c.b } : null;
 }
 
 function plainText(target: TargetItem): string {
@@ -305,9 +511,25 @@ async function measureTargets(page: Page, ids: string[], children: any[], report
         start = m.applyToPoint(s.props.start);
         end = m.applyToPoint(s.props.end);
       }
+      const descendantIds = new Set<string>();
+      const collect = (id: string) => {
+        descendantIds.add(id);
+        for (const child of ed.getCurrentPageShapes().filter((x: any) => x.parentId === id)) collect(child.id);
+      };
+      collect(s.id);
+      const strokeWidths: number[] = [];
+      for (const id of descendantIds) {
+        const dom = document.querySelector(`[data-shape-id="${id}"]`);
+        if (!dom) continue;
+        for (const el of dom.querySelectorAll("path,line,rect,ellipse,polygon,polyline")) {
+          const cs = getComputedStyle(el);
+          const w = parseFloat(cs.strokeWidth || "0");
+          if (cs.stroke !== "none" && w > 0) strokeWidths.push(w);
+        }
+      }
       targets.set(stable, {
         stable, type: s.type, bounds: [b.x, b.y, b.w, b.h],
-        outline: outlinePolys(s),
+        outline: outlinePolys(s), strokeWidths,
         ...(start ? { start, end } : {}),
         arrowheadStart: s.props.arrowheadStart, arrowheadEnd: s.props.arrowheadEnd,
         scale: s.props.scale, text: textOf(s),
@@ -327,10 +549,142 @@ async function measureTargets(page: Page, ids: string[], children: any[], report
   }, { ids, children, report });
 }
 
+async function assessPaint(
+  page: Page,
+  name: string,
+  items: SourceItem[],
+  report: any,
+  measured: any,
+  beforePng: Buffer,
+  afterPng: Buffer,
+): Promise<{ maxFillDelta: number; maxStrokeDelta: number; maxTextDelta: number; maxStrokeRatio: number }> {
+  const palette = await readPalette(page);
+  const targetCache = measured.targets as Record<string, TargetItem | null>;
+  const approxKinds = new Set<string>((report.approximations ?? []).map((a: any) => a.kind));
+  const points = new Map<number, Point>();
+  for (const m of report.mapping) {
+    if (m.role === "omitted") continue;
+    const item = items[m.sourceIndex]!;
+    if (item.tag === "text") continue;
+    if (item.fillVisible) {
+      const p = sampleFillPoint(item, items);
+      if (p) points.set(m.sourceIndex, p);
+    }
+  }
+  const strokeSamples: Array<{ m: any; item: SourceItem; offset: number; count: number; points: Point[] }> = [];
+  const strokeFlat: Point[] = [];
+  for (const m of report.mapping) {
+    if (m.role === "omitted") continue;
+    const item = items[m.sourceIndex]!;
+    if (item.tag === "text" || !item.strokeVisible) continue;
+    const pts = sampleStrokePoints(item, items);
+    if (!pts.length) continue;
+    strokeSamples.push({ m, item, offset: strokeFlat.length, count: pts.length, points: pts });
+    strokeFlat.push(...pts);
+  }
+  const screenOfFlat = (entries: Point[]) => page.evaluate((list) => {
+    const ed = (window as any).__solidrawEditor;
+    return list.map((p) => ed.pageToScreen(p));
+  }, entries);
+  const screenOf = (entries: Array<[number, Point]>) => page.evaluate((list) => {
+    const ed = (window as any).__solidrawEditor;
+    return Object.fromEntries(list.map(([i, p]) => [i, ed.pageToScreen(p)]));
+  }, entries);
+  const fillScreen = await screenOf([...points.entries()]);
+  const strokeScreen = await screenOfFlat(strokeFlat);
+  const beforeFills = await samplePng(page, beforePng, report.mapping.filter((m: any) => points.has(m.sourceIndex)).map((m: any) => fillScreen[m.sourceIndex]));
+  const afterFills = await samplePng(page, afterPng, report.mapping.filter((m: any) => points.has(m.sourceIndex)).map((m: any) => fillScreen[m.sourceIndex]));
+  const beforeStrokePatches = await samplePatchPixels(page, beforePng, strokeScreen);
+  const afterStrokePatches = await samplePatchPixels(page, afterPng, strokeScreen);
+
+  let maxFillDelta = 0, maxStrokeDelta = 0, maxTextDelta = 0, maxStrokeRatio = 1;
+  let fi = 0;
+  const widthGroups = new Map<string, number[]>();
+  for (const m of report.mapping) {
+    if (m.role === "omitted") continue;
+    const item = items[m.sourceIndex]!;
+    const targetStables = m.targetPaths.map((p: string) => measured.pathToStable[p]).filter(Boolean) as string[];
+    const targets = targetStables.map((s) => targetCache[s]).filter(Boolean) as TargetItem[];
+    if (item.tag === "text") {
+      const text = targets.find((t) => t.type === "text");
+      if (!text) continue;
+      const srcColor = await dominantGlyphColor(page, beforePng, item.pageBbox);
+      const dstColor = await dominantGlyphColor(page, afterPng, text.bounds);
+      if (!srcColor || !dstColor) throw new Error(`${name}: could not measure text colour for #${m.sourceIndex}`);
+      const srcRgb = rgbOf(item.fill) ?? srcColor;
+      const best = nearestRenderedColor(srcRgb, palette.strokes);
+      const delta = colorDistance(srcColor, dstColor);
+      maxTextDelta = Math.max(maxTextDelta, delta);
+      const threshold = best + 8;
+      if (delta > threshold && !approxKinds.has("text-colour")) {
+        throw new Error(`${name}: text colour #${m.sourceIndex} moved ${delta.toFixed(1)} ΔE (best ${best.toFixed(1)}, threshold ${threshold.toFixed(1)}) without a report entry`);
+      }
+      continue;
+    }
+    if (item.fillVisible && points.has(m.sourceIndex)) {
+      const srcRgb = rgbOf(item.fill);
+      const beforeColor = beforeFills[fi]!, afterColor = afterFills[fi]!;
+      fi++;
+      const reference = srcRgb ?? beforeColor;
+      const best = nearestRenderedColor(reference, palette.fills);
+      const delta = colorDistance(beforeColor, afterColor);
+      maxFillDelta = Math.max(maxFillDelta, delta);
+      const threshold = best + (item.gradient ? 14 : 5) + (item.fillOpacity * item.opacity < 0.985 ? 2 : 0);
+      const allowedFill = new Set<string>();
+      if (item.gradient) allowedFill.add("gradient-fill");
+      if (item.fillOpacity * item.opacity < 0.985) allowedFill.add("alpha");
+      if (delta > threshold && ![...allowedFill].some((k) => approxKinds.has(k))) {
+        throw new Error(`${name}: fill #${m.sourceIndex} ${item.className} moved ${delta.toFixed(1)} ΔE (best ${best.toFixed(1)}, threshold ${threshold.toFixed(1)}) without a report entry`);
+      }
+    }
+    const strokeSample = strokeSamples.find((s) => s.m === m);
+    if (strokeSample) {
+      const beforePatches = beforeStrokePatches.slice(strokeSample.offset, strokeSample.offset + strokeSample.count);
+      const afterPatches = afterStrokePatches.slice(strokeSample.offset, strokeSample.offset + strokeSample.count);
+      const sourceRgb = rgbOf(item.stroke) ?? nearestPixel(beforePatches, { r: 0, g: 0, b: 0 });
+      const bestEntry = nearestRenderedEntry(sourceRgb, palette.strokes);
+      const bestColor = bestEntry?.entry.rgb ?? sourceRgb;
+      const beforeColor = nearestPixel(beforePatches, sourceRgb);
+      const afterColor = nearestPixel(afterPatches, bestColor);
+      const best = bestEntry?.distance ?? 0;
+      const delta = colorDistance(beforeColor, afterColor);
+      maxStrokeDelta = Math.max(maxStrokeDelta, delta);
+      const threshold = best + 6;
+      // Translucent source strokes can shift with compositing; anything else
+      // has no legitimate excuse for missing the nearest palette colour.
+      if (delta > threshold && !(item.strokeOpacity * item.opacity < 0.985 && approxKinds.has("alpha"))) {
+        throw new Error(`${name}: stroke #${m.sourceIndex} moved ${delta.toFixed(1)} ΔE (best ${best.toFixed(1)}, threshold ${threshold.toFixed(1)}) without a report entry`);
+      }
+      const measuredWidths = targets.flatMap((t) => t.strokeWidths).filter((w) => w > 0.05);
+      const renderedWidth = measuredWidths.length ? Math.max(...measuredWidths) : 0;
+      if (!renderedWidth) throw new Error(`${name}: stroke #${m.sourceIndex} has no rendered stroke width`);
+      const ratio = Math.max(renderedWidth / item.strokeWidth, item.strokeWidth / renderedWidth);
+      maxStrokeRatio = Math.max(maxStrokeRatio, ratio);
+      if (ratio > 1.1 && !approxKinds.has("stroke-width")) {
+        throw new Error(`${name}: stroke #${m.sourceIndex} rendered ${renderedWidth.toFixed(2)} px vs source ${item.strokeWidth.toFixed(2)} px without a stroke-width report entry`);
+      }
+      const key = item.strokeWidth.toFixed(2);
+      const all = widthGroups.get(key) ?? [];
+      all.push(...measuredWidths);
+      widthGroups.set(key, all);
+    }
+  }
+  for (const [sourceWidth, widths] of widthGroups) {
+    if (widths.length < 2) continue;
+    const ratio = Math.max(...widths) / Math.min(...widths);
+    if (ratio > 1.1) {
+      throw new Error(`${name}: equal source strokes (${sourceWidth} px) render at ${widths.map((w) => w.toFixed(2)).join(", ")} px across arrow/line outputs`);
+    }
+  }
+  return { maxFillDelta, maxStrokeDelta, maxTextDelta, maxStrokeRatio };
+}
+
 type Row = {
   name: string; ok: boolean; reason?: string; painted: number; shapes: number;
   merged: number; approximations: number; omissions: number; sourceBytes: number;
   maxBoundsError: number; maxOutlineError: number; maxTextCenterError: number; maxTextSizeError: number;
+  maxFillDelta: number; maxStrokeDelta: number; maxTextDelta: number; maxStrokeRatio: number;
+  strokeSummary: string;
 };
 
 function assess(name: string, converted: ConversionResult, recorded: any, measured: any): Row {
@@ -342,6 +696,8 @@ function assess(name: string, converted: ConversionResult, recorded: any, measur
   expect(report.mapping.length).toBe(report.painted);
   expect(report.shapes).toBeGreaterThan(0);
   expect(report.shapes).toBeLessThanOrEqual(5000);
+  expect(Array.isArray(report.strokes)).toBe(true);
+  for (const stroke of report.strokes) expect(stroke.renderedWidth).toBeGreaterThan(0);
 
   // The converter's source ledger must point at the same painted DOM leaves.
   const seen = new Set<number>();
@@ -475,6 +831,7 @@ function assess(name: string, converted: ConversionResult, recorded: any, measur
     maxOutlineError: maxOutline,
     maxTextCenterError: maxTextCenter,
     maxTextSizeError: maxTextSize,
+    maxFillDelta: 0, maxStrokeDelta: 0, maxTextDelta: 0, maxStrokeRatio: 1, strokeSummary: "",
   };
 }
 
@@ -489,7 +846,11 @@ async function convertAndVerify(page: Page, name: string, source: string): Promi
 
   const recorded = await recordSource(page);
   await zoomToShape(page, recorded.shapeId);
-  await page.screenshot({ path: path.join(ARTIFACTS, `mermaid-convert-${name}-before.png`) });
+  await page.evaluate(() => { (window as any).__solidrawEditor.selectNone(); });
+  await page.mouse.move(2, 2);
+  await page.waitForTimeout(120);
+  const camera = await page.evaluate(() => (window as any).__solidrawEditor.getCamera());
+  const beforePng = await page.screenshot({ path: path.join(ARTIFACTS, `mermaid-convert-${name}-before.png`) });
 
   const before = await page.evaluate((id) => {
     const ed = (window as any).__solidrawEditor;
@@ -536,10 +897,13 @@ async function convertAndVerify(page: Page, name: string, source: string): Promi
     // Vite occasionally coalesces the atomic write with the initial save.
     // Refresh the scene from the source that is already on disk; this does not
     // change what is being verified, only how the test asks the editor to read it.
+    console.log("SCENE_STALE " + JSON.stringify({ name, at: new Date().toISOString() }));
     await page.evaluate(() => (window as any).__solidrawRefreshScene?.());
     try {
       await expect.poll(targetsExist, { timeout: 15_000 }).toBe(true);
+      console.log("SCENE_REFRESH_RECOVERED " + JSON.stringify({ name, at: new Date().toISOString() }));
     } catch {
+      console.log("SCENE_RELOAD_REQUIRED " + JSON.stringify({ name, at: new Date().toISOString() }));
       await reloadEditor(page, { pageName: "Diagrams" });
       await expect.poll(targetsExist, { timeout: 30_000 }).toBe(true);
     }
@@ -558,12 +922,23 @@ async function convertAndVerify(page: Page, name: string, source: string): Promi
   expect([group!.x, group!.y]).toEqual([before.x, before.y]);
 
   const measured = await measureTargets(page, result.ids, converted.children, converted.report);
+  await page.evaluate((cam) => {
+    const ed = (window as any).__solidrawEditor;
+    ed.selectNone();
+    ed.setCamera(cam);
+  }, camera);
+  await page.mouse.move(2, 2);
+  await page.waitForTimeout(120);
+  const afterPng = await page.screenshot({ path: path.join(ARTIFACTS, `mermaid-convert-${name}-after.png`) });
+  const paint = await assessPaint(page, name, recorded.items, converted.report, measured, beforePng, afterPng);
   const row = assess(name, converted, recorded, measured);
   row.sourceBytes = Buffer.byteLength(written);
+  row.maxFillDelta = paint.maxFillDelta;
+  row.maxStrokeDelta = paint.maxStrokeDelta;
+  row.maxTextDelta = paint.maxTextDelta;
+  row.maxStrokeRatio = paint.maxStrokeRatio;
+  row.strokeSummary = (converted.report.strokes ?? []).map((s: any) => `${s.kind}:${s.sourceWidth}->${s.renderedWidth}(${s.count})`).join(",");
   expect(row.sourceBytes, `${name} source size`).toBeLessThan(1024 * 1024);
-
-  await zoomToShape(page, group!.id);
-  await page.screenshot({ path: path.join(ARTIFACTS, `mermaid-convert-${name}-after.png`) });
 
   // HMR/reconcile must not re-route an unbound arrow.
   const arrowBefore = await page.evaluate(() => {
