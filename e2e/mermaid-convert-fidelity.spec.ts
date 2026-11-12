@@ -329,7 +329,7 @@ async function measureTargets(page: Page, ids: string[], children: any[], report
 
 type Row = {
   name: string; ok: boolean; reason?: string; painted: number; shapes: number;
-  merged: number; approximations: number; omissions: number;
+  merged: number; approximations: number; omissions: number; sourceBytes: number;
   maxBoundsError: number; maxOutlineError: number; maxTextCenterError: number; maxTextSizeError: number;
 };
 
@@ -470,6 +470,7 @@ function assess(name: string, converted: ConversionResult, recorded: any, measur
     merged: report.merged,
     approximations: report.approximations.length,
     omissions: report.omissions.length,
+    sourceBytes: 0,
     maxBoundsError: maxBounds,
     maxOutlineError: maxOutline,
     maxTextCenterError: maxTextCenter,
@@ -558,6 +559,8 @@ async function convertAndVerify(page: Page, name: string, source: string): Promi
 
   const measured = await measureTargets(page, result.ids, converted.children, converted.report);
   const row = assess(name, converted, recorded, measured);
+  row.sourceBytes = Buffer.byteLength(written);
+  expect(row.sourceBytes, `${name} source size`).toBeLessThan(1024 * 1024);
 
   await zoomToShape(page, group!.id);
   await page.screenshot({ path: path.join(ARTIFACTS, `mermaid-convert-${name}-after.png`) });
