@@ -262,6 +262,33 @@ describe("source conversion transactions", () => {
     expect(read()).toBe(original);
   });
 
+  test("serializes containers, arrows, draw and geo literals into parseable native JSX", async () => {
+    const children: ConvertedNode[] = [
+      { tag: "frame", props: { x: 1, y: 2, w: 100, h: 80, name: "Frame" }, children: [
+        { tag: "rect", props: { x: 0, y: 0, w: 10, h: 10 } },
+        { tag: "group", props: { x: 20, y: 20 }, children: [
+          { tag: "ellipse", props: { x: 0, y: 0, w: 5, h: 5 } },
+          { tag: "diamond", props: { x: 10, y: 0, w: 5, h: 5 } },
+        ] },
+      ] },
+      { tag: "arrow", props: { x: 10, y: 20, start: { x: -1, y: 0 }, end: { x: 10.126, y: 20 }, bend: 1 } },
+      { tag: "draw", props: { segments: [{ type: "free", points: [{ x: 1.234, y: 2, z: 0.5 }] }] } },
+    ];
+    const original = setup();
+    const req = request({ children });
+    const converted = success(await api.convertMermaidToShapes(ctx, req));
+    const written = read();
+    expect(converted.ids[0]).toBe(converted.stableId);
+    expect(written).toContain("<frame");
+    expect(written).toContain("<arrow");
+    expect(written).toContain("<draw");
+    expect(written).toContain('start={{"x":-1,"y":0}}');
+    expect(written).toContain('segments={[{"type":"free","points":[{"x":1.234,"y":2,"z":0.5}]}]}');
+    expect(() => parseModule(written)).not.toThrow();
+    success(await api.undoMermaidConversion(ctx, req));
+    expect(read()).toBe(original);
+  });
+
   test("reads eligibility and expected source inside the serialized disk lock", async () => {
     const req = request();
     const changed = page().replace("A-->B", "A-->C");
