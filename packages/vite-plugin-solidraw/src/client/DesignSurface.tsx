@@ -3,6 +3,7 @@ import {
   AssetRecordType,
   DEFAULT_SUPPORTED_IMAGE_TYPES,
   DEFAULT_SUPPORT_VIDEO_TYPES,
+  getDefaultColorTheme,
   getHashForBuffer,
   getMediaAssetInfoPartial,
   Tldraw,
@@ -454,6 +455,9 @@ export function DesignSurface({ options }: { options: SolidrawClientOptions }) {
           // T3 test/debug seam: freeze the displayed Pele picture into native
           // ConvertedNode[] without touching source or history.
           win.__solidrawConvertDiagram = (shapeId: string) => convertDisplayedDiagram(ed, shapeId as never);
+          // Paint-fidelity test seam: expose the raw tldraw theme, not the
+          // converter's interpretation of it.
+          win.__solidrawConvertTheme = () => getDefaultColorTheme({ isDarkMode: ed.user.getIsDarkMode() });
           exposeSolidrawSyncMetricsOnWindow();
           wireCanvasToCode(ed, sceneEntryRelRef.current);
           if (options.pages?.length && !sceneBootedRef.current) {

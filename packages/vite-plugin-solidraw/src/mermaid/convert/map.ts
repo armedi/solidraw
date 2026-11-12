@@ -24,8 +24,8 @@ import {
   unionBounds, type Bounds, type Point,
 } from "./geometry.ts";
 import {
-  mapDash, mapFill, mapStroke, mapStrokeColor, nearestPalette, parseCssColor,
-  type PaletteEntry, type Rgb,
+  mapDash, mapFill, mapStroke, mapStrokeColor, parseCssColor, renderedStrokeWidth,
+  type FillStyle, type PaletteEntry, type Rgb, type StrokeEntry,
 } from "./color.ts";
 
 const MAX_NODES = 5_000;
@@ -45,14 +45,15 @@ type MappingRecord = { primitive: Primitive; role: ConversionMapping["role"]; no
 
 type Ctx = {
   editor: Editor;
-  palette: PaletteEntry[];
-  background: Rgb;
+  fills: PaletteEntry[];
+  strokes: StrokeEntry[];
   mappings: MappingRecord[];
   approximations: Map<string, ReportEntry>;
   omissions: Map<string, ReportEntry>;
   merges: Map<string, ReportEntry>;
   hasEdgeLabels: boolean;
   nativeHeads: number;
+  strokeWidths: Map<string, { kind: "geo" | "line" | "arrow" | "draw"; sourceWidth: number; renderedWidth: number; count: number }>;
 };
 
 function hexRgb(value: string): Rgb | null {
@@ -60,17 +61,24 @@ function hexRgb(value: string): Rgb | null {
   return c ? { r: c.r, g: c.g, b: c.b } : null;
 }
 
-function paletteFor(isDarkMode: boolean): { palette: PaletteEntry[]; background: Rgb } {
+function paletteFor(isDarkMode: boolean): { fills: PaletteEntry[]; strokes: StrokeEntry[] } {
   const theme = getDefaultColorTheme({ isDarkMode });
-  const palette: PaletteEntry[] = [];
+  const fills: PaletteEntry[] = [];
+  const strokes: StrokeEntry[] = [];
   for (const name of STYLE_COLORS) {
-    const color = theme[name] as { solid: string; semi: string };
+    const color = theme[name] as { solid: string; semi: string; fill: string };
     const solid = hexRgb(color.solid);
     const semi = hexRgb(color.semi);
-    if (solid) palette.push({ name, kind: "solid", rgb: solid });
-    if (semi) palette.push({ name, kind: "semi", rgb: semi });
+    const full = hexRgb(color.fill);
+    // ShapeFill renders these exact tones: "solid" -> semi, "semi" -> theme.solid,
+    // "fill" -> color.fill. Enumerate what tldraw paints, not the style names.
+    if (semi) fills.push({ name, fill: "solid", rgb: semi });
+    const themeSolid = hexRgb(theme.solid);
+    if (themeSolid) fills.push({ name, fill: "semi", rgb: themeSolid });
+    if (full) fills.push({ name, fill: "fill", rgb: full });
+    if (solid) strokes.push({ name, rgb: solid });
   }
-  return { palette, background: hexRgb(theme.background) ?? { r: 255, g: 255, b: 255 } };
+  return { fills, strokes };
 }
 
 function addEntry(map: Map<string, ReportEntry>, kind: string, message: string, count = 1) {
@@ -112,7 +120,7 @@ function node(tag: string, props: Record<string, unknown>, children?: ConvertedN
 type Paint = {
   color: string;
   fillColor: string;
-  fill: "none" | "solid" | "semi";
+  fill: "none" | FillStyle;
   dash: "solid" | "dashed" | "dotted";
   size: "s";
   scale: number;
@@ -120,23 +128,42 @@ type Paint = {
   fillVisible: boolean;
   strokeVisible: boolean;
   alphaMismatch: boolean;
+  onStroke?: (kind: "geo" | "line" | "arrow" | "draw", scale: number) => void;
 };
+
+function recordStroke(
+  ctx: Ctx,
+  kind: "geo" | "line" | "arrow" | "draw",
+  sourceWidth: number,
+  scale: number,
+) {
+  const achieved = renderedStrokeWidth(kind, scale);
+  const strokeKey = `${kind}:${round2(sourceWidth)}:${round2(achieved)}`;
+  const existing = ctx.strokeWidths.get(strokeKey);
+  if (existing) existing.count++;
+  else ctx.strokeWidths.set(strokeKey, { kind, sourceWidth: round2(sourceWidth), renderedWidth: round2(achieved), count: 1 });
+  if (Math.abs(achieved - sourceWidth) > 0.06) {
+    addEntry(ctx.approximations, "stroke-width", `Stroke widths use size s plus scale; this width was matched at ${round2(achieved)} px instead of ${round2(sourceWidth)} px.`);
+  }
+}
 
 function paintFor(p: Primitive, ctx: Ctx, kind: "geo" | "line" | "arrow" | "draw"): Paint {
   const fillVisible = !!p.fill && p.fillAlpha > 0.001;
   const strokeVisible = !!p.stroke && p.strokeAlpha > 0.001 && p.strokeWidth > 0.001;
-  const mapped = mapFill(p.fill, p.fillAlpha, ctx.palette, ctx.background);
-  const strokeColor = mapStrokeColor(p.stroke, ctx.palette);
+  const strokeColor = mapStrokeColor(p.stroke, ctx.strokes);
+  // Prefer a fill variant whose colour name agrees with the stroke, so a single
+  // geo shape can often carry both resolved strokes and fills.
+  const mapped = mapFill(p.fill, p.fillAlpha, ctx.fills, strokeColor);
   const fillColor = mapped.color;
   let opacity = p.opacity;
   let alphaMismatch = false;
   if (fillVisible && strokeVisible) {
-    const fillOpacity = p.opacity * (mapped.fill === "semi" && p.fillAlpha >= 0.985 ? 1 : p.fillAlpha);
+    const fillOpacity = p.opacity * p.fillAlpha;
     const strokeOpacity = p.opacity * p.strokeAlpha;
     alphaMismatch = Math.abs(fillOpacity - strokeOpacity) > 0.02;
     opacity = fillOpacity;
   } else if (fillVisible) {
-    opacity = p.opacity * (mapped.fill === "semi" && p.fillAlpha >= 0.985 ? 1 : p.fillAlpha);
+    opacity = p.opacity * p.fillAlpha;
   } else if (strokeVisible) {
     opacity = p.opacity * p.strokeAlpha;
   }
@@ -153,13 +180,11 @@ function paintFor(p: Primitive, ctx: Ctx, kind: "geo" | "line" | "arrow" | "draw
     fillVisible,
     strokeVisible,
     alphaMismatch,
+    onStroke: strokeVisible ? (strokeKind, scale) => recordStroke(ctx, strokeKind, width, scale) : undefined,
   };
 }
 
 function noteApprox(p: Primitive, ctx: Ctx, style: Paint) {
-  if (style.alphaMismatch) {
-    addEntry(ctx.approximations, "alpha", "Fill and stroke alpha differ in the Pele picture; one native shape opacity is used, so one of them is approximate.");
-  }
   if (p.gradient) {
     addEntry(ctx.approximations, "gradient-fill", "Gradient fills were approximated with the nearest solid tldraw palette colour.");
   }
@@ -175,12 +200,69 @@ function geoNode(
   style: Paint,
 ): ConvertedNode {
   const w = Math.max(0.01, fit.w), h = Math.max(0.01, fit.h);
+  if (style.scale > 0.02) style.onStroke?.("geo", style.scale);
   return node(tag, {
     x: fit.x, y: fit.y, w, h,
     ...(Math.abs(fit.rotation) > 0.0001 ? { rotation: (fit.rotation * 180) / Math.PI } : {}),
     color: style.color, fill: style.fill, dash: style.dash, size: style.size, scale: style.scale,
     opacity: style.opacity, font: "sans",
   });
+}
+
+function geoOutline(tag: "rect" | "oval" | "diamond" | "triangle" | "ellipse", fit: { x: number; y: number; w: number; h: number; rotation: number }): Point[] {
+  const w = Math.max(0.01, fit.w), h = Math.max(0.01, fit.h);
+  let local: Point[];
+  if (tag === "ellipse") {
+    local = Array.from({ length: 64 }, (_, i) => {
+      const a = (i / 64) * Math.PI * 2;
+      return { x: w / 2 + Math.cos(a) * w / 2, y: h / 2 + Math.sin(a) * h / 2 };
+    });
+    local.push(local[0]!);
+  } else if (tag === "diamond") {
+    local = [{ x: w / 2, y: 0 }, { x: w, y: h / 2 }, { x: w / 2, y: h }, { x: 0, y: h / 2 }, { x: w / 2, y: 0 }];
+  } else if (tag === "triangle") {
+    local = [{ x: w / 2, y: 0 }, { x: 0, y: h }, { x: w, y: h }, { x: w / 2, y: 0 }];
+  } else if (tag === "oval") {
+    const r = Math.min(w, h) / 2;
+    const ring = roundedRectRing({ x: 0, y: 0, w, h, rx: r, ry: r }, { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 });
+    local = ring;
+  } else {
+    local = [{ x: 0, y: 0 }, { x: w, y: 0 }, { x: w, y: h }, { x: 0, y: h }, { x: 0, y: 0 }];
+  }
+  const c = Math.cos(fit.rotation), sn = Math.sin(fit.rotation);
+  return local.map((q) => ({ x: fit.x + q.x * c - q.y * sn, y: fit.y + q.x * sn + q.y * c }));
+}
+
+function paintGeoNodes(
+  tag: "rect" | "oval" | "diamond" | "triangle" | "ellipse",
+  fit: { x: number; y: number; w: number; h: number; rotation: number },
+  style: Paint,
+  p: Primitive,
+  ctx: Ctx,
+): ConvertedNode[] {
+  const split = style.fillVisible && style.strokeVisible && (style.fillColor !== style.color || style.alphaMismatch);
+  if (!split) {
+    if (style.alphaMismatch) {
+      addEntry(ctx.approximations, "alpha", "Fill and stroke alpha differ in the Pele picture; one native shape opacity is used, so one of them is approximate.");
+    }
+    return [geoNode(tag, fit, style)];
+  }
+  const fill = geoNode(tag, fit, {
+    ...style,
+    color: style.fillColor,
+    scale: 0.01,
+    opacity: p.opacity * p.fillAlpha,
+  });
+  const lineStyle: Paint = {
+    ...style,
+    color: style.color,
+    fill: "none",
+    scale: mapStroke(p.strokeWidth, "line").scale,
+    opacity: p.opacity * p.strokeAlpha,
+  };
+  const outline = lineNode(geoOutline(tag, fit), lineStyle, true);
+  addEntry(ctx.approximations, "fill-stroke-split", "Fill and stroke need different tldraw paint (colour or alpha); the shape is split into a fill shape and an exact outline shape.");
+  return [node("group", {}, [fill, outline])];
 }
 
 function textNode(p: Primitive, ctx: Ctx): { node: ConvertedNode; bounds: Bounds } | null {
@@ -199,7 +281,7 @@ function textNode(p: Primitive, ctx: Ctx): { node: ConvertedNode; bounds: Bounds
   if (distinct.size > 1) {
     addEntry(ctx.approximations, "text-colour", "A text label uses more than one colour; the native text shape uses the first colour.");
   }
-  const color = mapStrokeColor(text.runs.find((r) => r.fill)?.fill ?? p.fill, ctx.palette);
+  const color = mapStrokeColor(text.runs.find((r) => r.fill)?.fill ?? p.fill, ctx.strokes);
   const opacity = p.opacity * (p.fillAlpha > 0 && p.fillAlpha < 0.985 ? p.fillAlpha : 1);
   const marks = richMarked(text);
   const props: Record<string, unknown> = {
@@ -255,6 +337,7 @@ function measureText(editor: Editor, richText: TLRichText, scale: number): { w: 
 }
 
 function lineNode(points: Point[], style: Paint, closed: boolean): ConvertedNode {
+  if (style.scale > 0.02) style.onStroke?.("line", style.scale);
   const rounded = points.map((p) => ({ x: round2(p.x), y: round2(p.y) }));
   if (closed && rounded.length > 2 && dist(rounded[0]!, rounded[rounded.length - 1]!) > 0.01) rounded.push({ ...rounded[0]! });
   return node("line", {
@@ -264,9 +347,10 @@ function lineNode(points: Point[], style: Paint, closed: boolean): ConvertedNode
   });
 }
 
-function drawNode(points: Point[], style: Paint, opts: { closed: boolean; fill: "solid" | "semi"; opacity: number; strokeScale: number; color: string }): ConvertedNode {
+function drawNode(points: Point[], style: Paint, opts: { closed: boolean; fill: FillStyle; opacity: number; strokeScale: number; color: string }): ConvertedNode {
   const ring = points.map((p) => ({ x: round2(p.x), y: round2(p.y), z: 0.5 }));
   if (opts.closed && ring.length > 2 && dist(ring[0]!, ring[ring.length - 1]!) < 0.01) ring.pop();
+  if (opts.strokeScale > 0.02) style.onStroke?.("draw", opts.strokeScale);
   return node("draw", {
     x: 0, y: 0,
     segments: [{ type: "free", points: ring }],
@@ -288,7 +372,7 @@ function closedFallback(p: Primitive, ring: Point[], style: Paint, ctx: Ctx): Co
       closed: true, fill: style.fill === "none" ? "solid" : style.fill,
       opacity: p.opacity * p.fillAlpha, strokeScale: 0.01, color: style.fillColor,
     });
-    const lineStyle: Paint = { ...style, opacity: p.opacity * p.strokeAlpha, color: mapStrokeColor(p.stroke, ctx.palette) };
+    const lineStyle: Paint = { ...style, opacity: p.opacity * p.strokeAlpha, color: mapStrokeColor(p.stroke, ctx.strokes) };
     const outline = lineNode(simplified, lineStyle, true);
     return [node("group", {}, [fill, outline])];
   }
@@ -310,20 +394,20 @@ function closedShapeFromPrimitive(p: Primitive, ring: Point[], ctx: Ctx): Conver
     const minSide = Math.min(rect.w, rect.h);
     const rx = p.rect?.rx ?? 0, ry = p.rect?.ry ?? 0;
     if (Math.max(rx, ry) >= minSide / 2 - 0.5) {
-      return [geoNode("oval", rect, style)];
+      return paintGeoNodes("oval", rect, style, p, ctx);
     }
     if (Math.max(rx, ry) > 0.5) {
       addEntry(ctx.approximations, "rounded-corners", "Rounded rectangle corners were mapped to a square-corner tldraw rectangle.");
     }
-    return [geoNode("rect", rect, style)];
+    return paintGeoNodes("rect", rect, style, p, ctx);
   }
   const diamond = fitDiamond(ring);
-  if (diamond) return [geoNode("diamond", diamond, style)];
+  if (diamond) return paintGeoNodes("diamond", diamond, style, p, ctx);
   const triangle = fitTriangle(ring);
-  if (triangle) return [geoNode("triangle", triangle, style)];
+  if (triangle) return paintGeoNodes("triangle", triangle, style, p, ctx);
   if (rect) {
     if (p.kind === "path" && p.rect === undefined) {
-      return [geoNode("rect", rect, style)];
+      return paintGeoNodes("rect", rect, style, p, ctx);
     }
   }
   return closedFallback(p, ring, style, ctx);
@@ -337,14 +421,14 @@ function ellipseNode(p: Primitive, ctx: Ctx): ConvertedNode[] {
   if (m.skew > 0.01 || m.sx <= 0.0001 || m.sy <= 0.0001) {
     addEntry(ctx.approximations, "ellipse-transform", "A skewed circle/ellipse was mapped to an unskewed native ellipse.");
     const b = p.bbox;
-    return [geoNode("ellipse", { x: b.x, y: b.y, w: b.w, h: b.h, rotation: 0 }, style)];
+    return paintGeoNodes("ellipse", { x: b.x, y: b.y, w: b.w, h: b.h, rotation: 0 }, style, p, ctx);
   }
   const center = applyMatrix(p.matrix, e.cx, e.cy);
   const w = 2 * Math.abs(e.rx) * m.sx, h = 2 * Math.abs(e.ry) * m.sy;
   const rotation = m.rotation;
   const x = center.x - (Math.cos(rotation) * w - Math.sin(rotation) * h) / 2;
   const y = center.y - (Math.sin(rotation) * w + Math.cos(rotation) * h) / 2;
-  return [geoNode("ellipse", { x, y, w, h, rotation }, style)];
+  return paintGeoNodes("ellipse", { x, y, w, h, rotation }, style, p, ctx);
 }
 
 function rectNode(p: Primitive, ctx: Ctx): ConvertedNode[] {
@@ -355,7 +439,7 @@ function rectNode(p: Primitive, ctx: Ctx): ConvertedNode[] {
   if (m.skew > 0.01 || m.sx <= 0.0001 || m.sy <= 0.0001) {
     addEntry(ctx.approximations, "rect-transform", "A skewed rectangle was mapped to its axis-aligned bounds.");
     const b = p.bbox;
-    return [geoNode("rect", { x: b.x, y: b.y, w: b.w, h: b.h, rotation: 0 }, style)];
+    return paintGeoNodes("rect", { x: b.x, y: b.y, w: b.w, h: b.h, rotation: 0 }, style, p, ctx);
   }
   const origin = applyMatrix(p.matrix, r.x, r.y);
   const w = Math.abs(r.w) * m.sx, h = Math.abs(r.h) * m.sy;
@@ -363,10 +447,10 @@ function rectNode(p: Primitive, ctx: Ctx): ConvertedNode[] {
   const fit = { x: origin.x, y: origin.y, w, h, rotation };
   const minSide = Math.min(w, h);
   if (![r.x, r.y, r.w, r.h, r.rx, r.ry, w, h].every(Number.isFinite)) {
-    return [geoNode("rect", { x: p.bbox.x, y: p.bbox.y, w: p.bbox.w, h: p.bbox.h, rotation: 0 }, style)];
+    return paintGeoNodes("rect", { x: p.bbox.x, y: p.bbox.y, w: p.bbox.w, h: p.bbox.h, rotation: 0 }, style, p, ctx);
   }
   const radius = Math.max(r.rx, r.ry);
-  if (radius >= minSide / 2 - 0.5) return [geoNode("oval", fit, style)];
+  if (radius >= minSide / 2 - 0.5) return paintGeoNodes("oval", fit, style, p, ctx);
   if (radius > 3.5) {
     // Large rounded corners cannot be represented by a square geo shape
     // within tolerance; keep an exact outline and a dense fill instead.
@@ -376,7 +460,7 @@ function rectNode(p: Primitive, ctx: Ctx): ConvertedNode[] {
   if (radius > 0.5) {
     addEntry(ctx.approximations, "rounded-corners", "Rounded rectangle corners were mapped to a square-corner tldraw rectangle.");
   }
-  return [geoNode("rect", fit, style)];
+  return paintGeoNodes("rect", fit, style, p, ctx);
 }
 
 function roundedRectRing(r: RectData, m: Primitive["matrix"]): Point[] {
@@ -462,7 +546,7 @@ type EdgeOutcome = {
   markers: Map<Primitive, { role: "merged" | "converted" | "omitted"; nodes: ConvertedNode[]; note: string }>;
 };
 
-function nativeHeadFits(marker: Primitive, classified: { kind: string }, start: Point, end: Point): boolean {
+function nativeHeadFits(marker: Primitive, classified: { kind: string }, start: Point, end: Point, strokeWidth: number): boolean {
   const u = { x: end.x - start.x, y: end.y - start.y };
   const length = Math.hypot(u.x, u.y) || 1;
   const dir = { x: u.x / length, y: u.y / length };
@@ -481,7 +565,7 @@ function nativeHeadFits(marker: Primitive, classified: { kind: string }, start: 
     along = Math.max(along, sign * (dx * dir.x + dy * dir.y));
     half = Math.max(half, Math.abs(dx * perp.x + dy * perp.y));
   }
-  const headLength = clamp(length / 5, 2, 6);
+  const headLength = clamp(length / 5, Math.max(0.1, strokeWidth), Math.max(0.1, strokeWidth * 3));
   const tan30 = Math.tan(Math.PI / 6);
   const expectedHalf = {
     arrow: headLength * tan30,
@@ -546,7 +630,12 @@ function edgeNodes(route: Primitive, markers: Primitive[], ctx: Ctx): EdgeOutcom
     const straddlesEndpoint =
       endpoint.x >= b.x - 1.5 && endpoint.x <= b.x + b.w + 1.5 &&
       endpoint.y >= b.y - 1.5 && endpoint.y <= b.y + b.h + 1.5;
-    if (!straddlesEndpoint || !nativeHeadFits(marker, classified, start, end)) { explicit.push(marker); continue; }
+    const markerFill = mapFill(marker.fill, marker.fillAlpha, ctx.fills, style.color);
+    if (!straddlesEndpoint || markerFill.fill !== "none" && markerFill.color !== style.color ||
+      !nativeHeadFits(marker, classified, start, end, renderedStrokeWidth("arrow", style.scale))) {
+      explicit.push(marker);
+      continue;
+    }
     if (heads[side]) { explicit.push(marker); continue; }
     heads[side] = classified;
     outcome.markers.set(marker, { role: "merged", nodes: [], note: "Marker folded into a native arrowhead." });
@@ -556,6 +645,7 @@ function edgeNodes(route: Primitive, markers: Primitive[], ctx: Ctx): EdgeOutcom
   const arrowStart = heads.start ? heads.start.tip : start;
   const arrowEnd = heads.end ? heads.end.tip : end;
   const filled = [heads.start, heads.end].some((h) => h?.filled);
+  if (style.scale > 0.02) style.onStroke?.("arrow", style.scale);
   const arrow = node("arrow", {
     x: 0, y: 0,
     start: { x: arrowStart.x, y: arrowStart.y },
@@ -563,12 +653,13 @@ function edgeNodes(route: Primitive, markers: Primitive[], ctx: Ctx): EdgeOutcom
     kind: "arc",
     bend: arc ? arc.bend : 0,
     color: style.color,
-    fill: filled ? "solid" : "none",
+    // ShapeFill's full-strength tone; "solid"/"semi" are pale in tldraw.
+    fill: filled ? "fill" : "none",
     dash: style.dash,
     size: "s",
-    // A native arrowhead derives its size from the stroke width; 2 px keeps
-    // the head closest to Pele's 7-8 px markers.
-    scale: heads.start || heads.end ? 1 : style.scale,
+    // Keep the edge stroke identical to line output; markers that cannot fit
+    // at this stroke width become explicit shapes instead of fattening the edge.
+    scale: style.scale,
     arrowheadStart: heads.start ? heads.start.kind : "none",
     arrowheadEnd: heads.end ? heads.end.kind : "none",
     opacity: style.opacity,
@@ -609,7 +700,7 @@ function markerNodes(p: Primitive, ctx: Ctx): ConvertedNode[] {
     const closed = isClosedRing(sub);
     if (closed) {
       const triangle = fitTriangle(sub, 0.8);
-      if (triangle) { out.push(geoNode("triangle", triangle, style)); continue; }
+      if (triangle) { out.push(...paintGeoNodes("triangle", triangle, style, p, ctx)); continue; }
       out.push(...closedFallback(p, sub, style, ctx));
     } else {
       const pts = simplifyPolyline(sub, 0.12);
@@ -862,15 +953,16 @@ export function mapPrimitives(
   tree: SvgTreeNode[],
   meta: { source: string; type: string; width: number; height: number; isDarkMode: boolean; textRuns: number },
 ): MapResult {
-  const { palette, background } = paletteFor(meta.isDarkMode);
+  const { fills, strokes } = paletteFor(meta.isDarkMode);
   const ctx: Ctx = {
-    editor, palette, background,
+    editor, fills, strokes,
     mappings: [],
     approximations: new Map(),
     omissions: new Map(),
     merges: new Map(),
     hasEdgeLabels: false,
     nativeHeads: 0,
+    strokeWidths: new Map(),
   };
   let children = convertList(tree, ctx);
   // T2 needs at least two top-level nodes. Hoist single groups repeatedly; a
@@ -956,6 +1048,7 @@ export function mapPrimitives(
     textRuns: meta.textRuns,
     groups: stats.groups,
     shapes: countNodes(children),
+    strokes: [...ctx.strokeWidths.values()].sort((a, b) => a.kind.localeCompare(b.kind) || a.sourceWidth - b.sourceWidth),
     approximations: [...ctx.approximations.values()],
     omissions: [...ctx.omissions.values()],
     merges: [...ctx.merges.values()],

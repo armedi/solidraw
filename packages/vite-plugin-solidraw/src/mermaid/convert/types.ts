@@ -53,6 +53,8 @@ export type ConversionReport = {
   groups: number;
   /** All emitted native shapes, including nested groups and T2's outer group. */
   shapes: number;
+  /** Achieved stroke widths, measured from tldraw's size/scale rules. */
+  strokes: Array<{ kind: "geo" | "line" | "arrow" | "draw"; sourceWidth: number; renderedWidth: number; count: number }>;
   approximations: ReportEntry[];
   omissions: ReportEntry[];
   merges: ReportEntry[];

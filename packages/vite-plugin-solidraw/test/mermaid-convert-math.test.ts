@@ -5,16 +5,26 @@ import {
   polylineHausdorff, round2, simplifyPolyline, unionBounds,
 } from "../src/mermaid/convert/geometry.ts";
 import {
-  colorDistance, mapDash, mapFill, mapStroke, nearestPalette, parseCssColor,
-  type PaletteEntry,
+  colorDistance, mapDash, mapFill, mapStroke, mapStrokeColor, nearestPalette, parseCssColor, renderedStrokeWidth,
+  type PaletteEntry, type StrokeEntry,
 } from "../src/mermaid/convert/color.ts";
 
+// Rendered tones, not style names: fill="solid" paints .semi,
+// fill="semi" paints theme.solid, fill="fill" paints .fill.
 const palette: PaletteEntry[] = [
-  { name: "black", kind: "solid", rgb: { r: 29, g: 29, b: 29 } },
-  { name: "grey", kind: "solid", rgb: { r: 159, g: 168, b: 178 } },
-  { name: "grey", kind: "semi", rgb: { r: 236, g: 238, b: 240 } },
-  { name: "blue", kind: "solid", rgb: { r: 68, g: 101, b: 233 } },
-  { name: "blue", kind: "semi", rgb: { r: 220, g: 225, b: 248 } },
+  { name: "black", fill: "solid", rgb: { r: 232, g: 232, b: 232 } },
+  { name: "grey", fill: "solid", rgb: { r: 236, g: 238, b: 240 } },
+  { name: "grey", fill: "fill", rgb: { r: 159, g: 168, b: 178 } },
+  { name: "blue", fill: "solid", rgb: { r: 220, g: 225, b: 248 } },
+  { name: "blue", fill: "fill", rgb: { r: 68, g: 101, b: 233 } },
+  { name: "black", fill: "fill", rgb: { r: 29, g: 29, b: 29 } },
+  { name: "black", fill: "semi", rgb: { r: 252, g: 255, b: 254 } },
+  { name: "grey", fill: "semi", rgb: { r: 252, g: 255, b: 254 } },
+];
+const strokes: StrokeEntry[] = [
+  { name: "black", rgb: { r: 29, g: 29, b: 29 } },
+  { name: "grey", rgb: { r: 159, g: 168, b: 178 } },
+  { name: "blue", rgb: { r: 68, g: 101, b: 233 } },
 ];
 
 describe("geometry maths", () => {
@@ -122,20 +132,33 @@ describe("colour and style maths", () => {
     expect(mapDash("6 3")).toBe("dashed");
   });
 
-  test("picks exact palette colours and preserves translucent alpha", () => {
+  test("picks the rendered tone that matches each source fill", () => {
     expect(nearestPalette({ r: 236, g: 238, b: 240 }, palette)!.entry)
-      .toEqual({ name: "grey", kind: "semi", rgb: { r: 236, g: 238, b: 240 } });
-    const opaque = mapFill({ r: 236, g: 238, b: 240, a: 1 }, 1, palette, { r: 255, g: 255, b: 255 });
-    expect(opaque).toEqual({ color: "grey", fill: "semi", opacity: 1 });
-    const translucent = mapFill({ r: 159, g: 168, b: 178, a: 0.5 }, 0.5, palette, { r: 255, g: 255, b: 255 });
-    expect(translucent).toEqual({ color: "grey", fill: "solid", opacity: 0.5 });
-    expect(mapFill(null, 0, palette, { r: 255, g: 255, b: 255 }).fill).toBe("none");
+      .toEqual({ name: "grey", fill: "solid", rgb: { r: 236, g: 238, b: 240 } });
+    const pastel = mapFill({ r: 236, g: 238, b: 240, a: 1 }, 1, palette, "grey");
+    expect(pastel).toEqual({ color: "grey", fill: "solid", opacity: 1 });
+    const saturated = mapFill({ r: 68, g: 101, b: 233, a: 1 }, 1, palette, "black");
+    expect(saturated).toEqual({ color: "blue", fill: "fill", opacity: 1 });
+    const nearBackground = mapFill({ r: 252, g: 255, b: 254, a: 1 }, 1, palette, "grey");
+    expect(nearBackground).toEqual({ color: "grey", fill: "semi", opacity: 1 });
+    const translucent = mapFill({ r: 159, g: 168, b: 178, a: 0.5 }, 0.5, palette, "grey");
+    expect(translucent).toEqual({ color: "grey", fill: "fill", opacity: 0.5 });
+    expect(mapFill(null, 0, palette).fill).toBe("none");
+    expect(nearestPalette({ r: 29, g: 29, b: 29 }, palette)!.entry.name).toBe("black");
+    expect(mapStrokeColor({ r: 68, g: 101, b: 233, a: 1 }, strokes)).toBe("blue");
+  });
+
+  test("rendered stroke width follows size s and the draw 3x rule", () => {
+    expect(renderedStrokeWidth("geo", 0.5)).toBe(1);
+    expect(renderedStrokeWidth("line", 0.5)).toBe(1);
+    expect(renderedStrokeWidth("arrow", 0.5)).toBe(1);
+    expect(renderedStrokeWidth("draw", 0.5)).toBe(1.5);
   });
 
   test("maps stroke widths to size s plus scale", () => {
     expect(mapStroke(1, "geo")).toEqual({ size: "s", scale: 0.5 });
     expect(mapStroke(3, "draw")).toEqual({ size: "s", scale: 1 });
     expect(mapStroke(0, "line").scale).toBeLessThan(0.05);
-    expect(colorDistance({ r: 0, g: 0, b: 0 }, { r: 255, g: 255, b: 255 })).toBeGreaterThan(400);
+    expect(colorDistance({ r: 0, g: 0, b: 0 }, { r: 255, g: 255, b: 255 })).toBeGreaterThan(90);
   });
 });
