@@ -2,12 +2,13 @@ import { readFileSync } from "node:fs";
 import { expect, test } from "vitest";
 import { SHAPE_EVENT_PROPS, eventNameForProp, exceedsDragThreshold, isEventHandlerProp, omitEventHandlerProps } from "../src/shared/event-props.ts";
 import { signature } from "../src/renderer/shape-props.ts";
-import { findLayoutNodeByKey, type SolidrawNode } from "../src/renderer/reconcile.ts";
+import { type SolidrawNode } from "../src/renderer/reconcile.ts";
 import {
   ShapePointerEvent,
   callHandler,
   dispatchBubbling,
   dispatchOnShape,
+  findNodeByShapeId,
   planHover,
 } from "../src/renderer/shape-events.ts";
 import { patchJsxAttribute } from "../src/server/patch-jsx.ts";
@@ -128,15 +129,15 @@ test("patching a literal prop leaves handler expressions in the source", () => {
   expect(result.content).toContain("on:click={() => setColon((c) => c + 1)}");
 });
 
-test("layout keys find the mermaid node a generated part points at", () => {
+test("a diagram's shape id resolves directly to its live handler node", () => {
   const file = { "data-solidraw-file": "a.tsx" };
   const diagram = node("mermaid", "4", file);
   const frame = node("frame", "0", file, [node("rect", "0.0", file), diagram]);
   const root: SolidrawNode = { type: "container", props: {}, children: [frame], parent: null };
   frame.parent = root;
-  expect(findLayoutNodeByKey(root, "a.tsx#4")).toBe(diagram);
-  expect(findLayoutNodeByKey(root, "a.tsx#0.0")?.type).toBe("rect");
-  expect(findLayoutNodeByKey(root, "missing")).toBeNull();
+  expect(findNodeByShapeId(root, "shape:4")).toBe(diagram);
+  expect(findNodeByShapeId(root, "shape:0.0")?.type).toBe("rect");
+  expect(findNodeByShapeId(root, "missing")).toBeNull();
 });
 
 test("drag threshold matches tldraw (4px at zoom 1)", () => {

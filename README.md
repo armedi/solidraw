@@ -25,7 +25,7 @@ Convenience geo tags map to tldraw `geo` with a fixed `geo` kind; use `<geo geo=
 | `video` | `video` | `x y w h src/url altText playing autoplay time rotation opacity` |
 | `bookmark` | `bookmark` | `x y w h url rotation opacity` |
 | `embed` | `embed` | `x y w h url rotation opacity` |
-| `mermaid` | native shapes in a `group` | `x y` plus the diagram source as children or `code` |
+| `mermaid` | one Pele SVG diagram object | `x y rotation opacity isLocked`, source as children, `code`, or `source`; non-resizable |
 
 Shared on all tags: `x`, `y`, `rotation` (full precision degrees in source), `opacity`, `isLocked`, optional `meta` (JSON primitives merged into shape meta, never overwriting SoliDraw keys), and Solid-style pointer handlers (below).
 
@@ -45,7 +45,7 @@ Every shape tag accepts Solid-style handlers. `onClick`, `onclick`, and `on:clic
 
 The hit shape is the topmost shape whose geometry contains the page point, including the interior of hollow shapes and the empty interior of a frame. tldraw does not hit-test groups; a group's handlers run only by bubbling from a child. Events then bubble through ancestor shapes (frames, groups, anything else that parents the target), the same direction as DOM bubbling.
 
-`<mermaid>` is one group of generated shapes. Handlers on that tag run for clicks, hover, and drags anywhere on the diagram. While the handler runs, `shapeId` / `shapeKey` are the `<mermaid>` group. `targetShapeId` / `targetShapeKey` are the generated part under the pointer (`pointerenter` / `pointerleave` still fire once for the whole diagram; moving between parts fires `pointerover` / `pointerout`).
+`<mermaid>` is one diagram object. Handlers on that tag run for clicks, hover, and drags anywhere inside its bounds, including blank space. Both `shapeId` / `shapeKey` and `targetShapeId` / `targetShapeKey` identify that same diagram. The SVG is inert: links, labels, and images do not intercept canvas gestures or keyboard focus.
 
 The handler receives a `SolidrawPointerEvent` (`import type` from `solidraw/jsx`):
 
@@ -87,7 +87,7 @@ Code → canvas creates tldraw arrow **bindings**. Canvas → code: rebinding wr
 
 ### Mermaid
 
-`<mermaid>` lays out a diagram with Mermaid (bundled in SoliDraw — a project still only needs `solid-js`) and draws it as **native tldraw shapes** (geo, text, arrow, line, draw, note, frame) inside one group. The source is the child string, or a `code` prop when you set one:
+`<mermaid>` renders Mermaid syntax locally with [Pele](https://pele.run) as **one source-backed diagram object**, displaying Pele's SVG. Pele ships with the editor; your project still only needs `solid-js`. Use text children, `code`, or `source`:
 
 ```tsx
 <mermaid x={80} y={80}>{`flowchart LR
@@ -95,11 +95,15 @@ Code → canvas creates tldraw arrow **bindings**. Canvas → code: rebinding wr
   B -->|yes| C((Done))`}</mermaid>
 ```
 
-`x` and `y` are the group's page position. Optional `rotation`, `opacity`, and `isLocked` work like other tags.
+`x` and `y` place the diagram. Optional `rotation`, `opacity`, and `isLocked` work like other tags. Diagrams are **not resizable**: their world-space size is Pele's natural size, independent of canvas zoom and browser width. Labels are measured and displayed with tldraw's loaded sans font (including bold/italic).
 
-**Canvas → code.** The generated shapes are one computed unit. Dragging the diagram writes `x` and `y` (and `rotation` / `opacity` when those change) onto the `<mermaid>` tag. Individual nodes, arrows, and labels are not written back — moving, resizing, restyling, or deleting one of them is ignored or blocked. Deleting the whole diagram removes the `<mermaid>` element. Editing the diagram text in the file hot-updates the canvas; unchanged Mermaid node ids keep their tldraw shape ids.
+**Canvas → code.** Moving, rotating, or changing opacity writes only `x`, `y`, `rotation`, and `opacity` onto the tag. Deleting the object removes the tag. Duplicate/copy-paste creates a new `<mermaid code="…">` with the same source. Edit the diagram text in the file to hot-update the picture while keeping its shape id.
 
-Arrow edges are tldraw arrows **bound** to the shapes they connect. The route is a straight or curved arc matching Mermaid's bend, with a head only where Mermaid drew one. Sequence messages stay on the lifeline instead of jumping to the actor boxes. Marker-less curves (git branches) follow the path as lines. Node boxes grow so each label line fits tldraw's font, and nodes that would collide are pushed apart. Class members, state children, and ER attributes are stacked in the node or its frame. A compartment keeps the Mermaid outline, plus a divider between the title and the rows beneath it. Subgraphs and other clusters become frames. Colors, dashes, and arrowheads map onto the nearest tldraw style. Complex silhouettes (pie slices, sankey bands, radar polygons) become `draw` shapes. ZenUML is not included — it ships as a separate Mermaid plugin.
+**Theme and export.** Pele's `--pele-*` variables follow tldraw light/dark mode and colour palette without re-layout. Colours explicitly set in diagram source stay fixed. SVG/PNG exports resolve colours for the export theme and embed the sans faces. SoliDraw currently has only the dev-server rendering path; there is no separate production/static renderer.
+
+**Compatibility.** [Pele uses its own layout and look](https://pele.run/compatibility), not Mermaid.js's positions, spacing, or themes. Labels are SVG text, not arbitrary HTML. ZenUML and external plugins are unsupported; JavaScript `click` callbacks are ignored, and configuration support varies by diagram type. SoliDraw disables URL links and does not supply icon or math resolvers. Pele's default http/https and relative images remain enabled: these diagrams are user project source, which already runs code in the editor page. Images may make network requests. Gantt's reference clock is fixed for an editor session.
+
+**Errors.** Empty or invalid source shows an error message as plain text at the diagram's position. It keeps the previous size (or a default size), remains movable/deletable, and recovers when the source is fixed. Other diagrams keep rendering.
 
 ### Assets
 

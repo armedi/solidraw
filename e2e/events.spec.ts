@@ -185,31 +185,33 @@ test("mermaid handlers fire on the diagram and survive a move", async ({ page })
   const groupKey = K("15");
   const labelKey = K("16");
   await expect
-    .poll(async () => Object.keys(await shapes(page)).some((key) => key.startsWith(`${groupKey}.`)), { timeout: 20_000 })
-    .toBe(true);
+    .poll(async () => (await shapes(page))[groupKey]?.type, { timeout: 20_000 })
+    .toBe("solidraw-mermaid");
   const rendered = await shapes(page);
-  const partKey = Object.keys(rendered).find((key) => key.startsWith(`${groupKey}.`) && (rendered[key]?.text ?? "").includes("Alpha"));
-  expect(partKey).toBeTruthy();
-  const at = await center(page, partKey!);
+  const id = rendered[groupKey].id;
+  await expect(page.locator(`[data-mermaid-shape-id="${id}"] svg`)).toBeVisible();
+  const at = await center(page, groupKey);
   await page.mouse.move(at.x, at.y);
   await expect.poll(async () => (await shapes(page))[labelKey]?.text ?? "", { timeout: 15_000 }).toContain("in");
   await page.mouse.click(at.x, at.y);
   await expect.poll(async () => (await shapes(page))[labelKey]?.text ?? "", { timeout: 15_000 }).toContain("Diagram 1");
   const label = (await shapes(page))[labelKey].text!;
-  expect(label).toContain(`${groupKey}|${partKey}`);
-  expect(partKey).not.toBe(groupKey);
+  expect(label).toContain(`${groupKey}|${groupKey}`);
   const away = await page.evaluate(() => (window as any).__solidrawEditor.pageToScreen({ x: 500, y: 500 }));
   await page.mouse.move(away.x, away.y);
   await expect.poll(async () => (await shapes(page))[labelKey]?.text ?? "").toContain("out");
 
-  const from = await center(page, partKey!);
+  const from = await center(page, groupKey);
   await dragOnCanvas(page, from, { x: from.x + 80, y: from.y + 40 });
   await expect.poll(() => mermaidTag(read(EVENTS)), { timeout: 20_000 }).not.toContain("x={40}");
   const tag = mermaidTag(read(EVENTS));
   expect(tag).toContain("onClick={(e) => {");
   expect(tag).toContain("onPointerEnter={() => setDiagramHover(true)}");
   expect(tag).toContain("onPointerLeave={() => setDiagramHover(false)}");
-  expect((await shapes(page))[groupKey].id).toBeTruthy();
+  expect((await shapes(page))[groupKey].id).toBe(id);
+  const after = await center(page, groupKey);
+  await page.mouse.click(after.x, after.y);
+  await expect.poll(async () => (await shapes(page))[labelKey]?.text ?? "").toContain("Diagram 2");
   await page.screenshot({ path: path.join(ARTIFACTS, "events-05-mermaid.png"), fullPage: true });
 });
 

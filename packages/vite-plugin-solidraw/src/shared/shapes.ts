@@ -104,7 +104,7 @@ export function tagToTldrawType(tag: string): string | null {
   ) {
     return t;
   }
-  if (t === "mermaid") return "group";
+  if (t === "mermaid") return "solidraw-mermaid";
   return null;
 }
 
@@ -118,6 +118,7 @@ export function tagFromTldrawShape(type: string, props?: Record<string, unknown>
     return "geo";
   }
   if (type === "solidraw-rect") return "rect"; // legacy shapes on canvas
+  if (type === "solidraw-mermaid") return "mermaid";
   if (LAYOUT_TAGS.has(type)) return type;
   return null;
 }

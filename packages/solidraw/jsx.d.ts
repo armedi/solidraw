@@ -299,12 +299,11 @@ declare module "solid-js" {
       bookmark: BoxProps & { url?: string };
       embed: BoxProps & { url?: string };
       /**
-       * Mermaid diagram, laid out by SoliDraw and drawn as native tldraw shapes.
-       * The diagram source is the child string (or `code`). `x`/`y` place the
-       * whole diagram. Canvas moves write `x`/`y` back; the generated shapes are
-       * one unit and are not written back individually.
+       * Mermaid syntax rendered locally by Pele as one non-resizable diagram.
+       * Source is `code` / `source` or text children. Canvas edits write only
+       * x/y/rotation/opacity; deleting the object removes this tag.
        */
-      mermaid: LayoutCommon & { code?: string; children?: unknown };
+      mermaid: LayoutCommon & { code?: string; source?: string; children?: unknown };
     }
   }
 }

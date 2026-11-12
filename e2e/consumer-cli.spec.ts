@@ -3,6 +3,7 @@ import { execSync, spawn, type ChildProcess } from "node:child_process";
 import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { stripVTControlCharacters } from "node:util";
 import {
   dragOnCanvas,
   expectEditorSyncIdle,
@@ -72,6 +73,7 @@ function assertProjectHasNoVite(dir: string, label: string) {
   expect(listed, label).not.toContain("vite");
   expect(listed, label).not.toContain("react");
   expect(listed, label).not.toContain("tldraw");
+  expect(listed, label).not.toContain("pele");
   expect(vitePackageDirs(dir), label).toEqual([]);
 }
 
@@ -148,6 +150,7 @@ export default function About() {
   return (
     <frame name="About" w={420} h={280}>
       <text x={32} y={40} text="About this project" />
+      <mermaid x={32} y={100} code={"flowchart LR\\n A[Local Pele] --> B[Only Solid]"} />
     </frame>
   );
 }
@@ -179,7 +182,10 @@ export default function About() {
     const ready = new Promise<void>((resolve, reject) => {
       const timer = setTimeout(() => reject(new Error(`solidraw did not print a URL\n${log}`)), 180_000);
       const check = () => {
-        if (/Local:\s+http:\/\/(localhost|127\.0\.0\.1):5199\//.test(log)) {
+        // Vite colours its URL, and the CLI's dependency path can arrive in a
+        // separate stdout chunk. Both announcements are part of readiness here.
+        const plainLog = stripVTControlCharacters(log);
+        if (/Local:\s+http:\/\/(localhost|127\.0\.0\.1):5199\//.test(plainLog) && plainLog.includes("solid-js")) {
           clearTimeout(timer);
           resolve();
         }
@@ -229,6 +235,13 @@ export default function About() {
     await expect(page.getByTestId("page-menu.item").getByText("Home", { exact: true })).toBeVisible();
     await expect(page.getByTestId("page-menu.item").getByText("About", { exact: true })).toBeVisible();
     await page.keyboard.press("Escape");
+
+    await selectPageFromMenu(page, "About");
+    await page.evaluate(() => { (window as any).__solidrawEditor.zoomToFit({ animation: { duration: 0 } }); });
+    const picture = page.locator('.solidraw-mermaid-picture[data-mermaid-status="ready"]');
+    await expect(picture).toBeVisible({ timeout: 30_000 });
+    await expect(picture.locator("svg")).toBeVisible();
+    await expect(picture).toContainText("Local Pele");
 
     await selectPageFromMenu(page, "Home");
     const indexFile = path.join(project, "pages/index.tsx");
