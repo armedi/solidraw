@@ -29,6 +29,7 @@ const TEXT_SIZE_TOL = 0.10;
 
 type Point = { x: number; y: number };
 type Bounds = [number, number, number, number];
+type SourceRun = { text: string; fill: string; pageBbox: Bounds };
 type SourceItem = {
   tag: string; className: string; dataId: string | null; text?: string;
   localBbox: Bounds; pageBbox: Bounds; fontSize?: number;
@@ -36,12 +37,13 @@ type SourceItem = {
   fill: string; stroke: string; fillOpacity: number; strokeOpacity: number;
   opacity: number; strokeWidth: number; fillVisible: boolean; strokeVisible: boolean;
   gradient: boolean;
+  runs?: SourceRun[];
   fillSample?: Point; strokeSample?: Point;
 };
 type TargetItem = {
   stable: string; type: string; bounds: Bounds; outline: Point[][]; strokeWidths: number[];
   start?: Point; end?: Point; arrowheadStart?: string; arrowheadEnd?: string;
-  scale?: number; text?: string; bindings: number;
+  scale?: number; text?: string; color?: string; bindings: number;
 };
 type ConversionResult = {
   ok: boolean; reason?: string; error?: string; source?: string;
@@ -208,6 +210,33 @@ async function recordSource(page: Page) {
       const fillOpacity = Number.parseFloat(cs.fillOpacity || "1") || 1;
       const strokeOpacity = Number.parseFloat(cs.strokeOpacity || "1") || 1;
       const effectiveStrokeWidth = parseFloat(cs.strokeWidth || "0") * Math.hypot(m.a, m.b);
+      let runs: SourceRun[] | undefined;
+      if (tag === "text") {
+        runs = [];
+        const walkRuns = (node: Node) => {
+          if (node.nodeType === Node.TEXT_NODE) {
+            const runText = node.textContent ?? "";
+            if (!runText) return;
+            const runFill = getComputedStyle(node.parentElement!).fill;
+            const range = document.createRange();
+            range.selectNodeContents(node);
+            const rects = [...range.getClientRects()].filter((r) => r.width > 0.01 || r.height > 0.01);
+            if (!rects.length) return;
+            const corners: Point[] = [];
+            for (const rect of rects) {
+              for (const [x, y] of [[rect.left, rect.top], [rect.right, rect.top], [rect.left, rect.bottom], [rect.right, rect.bottom]]) {
+                const p = new DOMPoint(x!, y!).matrixTransform(rootInv);
+                corners.push(pageMat.applyToPoint({ x: p.x, y: p.y }));
+              }
+            }
+            runs!.push({ text: runText, fill: runFill, pageBbox: bboxOf(corners) as Bounds });
+            return;
+          }
+          if (node.nodeType !== Node.ELEMENT_NODE) return;
+          for (const child of (node as Element).childNodes) walkRuns(child);
+        };
+        for (const child of el.childNodes) walkRuns(child);
+      }
       items.push({
         tag, className: el.getAttribute("class") ?? "", dataId: el.getAttribute("data-id"),
         text: el.textContent ?? "", localBbox: bboxOf(localCorners), pageBbox: bboxOf(pageCorners),
@@ -218,6 +247,7 @@ async function recordSource(page: Page) {
           (tag === "rect" || tag === "circle" || tag === "ellipse" || tag === "polygon" || closed),
         strokeVisible: strokeRaw !== "none" && strokeRaw !== "" && effectiveStrokeWidth > 0.001 && strokeOpacity * cumulativeOpacity > 0.001,
         gradient: fillRaw.startsWith("url(") || strokeRaw.startsWith("url("),
+        ...(runs ? { runs } : {}),
       });
     }
     return { shapeId: shape.id, meta: shape.meta, items };
@@ -415,10 +445,18 @@ async function samplePatchPixels(page: Page, png: Buffer, points: Point[], radiu
   }, { data, points, radius });
 }
 
-/** Dominant glyph colour inside a text box, ignoring the most frequent backdrop. */
-async function dominantGlyphColor(page: Page, png: Buffer, box: Bounds): Promise<Rgb | null> {
+type GlyphStats = { glyph: Rgb; nearest: Rgb; backdrop: Rgb; nonBg: number; ring: number };
+
+/**
+ * Measure glyph ink inside a screen-space text box. The glyph colour is the
+ * bucket farthest from the dominant backdrop (with enough pixels to ignore
+ * antialias outliers), so tldraw's pale text-shadow is never mistaken for the
+ * glyph. `ring` is the fraction of pixels close to the theme background but
+ * distinct from both the glyph and its backdrop: tldraw's outline signature.
+ */
+async function glyphStats(page: Page, png: Buffer, box: Bounds, background: Rgb, expected: Rgb): Promise<GlyphStats> {
   const data = png.toString("base64");
-  return page.evaluate(async ({ data, box }) => {
+  return page.evaluate(async ({ data, box, background, expected }) => {
     const img = new Image();
     img.src = `data:image/png;base64,${data}`;
     await img.decode();
@@ -431,18 +469,90 @@ async function dominantGlyphColor(page: Page, png: Buffer, box: Bounds): Promise
     const h = Math.max(1, Math.min(canvas.height - y0, Math.ceil(box[3])));
     const pixels = ctx.getImageData(x0, y0, w, h).data;
     const buckets = new Map<string, { r: number; g: number; b: number; n: number }>();
+    let nearest: { r: number; g: number; b: number } | null = null;
+    let nearestD = Infinity;
     for (let i = 0; i < pixels.length; i += 4) {
       const r = pixels[i]!, g = pixels[i + 1]!, b = pixels[i + 2]!;
+      const dExpected = (r - expected.r) ** 2 + (g - expected.g) ** 2 + (b - expected.b) ** 2;
+      if (dExpected < nearestD) { nearestD = dExpected; nearest = { r, g, b }; }
       const key = `${r >> 4},${g >> 4},${b >> 4}`;
       const cur = buckets.get(key) ?? { r: 0, g: 0, b: 0, n: 0 };
       cur.r += r; cur.g += g; cur.b += b; cur.n++;
       buckets.set(key, cur);
     }
-    const sorted = [...buckets.values()].sort((a, b) => b.n - a.n);
-    const pick = sorted.length > 1 ? sorted[1]! : sorted[0];
-    if (!pick) return null;
-    return { r: Math.round(pick.r / pick.n), g: Math.round(pick.g / pick.n), b: Math.round(pick.b / pick.n) };
-  }, { data, box });
+    const all = [...buckets.values()].map((v) => ({
+      rgb: { r: Math.round(v.r / v.n), g: Math.round(v.g / v.n), b: Math.round(v.b / v.n) }, n: v.n,
+    }));
+    if (!all.length) throw new Error("empty text sample");
+    const total = all.reduce((n, v) => n + v.n, 0);
+    const backdrop = [...all].sort((a, b) => b.n - a.n)[0]!;
+    const dist = (a: { r: number; g: number; b: number }, b: { r: number; g: number; b: number }) => {
+      const lin = (v: number) => { const s = v / 255; return s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4; };
+      const f = (t: number) => t > 216 / 24389 ? Math.cbrt(t) : (841 / 108) * t + 4 / 29;
+      const lab = (c: { r: number; g: number; b: number }) => {
+        const r = lin(c.r), g = lin(c.g), b = lin(c.b);
+        const x = (r * 0.4124564 + g * 0.3575761 + b * 0.1804375) / 0.95047;
+        const y = r * 0.2126729 + g * 0.7151522 + b * 0.072175;
+        const z = (r * 0.0193339 + g * 0.119192 + b * 0.9503041) / 1.08883;
+        const fx = f(x), fy = f(y), fz = f(z);
+        return { l: 116 * fy - 16, a: 500 * (fx - fy), b: 200 * (fy - fz) };
+      };
+      const la = lab(a), lb = lab(b);
+      return Math.hypot(la.l - lb.l, la.a - lb.a, la.b - lb.b);
+    };
+    const minCount = Math.max(6, total * 0.004);
+    const candidates = all.filter((v) => v.n >= minCount && dist(v.rgb, backdrop.rgb) > 3);
+    const glyph = (candidates.length ? candidates : all)
+      .map((v) => ({ ...v, score: dist(v.rgb, backdrop.rgb) * Math.sqrt(v.n) }))
+      .sort((a, b) => b.score - a.score)[0]!;
+    let nonBg = 0, ring = 0;
+    for (const v of all) {
+      const dBackdrop = dist(v.rgb, backdrop.rgb);
+      if (dBackdrop <= 6) continue;
+      nonBg += v.n;
+      if (dist(v.rgb, background) <= 4 && dist(v.rgb, nearest!) > 8) ring += v.n;
+    }
+    return { glyph: glyph.rgb, nearest: nearest!, backdrop: backdrop.rgb, nonBg: nonBg / total, ring: ring / total };
+  }, { data, box, background, expected });
+}
+
+async function screenBox(page: Page, box: Bounds): Promise<Bounds> {
+  return page.evaluate((b) => {
+    const ed = (window as any).__solidrawEditor;
+    const a = ed.pageToScreen({ x: b[0], y: b[1] });
+    const c = ed.pageToScreen({ x: b[0] + b[2], y: b[1] + b[3] });
+    return [a.x, a.y, c.x - a.x, c.y - a.y] as [number, number, number, number];
+  }, box);
+}
+
+type SourceColorGroup = {
+  color: string;
+  runs: SourceRun[];
+  text: string;
+  chars: number;
+  box: Bounds;
+  runIndex: number;
+};
+
+function sourceTextGroups(item: SourceItem, palette: Palette): SourceColorGroup[] {
+  if (!item.runs?.length) return [];
+  const groups: SourceColorGroup[] = [];
+  item.runs.forEach((run, runIndex) => {
+    if (!run.text.trim()) return;
+    const rgb = rgbOf(run.fill) ?? rgbOf(item.fill);
+    if (!rgb) return;
+    const nearest = nearestRenderedEntry(rgb, palette.strokes);
+    if (!nearest) return;
+    const last = groups[groups.length - 1];
+    if (last && last.color === nearest.entry.name) last.runs.push(run);
+    else groups.push({ color: nearest.entry.name, runs: [run], text: "", chars: 0, box: run.pageBbox, runIndex });
+  });
+  for (const group of groups) {
+    group.text = group.runs.map((r) => r.text).join("").trim();
+    group.chars = group.text.replace(/\s+/g, "").length;
+    group.box = union(group.runs.map((r) => r.pageBbox));
+  }
+  return groups.filter((g) => g.text.length > 0);
 }
 
 function rgbOf(value: string | null | undefined): Rgb | null {
@@ -532,7 +642,7 @@ async function measureTargets(page: Page, ids: string[], children: any[], report
         outline: outlinePolys(s), strokeWidths,
         ...(start ? { start, end } : {}),
         arrowheadStart: s.props.arrowheadStart, arrowheadEnd: s.props.arrowheadEnd,
-        scale: s.props.scale, text: textOf(s),
+        scale: s.props.scale, text: textOf(s), color: s.props.color,
         bindings: ed.getBindingsFromShape(s.id, "arrow").length,
       });
     }
@@ -606,18 +716,59 @@ async function assessPaint(
     const targetStables = m.targetPaths.map((p: string) => measured.pathToStable[p]).filter(Boolean) as string[];
     const targets = targetStables.map((s) => targetCache[s]).filter(Boolean) as TargetItem[];
     if (item.tag === "text") {
-      const text = targets.find((t) => t.type === "text");
-      if (!text) continue;
-      const srcColor = await dominantGlyphColor(page, beforePng, item.pageBbox);
-      const dstColor = await dominantGlyphColor(page, afterPng, text.bounds);
-      if (!srcColor || !dstColor) throw new Error(`${name}: could not measure text colour for #${m.sourceIndex}`);
-      const srcRgb = rgbOf(item.fill) ?? srcColor;
-      const best = nearestRenderedColor(srcRgb, palette.strokes);
-      const delta = colorDistance(srcColor, dstColor);
-      maxTextDelta = Math.max(maxTextDelta, delta);
-      const threshold = best + 8;
-      if (delta > threshold && !approxKinds.has("text-colour")) {
-        throw new Error(`${name}: text colour #${m.sourceIndex} moved ${delta.toFixed(1)} ΔE (best ${best.toFixed(1)}, threshold ${threshold.toFixed(1)}) without a report entry`);
+      const textTargets = targets.filter((t) => t.type === "text");
+      if (!textTargets.length) throw new Error(`${name}: text #${m.sourceIndex} has no text target`);
+      const groups = sourceTextGroups(item, palette);
+      if (!groups.length) continue;
+      const dominant = groups.reduce((best, group) =>
+        group.chars > best.chars || (group.chars === best.chars && group.box[2] > best.box[2]) ? group : best,
+      );
+      const hasScopedColour = (runIndex: number) => (report.approximations ?? []).some((a: any) =>
+        a.kind === "text-colour" && a.sourceIndex === m.sourceIndex && a.runIndex === runIndex);
+      const splitMatches = groups.length > 1 && textTargets.length === groups.length;
+      if (groups.length > 1 && textTargets.length > 1 && !splitMatches) {
+        throw new Error(`${name}: text #${m.sourceIndex} emitted ${textTargets.length} shapes for ${groups.length} colour runs`);
+      }
+      const checkRun = async (group: SourceColorGroup, target: TargetItem, requireText: boolean) => {
+        expect(target.color, `${name}: text #${m.sourceIndex} run "${group.text}" colour`).toBe(group.color);
+        if (requireText) {
+          expect(plainText(target).replace(/\s+/g, "")).toBe(group.text.replace(/\s+/g, ""));
+          const srcRunCx = group.box[0] + group.box[2] / 2;
+          const srcRunCy = group.box[1] + group.box[3] / 2;
+          const dstRunCx = target.bounds[0] + target.bounds[2] / 2;
+          const dstRunCy = target.bounds[1] + target.bounds[3] / 2;
+          expect(Math.hypot(srcRunCx - dstRunCx, srcRunCy - dstRunCy), `${name}: text #${m.sourceIndex} run "${group.text}" position`).toBeLessThanOrEqual(TEXT_POS_TOL);
+        }
+        const srcRgb = rgbOf(group.runs[0]!.fill) ?? rgbOf(item.fill) ?? palette.background;
+        const bestEntry = nearestRenderedEntry(srcRgb, palette.strokes);
+        const best = bestEntry?.distance ?? 0;
+        const expected = bestEntry?.entry.rgb ?? srcRgb;
+        const beforeBox = await screenBox(page, group.box);
+        const afterBox = await screenBox(page, target.bounds);
+        const before = await glyphStats(page, beforePng, beforeBox, palette.background, srcRgb);
+        const after = await glyphStats(page, afterPng, afterBox, palette.background, expected);
+        const delta = colorDistance(before.nearest, after.nearest);
+        maxTextDelta = Math.max(maxTextDelta, delta);
+        const threshold = best + 4;
+        if (delta > threshold) {
+          throw new Error(`${name}: text #${m.sourceIndex} run "${group.text}" moved ${delta.toFixed(1)} ΔE (best ${best.toFixed(1)}, threshold ${threshold.toFixed(1)}); emitted ${target.color}`);
+        }
+        const weightRatio = before.nonBg > 0.001 ? after.nonBg / before.nonBg : 1;
+        const ringDelta = after.ring - before.ring;
+        if ((weightRatio > 1.25 || ringDelta > 0.02) && !approxKinds.has("text-outline")) {
+          throw new Error(`${name}: text #${m.sourceIndex} run "${group.text}" gained weight/outline (${before.nonBg.toFixed(3)} -> ${after.nonBg.toFixed(3)}, ring +${ringDelta.toFixed(3)}) without a text-outline report entry`);
+        }
+      };
+      if (splitMatches) {
+        for (let i = 0; i < groups.length; i++) await checkRun(groups[i]!, textTargets[i]!, true);
+      } else {
+        await checkRun(dominant, textTargets[0]!, false);
+        for (const group of groups) {
+          if (group === dominant || group.color === dominant.color) continue;
+          if (!hasScopedColour(group.runIndex)) {
+            throw new Error(`${name}: text #${m.sourceIndex} dropped run "${group.text}" (${group.color}) without a text-colour entry naming that run`);
+          }
+        }
       }
       continue;
     }
@@ -728,29 +879,37 @@ function assess(name: string, converted: ConversionResult, recorded: any, measur
     expect(targets.length, `converted ${m.source.tag} #${m.sourceIndex} has targets`).toBeGreaterThan(0);
 
     if (src.tag === "text") {
-      const text = targets.find((t) => t.type === "text");
-      expect(text, "text target").toBeTruthy();
+      const textTargets = targets.filter((t) => t.type === "text");
+      expect(textTargets.length, "text targets").toBeGreaterThan(0);
+      const dstBox = union(textTargets.map((t) => t.bounds));
       const srcCx = src.pageBbox[0] + src.pageBbox[2] / 2;
       const srcCy = src.pageBbox[1] + src.pageBbox[3] / 2;
-      const dstCx = text!.bounds[0] + text!.bounds[2] / 2;
-      const dstCy = text!.bounds[1] + text!.bounds[3] / 2;
+      const dstCx = dstBox[0] + dstBox[2] / 2;
+      const dstCy = dstBox[1] + dstBox[3] / 2;
       maxTextCenter = Math.max(maxTextCenter, Math.hypot(srcCx - dstCx, srcCy - dstCy));
       expect(Math.hypot(srcCx - dstCx, srcCy - dstCy)).toBeLessThanOrEqual(TEXT_POS_TOL);
       const srcFont = src.fontSize ?? 16;
-      const dstFont = 18 * (text!.scale ?? 1);
-      maxTextSize = Math.max(maxTextSize, Math.abs(dstFont - srcFont) / srcFont);
-      expect(Math.abs(dstFont - srcFont) / srcFont).toBeLessThanOrEqual(TEXT_SIZE_TOL);
+      for (const text of textTargets) {
+        const dstFont = 18 * (text.scale ?? 1);
+        maxTextSize = Math.max(maxTextSize, Math.abs(dstFont - srcFont) / srcFont);
+        expect(Math.abs(dstFont - srcFont) / srcFont).toBeLessThanOrEqual(TEXT_SIZE_TOL);
+      }
       // Rotated text's axis-aligned shape box includes tldraw's line-height
       // around the rotated glyph box; position and font size still hold.
       if (Math.abs(src.rotation ?? 0) < 0.01) {
         // tldraw text has a 16 px minimum width at scale 1; a single narrow
         // glyph may therefore get a wider box while its glyph stays put.
-        const minWidth = 16 * (text!.scale ?? 1);
+        const minWidth = 16 * Math.max(...textTargets.map((t) => t.scale ?? 1));
         const allowance = Math.max(3, src.pageBbox[2] * TEXT_SIZE_TOL) + Math.max(0, minWidth - src.pageBbox[2]);
-        expect(Math.abs(text!.bounds[2] - src.pageBbox[2]), `text width #${m.sourceIndex}`).toBeLessThanOrEqual(allowance);
-        expect(Math.abs(text!.bounds[3] - src.pageBbox[3]), `text height #${m.sourceIndex}`).toBeLessThanOrEqual(Math.max(3, src.pageBbox[3] * TEXT_SIZE_TOL));
+        expect(Math.abs(dstBox[2] - src.pageBbox[2]), `text width #${m.sourceIndex}`).toBeLessThanOrEqual(allowance);
+        expect(Math.abs(dstBox[3] - src.pageBbox[3]), `text height #${m.sourceIndex}`).toBeLessThanOrEqual(Math.max(3, src.pageBbox[3] * TEXT_SIZE_TOL));
       }
-      expect(plainText(text!)).toBe(src.text!.replace(/\s+/g, " ").trim());
+      if (textTargets.length === 1) {
+        expect(plainText(textTargets[0]!)).toBe(src.text!.replace(/\s+/g, " ").trim());
+      } else {
+        const joined = textTargets.map(plainText).join("").replace(/\s+/g, "");
+        expect(joined).toBe(src.text!.replace(/\s+/g, ""));
+      }
       continue;
     }
 
