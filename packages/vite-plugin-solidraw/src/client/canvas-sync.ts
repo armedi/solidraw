@@ -164,6 +164,17 @@ export function setCanvasSyncEntryFile(entryFile: string | null) {
   activeEntryFile = entryFile?.replace(/^\//, "") ?? null;
 }
 
+let flushCanvasSyncAndIdleImpl: (() => Promise<void>) | null = null;
+
+/**
+ * Awaitable seam for actions that need the file to match the canvas first.
+ * Resolves when no canvas → source edit is queued and no flush is in flight;
+ * flushes queued edits instead of waiting for the debounce timer.
+ */
+export function flushCanvasSyncAndIdle(): Promise<void> {
+  return flushCanvasSyncAndIdleImpl?.() ?? Promise.resolve();
+}
+
 export function wireCanvasToCode(editor: Editor, entryFile: string | null) {
   setCanvasSyncEntryFile(entryFile);
   let sceneRoot: SolidrawSource | null = null;
@@ -199,6 +210,32 @@ export function wireCanvasToCode(editor: Editor, entryFile: string | null) {
   let timer: ReturnType<typeof setTimeout> | null = null;
   let flushing = false;
   let groupWrapInProgress = false;
+
+  const hasPendingWriteback = () =>
+    flushing || timer !== null || patches.size > 0 || creates.size > 0 || deletes.size > 0 ||
+    reparents.size > 0 || reorderParents.size > 0 || bindingDirty.size > 0 ||
+    groupWraps.size > 0 || pendingUnwrap.size > 0;
+
+  flushCanvasSyncAndIdleImpl = async () => {
+    const deadline = Date.now() + 15_000;
+    while (Date.now() < deadline) {
+      if (editor.inputs.isPointing || editor.inputs.isDragging || editor.getEditingShapeId()) {
+        await new Promise((resolve) => setTimeout(resolve, 25));
+        continue;
+      }
+      if (timer) {
+        clearTimeout(timer);
+        timer = null;
+      }
+      if (flushing) {
+        await new Promise((resolve) => setTimeout(resolve, 25));
+        continue;
+      }
+      if (!hasPendingWriteback()) return;
+      await flush();
+    }
+    throw new Error("Canvas write-back did not finish within 15 seconds.");
+  };
 
   const syncFlushing = () => flushing;
   const syncFlushScheduled = () => timer !== null;

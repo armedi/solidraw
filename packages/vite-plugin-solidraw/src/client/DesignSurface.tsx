@@ -24,6 +24,7 @@ import {
 } from "vite-plugin-solidraw/renderer";
 import { clearCanvasOrderSnapshot, setCanvasSyncEntryFile, wireCanvasToCode } from "./canvas-sync.ts";
 import { MermaidShapeUtil } from "./MermaidShapeUtil.tsx";
+import { MermaidConvertToolbar, solidrawUiComponents } from "./mermaid-convert-action.tsx";
 import {
   exposeSolidrawSyncMetricsOnWindow,
   metrics,
@@ -446,6 +447,7 @@ export function DesignSurface({ options }: { options: SolidrawClientOptions }) {
     <div style={{ position: "fixed", inset: 0 }}>
       <Tldraw
         shapeUtils={shapeUtils}
+        components={solidrawUiComponents}
         onMount={(ed) => {
           editorRef.current = ed;
           setRendererEditor(ed);
@@ -526,7 +528,9 @@ export function DesignSurface({ options }: { options: SolidrawClientOptions }) {
           ed.focus();
           setEd(ed);
         }}
-      />
+      >
+        <MermaidConvertToolbar />
+      </Tldraw>
       {sceneError
         ? (
           <div role="alert" data-testid="scene-error" style={errorStyle}>
