@@ -50,7 +50,7 @@ export default function Diagrams() {
   let diagramRef;
   const [clicks, setClicks] = createSignal(0);
   return (<>${jsx}
-    <text x={0} y={1040} w={520} text={\`Clicks \${clicks()}\`} />
+    <text x={0} y={620} w={520} text={\`Clicks \${clicks()}\`} />
   </>);
 }
 `;
@@ -622,6 +622,9 @@ test("context-menu conversion preserves attributes, z-order, geometry, handlers 
   expect(await readoutText(page, "Clicks ")).toBe("Clicks 0");
   await clickCanvas(page, nodeCenter!);
   await expect.poll(() => readoutText(page, "Clicks "), { timeout: 10_000 }).toBe("Clicks 1");
+  await page.evaluate(() => {
+    (window as any).__solidrawEditor.zoomToFit({ animation: { duration: 0 }, inset: 80 });
+  });
   await shot(page, "mermaid-convert-handler.png");
 
   expect(read(FILE)).toBe(source);
