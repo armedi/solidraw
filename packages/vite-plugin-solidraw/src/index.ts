@@ -310,6 +310,12 @@ if (import.meta.hot) {
 
       ctx.onWrite = (written) => {
         const norm = posix(written);
+        // Vite's chokidar drops a second change event for the same path within
+        // 50 ms (FSWatcher._throttle, no trailing emit), so of two writes close
+        // together only the first content would reach HMR. We know a commit
+        // happened: feed it through Vite's normal invalidation and HMR hooks.
+        // handleHotUpdate's content hash deduplicates the native event.
+        if (isUserSource(norm)) s.watcher.emit("change", norm);
         if (norm.startsWith(posix(pagesAbs) + "/") || norm === posix(pagesAbs)) {
           refreshPageEntries();
           schedulePagesManifestBump(true);
