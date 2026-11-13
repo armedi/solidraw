@@ -307,66 +307,44 @@ export function moveJsxToParent(
   let elPath = findJsxByLocator(parsed.ast, line, column, stableId);
   if (!elPath) return { ok: false, error: "Element not found" };
 
-  const oldParentEl = parentJsxElementPath(elPath);
-  const oldParentFrag =
-    elPath.parentPath?.node?.type === "JSXFragment" && sceneRootJsxNode(parsed.ast) === elPath.parentPath.node
-      ? elPath.parentPath.node
-      : null;
-  if (!oldParentEl && !oldParentFrag) return { ok: false, error: "No parent to move from" };
-
-  const elementNode = elPath.node;
-  const selfKey = elementStableKey(elementNode.openingElement);
-
-  const oldChildren = oldParentEl ? jsxElementChildren(oldParentEl) : oldParentFrag?.children ?? [];
-  if (isLockedChildrenList(oldChildren)) {
-    return { ok: false, error: "Dynamic children — move locked", locked: true };
-  }
-
-  const without = oldChildren.filter((child) => {
-    if (!t.isJSXElement(child)) return true;
-    return elementStableKey(child.openingElement) !== selfKey;
-  });
-  if (oldParentEl) oldParentEl.node.children = without;
-  else if (oldParentFrag) oldParentFrag.children = without;
-
+  // Wrap BEFORE removing the element. The previous AST implementation printed
+  // the tree after removal, then looked up the old positional id in that tree.
   if (isSceneRootId(parentStableId)) {
-    let root = sceneRootContainerNode(parsed.ast, parentStableId);
+    const root = sceneRootContainerNode(parsed.ast, parentStableId);
     if (!root) return { ok: false, error: "Scene root not found" };
     if (t.isJSXElement(root)) {
-      wrapSceneRootInFragment(parsed.ast);
-      const printedWrap = printAst(parsed.ast);
-      if (printedWrap.error) return { ok: false, error: printedWrap.error };
-      parsed = parseAst(printedWrap.content);
+      source = source.slice(0, root.start) + "<>" + source.slice(root.start, root.end) + "</>" + source.slice(root.end);
+      parsed = parseAst(source);
       if (parsed.error) return { ok: false, error: parsed.error };
-      elPath = findJsxByLocator(parsed.ast, line, column, stableId);
-      if (!elPath) return { ok: false, error: "Element not found after wrap" };
-      root = sceneRootContainerNode(parsed.ast, parentStableId);
+      elPath = findJsxByLocator(parsed.ast, line, column + 2, stableId);
     }
-    if (!root || !t.isJSXFragment(root)) return { ok: false, error: "Scene root is not a fragment" };
-    if (hasComputedChildren(root.children)) {
-      return { ok: false, error: "Dynamic children — move locked", locked: true };
-    }
-    root.children = [...(root.children ?? []), t.jsxText("\n    "), elPath.node];
-  } else {
-    const newParentPath = findJsxByLocator(parsed.ast, parentLine, parentColumn, parentStableId);
-    if (!newParentPath) return { ok: false, error: "Target parent not found" };
-    if (isLockedChildrenList(jsxElementChildren(newParentPath))) {
-      return { ok: false, error: "Dynamic children — move locked", locked: true };
-    }
-    const newOpening = newParentPath.node.openingElement;
-    if (newOpening.selfClosing) {
-      newOpening.selfClosing = false;
-      newParentPath.node.closingElement = t.jsxClosingElement(
-        t.jsxIdentifier(t.isJSXIdentifier(newOpening.name) ? newOpening.name.name : "frame"),
-      );
-      newParentPath.node.children = [];
-    }
-    newParentPath.node.children = [...(newParentPath.node.children ?? []), t.jsxText("\n      "), elementNode];
   }
-
-  const printed = printAst(parsed.ast);
-  if (printed.error) return { ok: false, error: printed.error };
-  return { ok: true, content: printed.content, line, column, stableId };
+  if (!elPath) return { ok: false, error: "Element not found after wrap" };
+  const node = elPath.node;
+  const oldParent = elPath.parentPath?.node;
+  const parent = isSceneRootId(parentStableId) ? sceneRootContainerNode(parsed.ast, parentStableId) : findJsxByLocator(parsed.ast, parentLine, parentColumn, parentStableId)?.node;
+  if (!oldParent || !["JSXElement", "JSXFragment"].includes(oldParent.type) || !parent) return { ok: false, error: "Move requires direct layout children", locked: true };
+  if (oldParent === parent) return { ok: true, content: source, line: node.loc.start.line, column: node.loc.start.column, stableId: node.__solidrawId };
+  if (node.start <= parent.start && parent.end <= node.end) return { ok: false, error: "Cannot move an element into itself" };
+  if (hasComputedChildren(oldParent.children) || hasComputedChildren(parent.children)) return { ok: false, error: "Dynamic children — move locked", locked: true };
+  const text = source.slice(node.start, node.end);
+  const opening = parent.openingElement ?? parent.openingFragment;
+  const selfClosing = opening.selfClosing;
+  const at = selfClosing ? opening.end - 2 : (parent.closingElement ?? parent.closingFragment).start;
+  const insert = selfClosing ? `>\n      ${text}\n    </${source.slice(opening.name.start, opening.name.end)}>` : `\n    ${text}\n`;
+  const edits = [{ start: node.start, end: node.end, text: "" }, { start: at, end: selfClosing ? opening.end : at, text: insert }];
+  let content = source;
+  for (const e of edits.sort((a, b) => b.start - a.start)) content = content.slice(0, e.start) + e.text + content.slice(e.end);
+  const insertedAt = at + insert.indexOf(text) - (node.start < at ? node.end - node.start : 0);
+  const final = parseAst(content);
+  if (final.error) return { ok: false, error: final.error };
+  let moved;
+  recast.types.visit(final.ast, { visitJSXElement(p) {
+    if (p.node.start === insertedAt) { moved = p.node; return false; }
+    this.traverse(p);
+  } });
+  if (!moved) return { ok: false, error: "Moved element could not be located" };
+  return { ok: true, content, line: moved.loc.start.line, column: moved.loc.start.column, stableId: moved.__solidrawId };
 }
 
 export function deleteJsxElement(

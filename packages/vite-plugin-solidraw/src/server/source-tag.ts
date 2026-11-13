@@ -3,6 +3,7 @@ import { parse } from "@babel/parser";
 import MagicString from "magic-string";
 import * as t from "@babel/types";
 import { computeStructuralIds, SOLIDRAW_ID_ATTR } from "./ids.ts";
+import { sourceRevision } from "./source-revision.ts";
 
 function refAttrName(opening: { attributes?: t.JSXAttribute[] }): string | null {
   for (const a of opening.attributes ?? []) {
@@ -25,6 +26,7 @@ export function parseModule(code: string) {
 export function tagLayoutElements(code: string, relFile: string) {
   const ast = parseModule(code);
   const s = new MagicString(code);
+  const revision = sourceRevision(code);
   let count = 0;
   for (const { node, id } of computeStructuralIds(ast as never)) {
     const opening = node.openingElement as {
@@ -39,6 +41,9 @@ export function tagLayoutElements(code: string, relFile: string) {
       ` data-solidraw-loc="${opening.loc.start.line}:${opening.loc.start.column}"` +
       (refName ? ` data-solidraw-ref=${JSON.stringify(refName)}` : "");
     s.appendLeft(opening.name.end, attrs);
+    // Append the revision after user props (including spreads), keeping the
+    // existing locator prefix intact and making this server-owned value win.
+    s.appendLeft(opening.end - (opening.selfClosing ? 2 : 1), ` data-solidraw-revision=${JSON.stringify(revision)}`);
     count++;
   }
   if (count === 0) return null;

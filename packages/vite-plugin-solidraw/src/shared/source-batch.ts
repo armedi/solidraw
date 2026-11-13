@@ -1,0 +1,24 @@
+/** A locator is meaningful only in the file revision accompanying its batch. */
+export type SourceLocator = { stableId: string; line: number; column: number; tag: string };
+export type SourceProps = Record<string, string | number | boolean>;
+/** Handles name elements, not positions. `as` introduces a handle for a new element. */
+export type SourceOperation =
+  | { method: "patchJsxProps"; target: string; props: SourceProps }
+  | { method: "patchArrowTerminal"; target: string; prop: "start" | "end"; value: string | { ref: string } }
+  | { method: "ensureRefOnShape"; target: string }
+  | { method: "deleteJsxElement" | "unwrapJsxGroup"; target: string }
+  | { method: "moveJsxToParent"; target: string; parent: string; props: SourceProps }
+  | { method: "reorderJsxChildren"; parent: string; children: string[] }
+  | { method: "insertJsxChild"; parent: string; tag: string; props: SourceProps; as: string }
+  | { method: "restoreJsxElement"; parent: string; index: number; text: string; as: string }
+  | { method: "wrapJsxChildrenInGroup"; parent: string; children: string[]; props: SourceProps; as: string };
+
+export type SourceBatch = {
+  file: string;
+  revision: string;
+  elements: Record<string, SourceLocator>;
+  operations: SourceOperation[];
+};
+export type SourceBatchResult =
+  | { ok: true; revision: string; written: boolean; locators: Record<string, SourceLocator | null>; removed: Record<string, { text: string; parentStableId: string; index: number }> }
+  | { ok: false; error: string; conflict?: boolean; revision?: string; locked?: boolean };
