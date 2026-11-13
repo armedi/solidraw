@@ -630,7 +630,7 @@ async function resolveConversionStatus(
     if (checked.ok && checked.source === expectedSource) {
       return {
         ok: false,
-        error: `The conversion request did not reach the server (${requestError}). Nothing was converted.`,
+        error: `The conversion request did not complete (${requestError}). Nothing was converted.`,
         indeterminate: false,
       };
     }
