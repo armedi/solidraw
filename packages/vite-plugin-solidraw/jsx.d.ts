@@ -299,6 +299,14 @@ declare module "solid-js" {
        * Mermaid syntax rendered locally by Pele as one non-resizable diagram.
        * Source is `code` / `source` or text children. Canvas edits write only
        * x/y/rotation/opacity; deleting the object removes this tag.
+       *
+       * The explicit "Convert to editable shapes" action replaces this tag in
+       * the page source with a `<group>` of ordinary shape tags, frozen from
+       * the displayed picture. Retained attributes (x/y/rotation/opacity,
+       * handlers, `ref`, and others) move verbatim to that `<group>`; the
+       * original Mermaid source is not kept and there is no reverse action.
+       * Dynamic/reused tags, render errors, and ambiguous instances are
+       * blocked with an explanation instead of being flattened.
        */
       mermaid: LayoutCommon & { code?: string; source?: string; children?: unknown };
     }
