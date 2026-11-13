@@ -54,6 +54,10 @@ import {
   type MermaidStatusResult,
 } from "./design-bridge.ts";
 import { flushCanvasSyncAndIdle, metaFromShape } from "./canvas-sync.ts";
+import { plainReportMessage, plainReportNote } from "./mermaid-convert-wording.ts";
+
+export { MERMAID_REPORT_KINDS, MERMAID_REPORT_NOTE_WORDING, MERMAID_REPORT_WORDING } from "./mermaid-convert-wording.ts";
+export type { MermaidReportKind } from "./mermaid-convert-wording.ts";
 
 /** Exact user-facing label in every discovery surface. */
 export const MERMAID_CONVERT_LABEL = "Convert to editable shapes";
@@ -334,7 +338,12 @@ export function aggregateConversionReport(report: ConversionReport): AggregatedR
       }
     }
     for (const group of byKind.values()) {
-      rows.push({ category: group.category, kind: group.kind, count: group.count, message: sharedSentence(group.messages) });
+      rows.push({
+        category: group.category,
+        kind: group.kind,
+        count: group.count,
+        message: plainReportMessage(group.kind, group.count, sharedSentence(group.messages)),
+      });
     }
   }
   return rows;
@@ -348,7 +357,7 @@ function ReportRow({ row }: { row: AggregatedReportRow }) {
       data-kind={row.kind}
       data-count={row.count}
     >
-      <strong>{row.count}×</strong> {row.message}
+      {row.message}
     </li>
   );
 }
@@ -370,7 +379,7 @@ function ConfirmDialog({ payload, onCancel, onConfirm }: {
         <TldrawUiDialogTitle>{MERMAID_CONVERT_LABEL}</TldrawUiDialogTitle>
         <TldrawUiDialogCloseButton />
       </TldrawUiDialogHeader>
-      <TldrawUiDialogBody style={{ maxHeight: "60vh" }}>
+      <TldrawUiDialogBody style={{ maxHeight: "60vh", width: "min(520px, calc(100vw - 32px))", maxWidth: "100%" }}>
         <div data-testid="mermaid-convert-dialog">
           <p>
             Conversion replaces this Mermaid diagram's source in <code>{payload.file}</code> with ordinary
@@ -389,7 +398,7 @@ function ConfirmDialog({ payload, onCancel, onConfirm }: {
             : <p>No appearance changes were detected.</p>}
           <h3>About the result</h3>
           <ul data-testid="mermaid-convert-notes">
-            {payload.report.notes.map((note) => <li key={note} data-testid="mermaid-convert-note">{note}</li>)}
+            {payload.report.notes.map((note) => <li key={note} data-testid="mermaid-convert-note">{plainReportNote(note)}</li>)}
           </ul>
         </div>
       </TldrawUiDialogBody>
