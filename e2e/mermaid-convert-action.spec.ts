@@ -381,6 +381,15 @@ async function shot(page: Page, name: string) {
   await page.screenshot({ path: path.join(ARTIFACTS, name) });
 }
 
+async function dialogContentWidth(page: Page): Promise<number> {
+  return page.getByTestId(DIALOG).evaluate((el) =>
+    (el.closest(".tlui-dialog__content") as HTMLElement).getBoundingClientRect().width);
+}
+
+/** Raw report identifiers and internal option names must never reach the dialog. */
+const RAW_REPORT_LANGUAGE =
+  /textShadowLod|\bPele\b|palette|stroke-width|gradient-fill|clip-path|\bmask\b|\bfilter\b|\blink\b|\balpha\b|fill-stroke-split|text-outline|text-colour|fill-outline-split|draw-fill|rounded-corners|ellipse-transform|rect-transform|edge-label-stacking|native-arrowheads|marker-arrowhead/i;
+
 async function closeDialogIfOpen(page: Page) {
   if (await page.getByTestId("mermaid-convert-cancel").isVisible().catch(() => false)) {
     await page.getByTestId("mermaid-convert-cancel").click();
@@ -480,23 +489,47 @@ test("the dialog reports aggregated changes and Cancel or Escape write nothing",
   expect(dialogText).toContain("removes Mermaid editing for this diagram");
   expect(dialogText).toContain("appearance may change");
   expect(dialogText).not.toMatch(/undo/i);
+  expect(dialogText).not.toMatch(RAW_REPORT_LANGUAGE);
+  expect(dialogText).not.toContain("×");
+
+  const width = await dialogContentWidth(page);
+  expect(width, "desktop dialog width").toBeGreaterThanOrEqual(480);
+  expect(width, "desktop dialog width").toBeLessThanOrEqual(560);
 
   const rows = await page.locator("[data-kind]").evaluateAll((els) => els.map((el) => ({
     kind: (el as HTMLElement).dataset.kind,
     count: Number((el as HTMLElement).dataset.count),
-    text: el.textContent ?? "",
+    text: (el.textContent ?? "").trim(),
   })));
   const kinds = rows.map((row) => row.kind);
   expect(new Set(kinds).size).toBe(kinds.length);
-  const outline = rows.find((row) => row.kind === "text-outline");
-  expect(outline, JSON.stringify(rows)).toBeTruthy();
-  expect(outline!.count).toBeGreaterThanOrEqual(3);
-  expect(outline!.text).toContain("text shadow");
-  expect(rows.some((row) => row.kind === "rounded-corners")).toBe(true);
+  const byKind = Object.fromEntries(rows.map((row) => [row.kind!, row]));
+  expect(byKind["text-outline"], JSON.stringify(rows)).toEqual({
+    kind: "text-outline",
+    count: 4,
+    text: "4 text labels get the thin outline tldraw draws around all text.",
+  });
+  expect(byKind["rounded-corners"], JSON.stringify(rows)).toEqual({
+    kind: "rounded-corners",
+    count: 1,
+    text: "1 rounded corner becomes square.",
+  });
+  expect(byKind["fill-outline-split"], JSON.stringify(rows)).toEqual({
+    kind: "fill-outline-split",
+    count: 1,
+    text: "1 filled shape is drawn as a fill plus a separate outline.",
+  });
+  expect(byKind["edge-label-stacking"], JSON.stringify(rows)).toEqual({
+    kind: "edge-label-stacking",
+    count: 1,
+    text: "1 edge label is a separate shape, so moving the edge does not move it.",
+  });
   const notes = await page.getByTestId("mermaid-convert-note").allInnerTexts();
-  expect(notes.join("\n")).toContain("Connectors are not attached to nodes");
+  expect(notes.join("\n")).toContain("Arrows are not attached to the shapes they connect");
   expect(notes.join("\n")).toContain("Labels are separate text shapes");
-  expect(notes.join("\n")).toContain("Colours, fonts and stroke widths");
+  expect(notes.join("\n")).toContain("Colours, fonts and line widths are close");
+  expect(notes.join("\n")).toContain("The new group is only as large as its shapes");
+  expect(notes.join("\n")).not.toMatch(RAW_REPORT_LANGUAGE);
   await shot(page, "mermaid-convert-dialog.png");
 
   await page.getByTestId("mermaid-convert-cancel").click();
@@ -513,11 +546,16 @@ test("the dialog reports aggregated changes and Cancel or Escape write nothing",
   expect(await canvasSnapshot(page)).toEqual(canvasBefore);
   expect(read(FILE)).not.toContain("<group");
 
-  // A long report uses the dialog body's scroll area on a short viewport.
+  // A long report uses the dialog body's scroll area, and the dialog narrows
+  // with the viewport instead of running edge to edge.
   if (!(await page.getByTestId(TOOLBAR).count())) await selectDiagram(page, info.key);
   await openDialogFromToolbar(page);
-  await page.setViewportSize({ width: 900, height: 520 });
+  await page.setViewportSize({ width: 500, height: 520 });
   await page.waitForTimeout(250);
+  const narrowWidth = await dialogContentWidth(page);
+  expect(narrowWidth, "narrow dialog width").toBeLessThanOrEqual(480);
+  expect(narrowWidth, "narrow dialog width").toBeGreaterThanOrEqual(300);
+  await shot(page, "mermaid-convert-dialog-long.png");
   const scroll = await page.getByTestId(DIALOG).evaluate((el) => {
     const body = el.closest(".tlui-dialog__body") as HTMLElement;
     const before = body.scrollTop;
@@ -1097,6 +1135,12 @@ test("dark mode keeps the control and dialog legible and converts with the dark 
   await expect(page.getByTestId(TOOLBAR)).toHaveText(LABEL);
   await shot(page, "mermaid-convert-dark-control.png");
   await openDialogFromToolbar(page);
+  const darkWidth = await dialogContentWidth(page);
+  expect(darkWidth, "dark dialog width").toBeGreaterThanOrEqual(480);
+  expect(darkWidth, "dark dialog width").toBeLessThanOrEqual(560);
+  const darkText = await page.getByTestId(DIALOG).innerText();
+  expect(darkText).not.toMatch(RAW_REPORT_LANGUAGE);
+  expect(darkText).not.toContain("×");
 
   // Both the dialog text and its background come from tldraw's theme.
   const colors = await page.getByTestId(DIALOG).evaluate((el) => {
