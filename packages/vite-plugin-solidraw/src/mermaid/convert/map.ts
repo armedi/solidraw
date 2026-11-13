@@ -16,7 +16,7 @@ import type { PlanEntry, SolidrawNode } from "../../renderer/reconcile.ts";
 import type {
   ConversionMapping, ConversionReport, ConvertedNode, ReportEntry,
 } from "./types.ts";
-import type { Primitive, RectData, SvgTreeNode, TextData } from "./svg-read.ts";
+import type { Primitive, RectData, SvgTreeNode, TextData, TextRun } from "./svg-read.ts";
 import {
   boundsCenter, boundsError, boundsOfPoints, clamp, densifyRing, dist, fitCircularArc, fitDiamond,
   fitRectangle, fitTriangle, isStraightRoute,
@@ -28,6 +28,8 @@ import {
   type FillStyle, type PaletteEntry, type Rgb, type StrokeEntry,
 } from "./color.ts";
 
+const TEXT_OUTLINE_MESSAGE =
+  "tldraw draws a background-coloured text shadow around every text shape at editor zoom ≥ 0.35 (textShadowLod): white text gains a same-colour fringe, mid-tone text can look pale, and edge pixels thicken. Glyph colour itself is unchanged.";
 const MAX_NODES = 5_000;
 const MAX_DEPTH = 64;
 const MAX_BYTES = 1024 * 1024;
@@ -41,7 +43,15 @@ export class ConversionError extends Error {
   }
 }
 
-type MappingRecord = { primitive: Primitive; role: ConversionMapping["role"]; nodes: ConvertedNode[]; note: string; bounds?: Bounds };
+type MappingRecord = {
+  primitive: Primitive;
+  role: ConversionMapping["role"];
+  nodes: ConvertedNode[];
+  /** Painted leaves to map when `nodes` is a structural group (multi-colour text). */
+  targetNodes?: ConvertedNode[];
+  note: string;
+  bounds?: Bounds;
+};
 
 type Ctx = {
   editor: Editor;
@@ -85,6 +95,20 @@ function addEntry(map: Map<string, ReportEntry>, kind: string, message: string, 
   const found = map.get(kind);
   if (found) found.count += count;
   else map.set(kind, { kind, count, message });
+}
+
+/** A report item that excuses one specific source run, not a whole class. */
+function addScopedEntry(
+  map: Map<string, ReportEntry>,
+  kind: string,
+  sourceIndex: number,
+  runIndex: number,
+  message: string,
+) {
+  const key = `${kind}:${sourceIndex}:${runIndex}`;
+  const found = map.get(key);
+  if (found) found.count++;
+  else map.set(key, { kind, count: 1, message, sourceIndex, runIndex });
 }
 
 function applyMatrix(m: Primitive["matrix"], x: number, y: number): Point {
@@ -265,30 +289,103 @@ function paintGeoNodes(
   return [node("group", {}, [fill, outline])];
 }
 
-function textNode(p: Primitive, ctx: Ctx): { node: ConvertedNode; bounds: Bounds } | null {
-  const text = p.text;
-  if (!text) return null;
-  const scaleAvg = (text.scaleX + text.scaleY) / 2;
-  const fontPx = text.fontSize * scaleAvg;
-  if (!Number.isFinite(fontPx) || fontPx < 1) return null;
-  const scale = clamp(fontPx / TEXT_BASE_SIZE, 0.05, 20);
-  const rich = richTextFor(text);
-  const measured = measureText(ctx.editor, rich, scale);
-  const rotation = text.rotation;
-  const x = text.center.x - (Math.cos(rotation) * measured.w - Math.sin(rotation) * measured.h) / 2;
-  const y = text.center.y - (Math.sin(rotation) * measured.w + Math.cos(rotation) * measured.h) / 2;
-  const distinct = new Set(text.runs.map((r) => r.fill ? `${r.fill.r},${r.fill.g},${r.fill.b}` : "none"));
-  if (distinct.size > 1) {
-    addEntry(ctx.approximations, "text-colour", "A text label uses more than one colour; the native text shape uses the first colour.");
+type TextRunGroup = {
+  color: string;
+  runs: TextRun[];
+  /** Index of the first source run in this colour group. */
+  runIndex: number;
+  text: string;
+  chars: number;
+  box?: Bounds;
+};
+
+function trimRunTexts(runs: TextRun[]): TextRun[] {
+  const out = runs.map((run) => ({ ...run }));
+  while (out.length && !out[0]!.text.trim()) out.shift();
+  while (out.length && !out[out.length - 1]!.text.trim()) out.pop();
+  if (!out.length) return out;
+  out[0]!.text = out[0]!.text.replace(/^\s+/, "");
+  out[out.length - 1]!.text = out[out.length - 1]!.text.replace(/\s+$/, "");
+  return out;
+}
+
+function richMarkedRuns(runs: TextRun[]): boolean {
+  return runs.some((r) => r.bold || r.italic);
+}
+
+function richTextForRuns(runs: TextRun[]): TLRichText {
+  const trimmed = trimRunTexts(runs);
+  const joined = trimmed.map((r) => r.text).join("");
+  if (!richMarkedRuns(trimmed)) return toRichText(joined);
+  const spans = trimmed.map((run) => {
+    const marks: Array<Record<string, unknown>> = [];
+    if (run.bold) marks.push({ type: "bold" });
+    if (run.italic) marks.push({ type: "italic" });
+    return { type: "text", text: run.text, ...(marks.length ? { marks } : {}) };
+  });
+  return { type: "doc", content: [{ type: "paragraph", content: spans }] } as TLRichText;
+}
+
+function textColorGroups(text: TextData, p: Primitive, ctx: Ctx): TextRunGroup[] {
+  const groups: TextRunGroup[] = [];
+  text.runs.forEach((run, runIndex) => {
+    // Read the glyph fill of this run. Never inherit a sibling/ancestor fill
+    // that does not belong to the glyph itself.
+    const color = mapStrokeColor(run.fill ?? p.fill, ctx.strokes);
+    const last = groups[groups.length - 1];
+    if (last && last.color === color) last.runs.push(run);
+    else groups.push({ color, runs: [run], runIndex, text: "", chars: 0 });
+  });
+  for (const group of groups) {
+    const trimmed = trimRunTexts(group.runs);
+    group.runs = trimmed;
+    group.text = trimmed.map((r) => r.text).join("");
+    group.chars = group.text.replace(/\s+/g, "").length;
+    const boxes = trimmed.map((r) => r.box).filter((b): b is Bounds => !!b);
+    group.box = boxes.length ? unionBounds(boxes) ?? undefined : undefined;
   }
-  const color = mapStrokeColor(text.runs.find((r) => r.fill)?.fill ?? p.fill, ctx.strokes);
-  const opacity = p.opacity * (p.fillAlpha > 0 && p.fillAlpha < 0.985 ? p.fillAlpha : 1);
-  const marks = richMarked(text);
+  return groups.filter((group) => group.text.trim().length > 0);
+}
+
+function canSplitText(text: TextData, groups: TextRunGroup[]): boolean {
+  if (groups.length < 2 || groups.length > 8) return false;
+  if (Math.abs(text.rotation) > 0.01) return false;
+  if (groups.some((g) => !g.box || g.box.w < 0.5 || g.box.h < 0.5)) return false;
+  const boxes = groups.map((g) => g.box!);
+  const centersY = boxes.map((b) => b.y + b.h / 2);
+  if (Math.max(...centersY) - Math.min(...centersY) > Math.max(2, text.bbox.h * 0.35)) return false;
+  const sorted = [...boxes].sort((a, b) => a.x - b.x);
+  for (let i = 1; i < sorted.length; i++) {
+    if (sorted[i]!.x < sorted[i - 1]!.x + sorted[i - 1]!.w - 1) return false;
+  }
+  const union = unionBounds(sorted)!;
+  return Math.abs(union.x - text.bbox.x) <= 2.5 &&
+    Math.abs(union.w - text.bbox.w) <= 2.5 &&
+    Math.abs((union.y + union.h / 2) - (text.bbox.y + text.bbox.h / 2)) <= 2.5;
+}
+
+function textShape(
+  editor: Editor,
+  text: TextData,
+  group: TextRunGroup | null,
+  rich: TLRichText,
+  color: string,
+  scale: number,
+  opacity: number,
+  align: "start" | "middle" | "end",
+): { node: ConvertedNode; bounds: Bounds } {
+  const measured = measureText(editor, rich, scale);
+  const center = group?.box
+    ? { x: group.box.x + group.box.w / 2, y: group.box.y + group.box.h / 2 }
+    : text.center;
+  const rotation = text.rotation;
+  const x = center.x - (Math.cos(rotation) * measured.w - Math.sin(rotation) * measured.h) / 2;
+  const y = center.y - (Math.sin(rotation) * measured.w + Math.cos(rotation) * measured.h) / 2;
   const props: Record<string, unknown> = {
     x, y, w: measured.w / scale,
-    ...(marks ? { richText: rich } : { text: text.content }),
+    ...(richMarkedRuns(group?.runs ?? text.runs) ? { richText: rich } : { text: (group?.text ?? text.content) }),
     color, fontSize: "s", font: "sans",
-    textAlign: textAlignFor(text.anchor),
+    textAlign: align,
     scale,
     ...(Math.abs(text.rotation) > 0.0001 ? { rotation: (text.rotation * 180) / Math.PI } : {}),
     opacity,
@@ -298,25 +395,50 @@ function textNode(p: Primitive, ctx: Ctx): { node: ConvertedNode; bounds: Bounds
   return { node: output, bounds: { x: x + box.x, y: y + box.y, w: box.w, h: box.h } };
 }
 
+function textNode(p: Primitive, ctx: Ctx): { node: ConvertedNode; bounds: Bounds; targetNodes?: ConvertedNode[] } | null {
+  const text = p.text;
+  if (!text) return null;
+  const scaleAvg = (text.scaleX + text.scaleY) / 2;
+  const fontPx = text.fontSize * scaleAvg;
+  if (!Number.isFinite(fontPx) || fontPx < 1) return null;
+  const scale = clamp(fontPx / TEXT_BASE_SIZE, 0.05, 20);
+  const opacity = p.opacity * (p.fillAlpha > 0 && p.fillAlpha < 0.985 ? p.fillAlpha : 1);
+  const groups = textColorGroups(text, p, ctx);
+  if (!groups.length) return null;
+
+  if (canSplitText(text, groups)) {
+    const pieces = groups.map((group) => textShape(
+      ctx.editor, text, group, richTextForRuns(group.runs), group.color, scale, opacity, "middle",
+    ));
+    addEntry(ctx.approximations, "text-outline", TEXT_OUTLINE_MESSAGE, pieces.length);
+    return {
+      node: node("group", {}, pieces.map((piece) => piece.node)),
+      bounds: unionBounds(pieces.map((piece) => piece.bounds))!,
+      targetNodes: pieces.map((piece) => piece.node),
+    };
+  }
+
+  const dominant = groups.reduce((best, group) =>
+    group.chars > best.chars ||
+      (group.chars === best.chars && (group.box?.w ?? 0) > (best.box?.w ?? 0))
+      ? group : best,
+  );
+  for (const group of groups) {
+    if (group.color === dominant.color) continue;
+    addScopedEntry(ctx.approximations, "text-colour", p.index, group.runIndex,
+      `Text run "${group.text}" uses ${group.color}, but this label cannot be split within the text tolerance; the dominant "${dominant.text}" run (${dominant.chars} characters) sets the single text colour.`);
+  }
+  const built = textShape(
+    ctx.editor, text, null, richTextForRuns(text.runs), dominant.color, scale, opacity, textAlignFor(text.anchor),
+  );
+  addEntry(ctx.approximations, "text-outline", TEXT_OUTLINE_MESSAGE, 1);
+  return { node: built.node, bounds: built.bounds };
+}
+
 function textAlignFor(anchor: string): "start" | "middle" | "end" {
   if (anchor === "middle") return "middle";
   if (anchor === "end") return "end";
   return "start";
-}
-
-function richMarked(text: TextData): boolean {
-  return text.runs.some((r) => r.bold || r.italic) || text.runs.length > 1;
-}
-
-function richTextFor(text: TextData): TLRichText {
-  if (!richMarked(text)) return toRichText(text.content);
-  const spans = text.runs.map((run) => {
-    const marks: Array<Record<string, unknown>> = [];
-    if (run.bold) marks.push({ type: "bold" });
-    if (run.italic) marks.push({ type: "italic" });
-    return { type: "text", text: run.text, ...(marks.length ? { marks } : {}) };
-  });
-  return { type: "doc", content: [{ type: "paragraph", content: spans }] } as TLRichText;
 }
 
 function measureText(editor: Editor, richText: TLRichText, scale: number): { w: number; h: number } {
@@ -757,7 +879,14 @@ function convertList(nodes: SvgTreeNode[], ctx: Ctx): ConvertedNode[] {
         if (!converted.length) {
           ctx.mappings.push({ primitive: prim, role: "omitted", nodes: [], note: "Omitted with no native equivalent." });
         } else {
-          ctx.mappings.push({ primitive: prim, role: "converted", nodes: converted, note: "Converted to native shapes." });
+          const targetNodes = prim.kind === "text"
+            ? converted.flatMap((n) => n.tag === "group" ? (n.children ?? []) : [n]).filter((n) => n.tag === "text")
+            : undefined;
+          ctx.mappings.push({
+            primitive: prim, role: "converted", nodes: converted,
+            ...(targetNodes?.length ? { targetNodes } : {}),
+            note: "Converted to native shapes.",
+          });
         }
       }
       out.push(...converted);
@@ -990,7 +1119,8 @@ export function mapPrimitives(
   // Resolve the source→output ledger and predicted bounds.
   const mapping: ConversionMapping[] = [];
   for (const rec of ctx.mappings) {
-    const targetPaths = [...new Set(rec.nodes.map((n) => paths.get(n)).filter((p): p is string => !!p))];
+    const mappedNodes = rec.targetNodes ?? rec.nodes;
+    const targetPaths = [...new Set(mappedNodes.map((n) => paths.get(n)).filter((p): p is string => !!p))];
     if (rec.role === "converted" && !targetPaths.length) {
       throw new ConversionError("unsupported", `A painted ${rec.primitive.tag} element was neither converted nor reported.`);
     }

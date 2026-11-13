@@ -17,7 +17,14 @@ const SEMANTIC_CLASSES = new Set([
 
 export type SvgPrimitiveKind = "rect" | "circle" | "ellipse" | "polygon" | "path" | "polyline" | "line" | "text" | "image" | "use" | "other";
 
-export type TextRun = { text: string; bold: boolean; italic: boolean; fill: Rgba | null };
+export type TextRun = {
+  text: string;
+  bold: boolean;
+  italic: boolean;
+  fill: Rgba | null;
+  /** Root-space box of this text node, used when a label needs one shape per colour run. */
+  box?: Bounds;
+};
 
 export type TextData = {
   content: string;
@@ -210,14 +217,36 @@ function isClosedSubpath(points: Point[], step = 1): boolean {
   return Math.hypot(a.x - b.x, a.y - b.y) <= Math.max(1, step * 1.5);
 }
 
-function readText(el: SVGTextElement, m: DOMMatrix): TextData | null {
+function rangeBox(node: Node, root: SVGSVGElement): Bounds | undefined {
+  const range = document.createRange();
+  range.selectNodeContents(node);
+  const rects = [...range.getClientRects()].filter((r) => r.width > 0.01 || r.height > 0.01);
+  if (!rects.length) return undefined;
+  const ctm = root.getScreenCTM();
+  if (!ctm) return undefined;
+  const inv = ctm.inverse();
+  const corners: Point[] = [];
+  for (const r of rects) {
+    for (const [x, y] of [[r.left, r.top], [r.right, r.top], [r.left, r.bottom], [r.right, r.bottom]]) {
+      const p = new DOMPoint(x!, y!).matrixTransform(inv);
+      corners.push({ x: p.x, y: p.y });
+    }
+  }
+  const b = boundsOfPoints(corners);
+  return { x: round2(b.x), y: round2(b.y), w: round2(b.w), h: round2(b.h) };
+}
+
+function readText(el: SVGTextElement, m: DOMMatrix, root: SVGSVGElement): TextData | null {
   const content = el.textContent ?? "";
   if (!content.trim()) return null;
   const runs: TextRun[] = [];
   const walk = (node: Node, inherited: { bold: boolean; italic: boolean; fill: Rgba | null }) => {
     if (node.nodeType === Node.TEXT_NODE) {
       const text = node.textContent ?? "";
-      if (text) runs.push({ text, bold: inherited.bold, italic: inherited.italic, fill: inherited.fill });
+      if (text) runs.push({
+        text, bold: inherited.bold, italic: inherited.italic, fill: inherited.fill,
+        box: rangeBox(node, root),
+      });
       return;
     }
     if (node.nodeType !== Node.ELEMENT_NODE) return;
@@ -392,7 +421,7 @@ function readPrimitive(el: Element, root: SVGSVGElement, index: number, ctx: Con
       break;
     }
     case "text": {
-      const text = readText(el as SVGTextElement, m);
+      const text = readText(el as SVGTextElement, m, root);
       if (!text) return null;
       primitive.text = text;
       primitive.bbox = {

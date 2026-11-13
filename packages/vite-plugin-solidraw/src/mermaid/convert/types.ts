@@ -10,6 +10,10 @@ export type ReportEntry = {
   count: number;
   /** One human sentence naming what changed and what remains approximate. */
   message: string;
+  /** Set when the entry excuses one source primitive rather than a whole class. */
+  sourceIndex?: number;
+  /** Set when the entry excuses one text run inside that primitive. */
+  runIndex?: number;
 };
 
 export type ReportSource = {
