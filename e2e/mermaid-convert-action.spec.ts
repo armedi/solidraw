@@ -408,6 +408,15 @@ test("the action is offered only for exactly one selected diagram", async ({ pag
   `, "", 2);
   await expect(page.getByTestId(TOOLBAR)).toHaveCount(0);
 
+  // The shape context menu works on an unselected diagram: tldraw selects the
+  // shape on right-click and the item is offered for that single selection.
+  const unselected = await screenCenter(page, "pages/diagrams.tsx#1");
+  await clickCanvas(page, unselected, "right");
+  await expect(page.getByTestId("context-menu")).toBeVisible();
+  await expect(page.getByTestId(CONTEXT_ITEM)).toBeVisible();
+  await page.keyboard.press("Escape");
+  expect(await page.evaluate(() => (window as any).__solidrawEditor.getSelectedShapeIds().length)).toBe(1);
+
   const other = await screenCenter(page, "pages/diagrams.tsx#0");
   await clickCanvas(page, other);
   await page.waitForTimeout(250);
