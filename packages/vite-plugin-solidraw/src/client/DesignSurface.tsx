@@ -22,7 +22,7 @@ import {
   setEditor as setRendererEditor,
   unmountScene,
 } from "vite-plugin-solidraw/renderer";
-import { clearCanvasOrderSnapshot, setCanvasSyncEntryFile, wireCanvasToCode } from "./canvas-sync.ts";
+import { clearCanvasOrderSnapshot, setCanvasSyncEntryFile, SOURCE_EDIT_REFUSED_KEY, wireCanvasToCode } from "./canvas-sync.ts";
 import { MermaidShapeUtil } from "./MermaidShapeUtil.tsx";
 import { MermaidConvertToolbar, solidrawUiComponents } from "./mermaid-convert-action.tsx";
 import {
@@ -79,7 +79,14 @@ const shapeUtils = [MermaidShapeUtil];
 /** The SoliDraw page: tldraw with its default UI, driven by the user's Solid scene. */
 export function DesignSurface({ options }: { options: SolidrawClientOptions }) {
   const [editor, setEd] = useState<Editor | null>(null);
-  const [sceneError, setSceneError] = useState<string | null>(null);
+  /** A refused canvas edit stays visible until the next accepted edit. A refusal
+   * that had to reload the page is handed over once through sessionStorage. */
+  const refusalRef = useRef<string | null>(null);
+  const [sceneError, setSceneError] = useState<string | null>(() => {
+    refusalRef.current = sessionStorage.getItem(SOURCE_EDIT_REFUSED_KEY);
+    sessionStorage.removeItem(SOURCE_EDIT_REFUSED_KEY);
+    return refusalRef.current;
+  });
   const pagesRef = useRef<SolidrawPageSpec[]>(options.pages ?? []);
   const orderLockedRef = useRef(!!options.pagesOrderLocked);
   const editorRef = useRef<Editor | null>(null);
@@ -114,7 +121,7 @@ export function DesignSurface({ options }: { options: SolidrawClientOptions }) {
       const Scene = await loadPageScene(rel, cacheBust);
       unmountScene();
       mountScene(() => Scene, reason);
-      setSceneError(null);
+      setSceneError(refusalRef.current);
     },
     [loadPageScene],
   );
@@ -140,6 +147,17 @@ export function DesignSurface({ options }: { options: SolidrawClientOptions }) {
   useEffect(() => {
     if (!editor) return;
     let cancelled = false;
+    const refuseSourceEdit = (event: Event) => {
+      refusalRef.current = (event as CustomEvent<string>).detail;
+      setSceneError(refusalRef.current);
+    };
+    const acceptSourceEdit = () => {
+      if (!refusalRef.current) return;
+      refusalRef.current = null;
+      setSceneError(null);
+    };
+    window.addEventListener("solidraw:source-edit-refused", refuseSourceEdit);
+    window.addEventListener("solidraw:source-edit-accepted", acceptSourceEdit);
 
     const resolveLegacyScene = async () => {
       if (options.getScene) {
@@ -161,7 +179,7 @@ export function DesignSurface({ options }: { options: SolidrawClientOptions }) {
         } else {
           void resolveLegacyScene().then((Scene) => mountScene(() => Scene, "mount"));
         }
-        setSceneError(null);
+        setSceneError(refusalRef.current);
         requestAnimationFrame(() => editor.zoomToFit({ animation: { duration: 0 } }));
       };
       void (options.getScene ? Promise.resolve(mount()) : resolveLegacyScene().then(() => mount())).catch((e) => {
@@ -283,7 +301,8 @@ export function DesignSurface({ options }: { options: SolidrawClientOptions }) {
         __solidrawGroupWrapBusy?: () => boolean;
       };
       /** Only block on an in-flight flush or group wrap — not a debounced flush timer (Counter ticks). */
-      const canvasBusy = g.__solidrawCanvasSyncFlushing?.() || g.__solidrawGroupWrapBusy?.() || false;
+      const waitingForScene = (win.__solidrawCanvasSyncWaitingForScene as boolean | undefined) ?? false;
+      const canvasBusy = !waitingForScene && (g.__solidrawCanvasSyncFlushing?.() || g.__solidrawGroupWrapBusy?.() || false);
       if (
         canvasBusy ||
         ed?.inputs.isPointing ||
@@ -338,12 +357,7 @@ export function DesignSurface({ options }: { options: SolidrawClientOptions }) {
       if (data.sceneStructuralRefresh) {
         const entryRel = sceneEntryRelRef.current;
         const isEntry = !!entryRel && data.file === entryRel;
-        const skipChild =
-          !isEntry &&
-          (
-            globalThis as typeof globalThis & { __solidrawShouldSkipChildStructuralRefresh?: (f: string) => boolean }
-          ).__solidrawShouldSkipChildStructuralRefresh?.(data.file);
-        if (isEntry || skipChild) {
+        if (isEntry) {
           metrics.pendingStructuralRefreshTs = null;
           if (childStructuralTimer) {
             clearTimeout(childStructuralTimer);
@@ -371,7 +385,7 @@ export function DesignSurface({ options }: { options: SolidrawClientOptions }) {
       metrics.sceneErrors++;
       setSceneError(`${data.file}: ${data.message}`);
     });
-    options.hot?.on("solidraw:scene-error-cleared", () => setSceneError(null));
+    options.hot?.on("solidraw:scene-error-cleared", () => setSceneError(refusalRef.current));
 
     const hot = options.hot as (HotContext & { on?: (event: string, cb: (payload: unknown) => void) => void }) | undefined;
     hot?.on?.("vite:beforeUpdate", (raw) => {
@@ -433,6 +447,8 @@ export function DesignSurface({ options }: { options: SolidrawClientOptions }) {
 
     return () => {
       cancelled = true;
+      window.removeEventListener("solidraw:source-edit-refused", refuseSourceEdit);
+      window.removeEventListener("solidraw:source-edit-accepted", acceptSourceEdit);
       offReconcile();
       offPage();
       unmountScene();
@@ -465,7 +481,9 @@ export function DesignSurface({ options }: { options: SolidrawClientOptions }) {
           if (options.pages?.length && !sceneBootedRef.current) {
             sceneBootedRef.current = true;
             pagesRef.current = options.pages;
-            runRemotePageSync(ed, () => syncTldrawPagesFromManifest(ed, options.pages!));
+            const restorePage = sessionStorage.getItem("solidraw:restore-page") ?? undefined;
+            sessionStorage.removeItem("solidraw:restore-page");
+            runRemotePageSync(ed, () => syncTldrawPagesFromManifest(ed, options.pages!, { selectModulePath: restorePage }));
             const spec = currentPageSpec(ed, options.pages) ?? options.pages[0]!;
             sceneEntryRelRef.current = spec.modulePath;
             setCanvasSyncEntryFile(spec.modulePath);
@@ -534,7 +552,7 @@ export function DesignSurface({ options }: { options: SolidrawClientOptions }) {
       {sceneError
         ? (
           <div role="alert" data-testid="scene-error" style={errorStyle}>
-            Source has error — showing the last good canvas.{"\n"}{sceneError}
+            {sceneError === refusalRef.current ? sceneError : <>Source has error — showing the last good canvas.{"\n"}{sceneError}</>}
           </div>
         )
         : null}

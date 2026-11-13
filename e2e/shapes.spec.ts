@@ -411,16 +411,25 @@ test("showcase: toolbar arrow binds shapes with auto refs", async ({ page }) => 
   await expectCanvasQuiescent(page, 90_000);
   await expectNoUnmanagedShapes(page, 45_000);
   await page.screenshot({ path: path.join(ARTIFACTS, "shapes-05-arrow-bind-flow.png"), fullPage: true });
-  // Drag past binding snap pads (terminalDraggedOffTarget in shape-patch.ts). Targets inside the
-  // large Showcase frame can re-bind to frame0; fall back to empty page area left of the frame.
-  const unbindTargets = [
-    { x: 1100, y: 480 },
-    { x: 200, y: 320 },
-    { x: 2500, y: 450 },
-  ];
-  for (const toPage of unbindTargets) {
+  // Drag the end to empty canvas so tldraw removes the end binding. A point
+  // inside a frame would bind to that frame instead (frame0 here, or the page
+  // file's own Canvas frame, which Showcase.tsx cannot reference), so pick an
+  // on-screen point with no shape under it, frames included.
+  const emptyPagePoint = await page.evaluate(() => {
+    const ed = (window as any).__solidrawEditor;
+    const box = document.querySelector('[data-testid="canvas"]')!.getBoundingClientRect();
+    for (let y = box.top + 80; y < box.bottom - 80; y += 40) {
+      for (let x = box.left + 80; x < box.right - 80; x += 40) {
+        const p = ed.screenToPage({ x, y });
+        if (!ed.getShapeAtPoint(p, { hitInside: true, margin: 24 })) return p;
+      }
+    }
+    throw new Error("No empty canvas point on screen");
+  });
+  for (let attempt = 0; attempt < 2; attempt++) {
     if (/end=\{\{\s*x:/.test(read(SHOWCASE))) break;
-    await dragArrowHandle(page, "end", toPage, toolbarArrowKey);
+    // The structural key can change between attempts; locate the sole toolbar arrow each time.
+    await dragArrowHandle(page, "end", emptyPagePoint);
     await expectSettled(page, 1500);
   }
   await expect.poll(() => read(SHOWCASE), { timeout: 60_000 }).toMatch(/end=\{\{\s*x:/);

@@ -18,7 +18,7 @@ import solid from "vite-plugin-solid";
 import { api, type ApiContext, type ApiMethod } from "./server/api.ts";
 import { changeAffectsOpenedScene } from "./server/scene-import-graph.ts";
 import { staticImportReachable } from "./server/static-import-graph.ts";
-import { computeStructuralIds } from "./server/ids.ts";
+import { computeStructuralIds, jsxTagName } from "./server/ids.ts";
 import { layoutSlotFingerprint } from "./server/jsx-structure.ts";
 import { parseModule, tagLayoutElements } from "./server/source-tag.ts";
 import { patchMetaForSlugRename } from "./server/page-meta.ts";
@@ -120,14 +120,14 @@ export default function solidraw(options: SolidrawOptions = {}): Plugin[] {
   let revision = 0;
   const shownContent = new Map<string, string>();
   const erroredFiles = new Set<string>();
-  const layoutSnapshot = new Map<string, { count: number; slots: string; slotSet: string }>();
+  const layoutSnapshot = new Map<string, { count: number; slots: string; slotSet: string; topology: string }>();
 
   const layoutFingerprint = (code: string) => {
     const ast = parseModule(code);
     const ids: string[] = [];
-    for (const { id } of computeStructuralIds(ast as never)) ids.push(id);
+    for (const { id, node } of computeStructuralIds(ast as never)) ids.push(`${id}:${jsxTagName(node)}`);
     const { slots, slotSet } = layoutSlotFingerprint(code);
-    return { count: ids.length, slots, slotSet };
+    return { count: ids.length, slots, slotSet, topology: ids.join("|") };
   };
 
   const isUserSource = (id: string) => {
@@ -426,11 +426,12 @@ if (import.meta.hot) {
 
       const pageEntryRels = new Set(pageEntries.map((e) => posix(path.relative(root, e))));
       const isPageEntry = pageEntryRels.has(rel);
-      const entryHotRefresh = isPageEntry && !!prevLayout && layout.count !== prevLayout.count;
+      const structuralRefresh = !!prevLayout && layout.topology !== prevLayout.topology;
+      const entryHotRefresh = isPageEntry && structuralRefresh;
       const entryOrderRefresh =
         isPageEntry && !!prevLayout && layout.count === prevLayout.count && layout.slots !== prevLayout.slots &&
         layout.slotSet === prevLayout.slotSet;
-      const sceneStructuralRefresh = !!prevLayout && layout.count !== prevLayout.count;
+      const sceneStructuralRefresh = structuralRefresh;
 
       revision++;
       const ts = Date.now();
