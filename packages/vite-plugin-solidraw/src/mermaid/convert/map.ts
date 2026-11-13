@@ -97,6 +97,20 @@ function addEntry(map: Map<string, ReportEntry>, kind: string, message: string, 
   else map.set(kind, { kind, count, message });
 }
 
+/** A report item that excuses one specific source primitive, not a whole class. */
+function addSourceEntry(
+  map: Map<string, ReportEntry>,
+  kind: string,
+  sourceIndex: number,
+  message: string,
+  count = 1,
+) {
+  const key = `${kind}:${sourceIndex}`;
+  const found = map.get(key);
+  if (found) found.count += count;
+  else map.set(key, { kind, count, message, sourceIndex });
+}
+
 /** A report item that excuses one specific source run, not a whole class. */
 function addScopedEntry(
   map: Map<string, ReportEntry>,
@@ -410,7 +424,8 @@ function textNode(p: Primitive, ctx: Ctx): { node: ConvertedNode; bounds: Bounds
     const pieces = groups.map((group) => textShape(
       ctx.editor, text, group, richTextForRuns(group.runs), group.color, scale, opacity, "middle",
     ));
-    addEntry(ctx.approximations, "text-outline", TEXT_OUTLINE_MESSAGE, pieces.length);
+    addSourceEntry(ctx.approximations, "text-outline", p.index,
+      `${TEXT_OUTLINE_MESSAGE} Source label: "${text.content.replace(/\s+/g, " ").trim()}".`, pieces.length);
     return {
       node: node("group", {}, pieces.map((piece) => piece.node)),
       bounds: unionBounds(pieces.map((piece) => piece.bounds))!,
@@ -431,7 +446,8 @@ function textNode(p: Primitive, ctx: Ctx): { node: ConvertedNode; bounds: Bounds
   const built = textShape(
     ctx.editor, text, null, richTextForRuns(text.runs), dominant.color, scale, opacity, textAlignFor(text.anchor),
   );
-  addEntry(ctx.approximations, "text-outline", TEXT_OUTLINE_MESSAGE, 1);
+  addSourceEntry(ctx.approximations, "text-outline", p.index,
+    `${TEXT_OUTLINE_MESSAGE} Source label: "${text.content.replace(/\s+/g, " ").trim()}".`);
   return { node: built.node, bounds: built.bounds };
 }
 

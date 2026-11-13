@@ -725,6 +725,8 @@ async function assessPaint(
       );
       const hasScopedColour = (runIndex: number) => (report.approximations ?? []).some((a: any) =>
         a.kind === "text-colour" && a.sourceIndex === m.sourceIndex && a.runIndex === runIndex);
+      const hasTextOutline = () => (report.approximations ?? []).some((a: any) =>
+        a.kind === "text-outline" && a.sourceIndex === m.sourceIndex);
       const splitMatches = groups.length > 1 && textTargets.length === groups.length;
       if (groups.length > 1 && textTargets.length > 1 && !splitMatches) {
         throw new Error(`${name}: text #${m.sourceIndex} emitted ${textTargets.length} shapes for ${groups.length} colour runs`);
@@ -755,7 +757,7 @@ async function assessPaint(
         }
         const weightRatio = before.nonBg > 0.001 ? after.nonBg / before.nonBg : 1;
         const ringDelta = after.ring - before.ring;
-        if ((weightRatio > 1.25 || ringDelta > 0.02) && !approxKinds.has("text-outline")) {
+        if ((weightRatio > 1.25 || ringDelta > 0.02) && !hasTextOutline()) {
           throw new Error(`${name}: text #${m.sourceIndex} run "${group.text}" gained weight/outline (${before.nonBg.toFixed(3)} -> ${after.nonBg.toFixed(3)}, ring +${ringDelta.toFixed(3)}) without a text-outline report entry`);
         }
       };
