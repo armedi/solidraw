@@ -191,7 +191,9 @@ export async function convertMermaidToShapes(ctx: ApiContext, req: ConvertReques
         const original = text.slice(el.start!, el.end!);
         tx = { file: full, original, replacement, stableId: checked.stableId, originalElement: el, replacementElement: group, generated: new Set(generatedElements(group)), bytes: Buffer.byteLength(original) + Buffer.byteLength(replacement) };
         if (tx.bytes > MAX_REGISTRY_BYTES) { reason = "invalid"; return failure("invalid", "This diagram exceeds the conversion history size limit."); }
-        return { ok: true, content };
+        // The one replacement this write makes, so a canvas batch whose
+        // locators predate it can be mapped across it (source-batch.ts).
+        return { ok: true, content, replacement: { start: el.start!, oldLength: el.end! - el.start!, newLength: replacement.length } };
       }, ctx.log);
       if (!result.ok) return failure(reason, result.error);
       remember(map, req.txId, tx!); // Only publish history after the atomic rename.
@@ -214,12 +216,13 @@ export async function changeMermaidConversion(ctx: ApiContext, txId: string, tar
         if (current.state === "diverged") { reason = "diverged"; return diverged(); }
         if (current.state === target) { found = current.found; return { ok: true, content: text }; }
         const el = current.found.element;
-        const content = text.slice(0, el.start!) + (target === "original" ? tx.original : tx.replacement) + text.slice(el.end!);
+        const replacement = target === "original" ? tx.original : tx.replacement;
+        const content = text.slice(0, el.start!) + replacement + text.slice(el.end!);
         const ast = parseModule(content);
         const restored = computeStructuralIds(ast as never).find((entry) => entry.node.start === el.start)?.node as t.JSXElement | undefined;
         if (!restored) throw new Error("Restored conversion element could not be located.");
         found = locate(ast, restored);
-        return { ok: true, content };
+        return { ok: true, content, replacement: { start: el.start!, oldLength: el.end! - el.start!, newLength: replacement.length } };
       }, ctx.log);
       if (!result.ok) return failure(reason, result.error);
       notifyWrite(ctx, full, result.written);

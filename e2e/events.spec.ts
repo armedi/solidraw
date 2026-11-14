@@ -209,9 +209,16 @@ test("mermaid handlers fire on the diagram and survive a move", async ({ page })
   expect(tag).toContain("onPointerEnter={() => setDiagramHover(true)}");
   expect(tag).toContain("onPointerLeave={() => setDiagramHover(false)}");
   expect((await shapes(page))[groupKey].id).toBe(id);
+  // The move's HMR re-mounts Events (solid-refresh is not granular), which
+  // resets its signals. Click after that update has landed, not in a race
+  // with it, and expect exactly one more click on the moved diagram.
+  await expectCanvasQuiescent(page);
+  const clicksBefore = Number(((await shapes(page))[labelKey]?.text ?? "").match(/^Diagram (\d+)/)![1]);
   const after = await center(page, groupKey);
   await page.mouse.click(after.x, after.y);
-  await expect.poll(async () => (await shapes(page))[labelKey]?.text ?? "").toContain("Diagram 2");
+  await expect
+    .poll(async () => (await shapes(page))[labelKey]?.text ?? "")
+    .toContain(`Diagram ${clicksBefore + 1} in ${groupKey}|${groupKey}`);
   await page.screenshot({ path: path.join(ARTIFACTS, "events-05-mermaid.png"), fullPage: true });
 });
 

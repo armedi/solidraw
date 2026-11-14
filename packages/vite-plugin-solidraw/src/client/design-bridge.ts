@@ -12,13 +12,20 @@ export type SolidrawSource = {
   id?: string;
   /** Canvas instance key (`file#stableId`), when known. */
   key?: string;
+  revision?: string;
+  tag?: string;
 };
 
 export type StructureEditResult =
-  | { ok: true; newContent?: string; line?: number; column?: number; written?: boolean; stableId?: string; removed?: RemovedJsxElement }
+  | { ok: true; newContent?: string; line?: number; column?: number; written?: boolean; stableId?: string; removed?: RemovedJsxElement; revision?: string }
   | { ok: false; error: string; locked?: boolean };
 
 export type PatchProps = Record<string, string | number | boolean>;
+import type { SourceBatch, SourceBatchResult } from "../shared/source-batch.ts";
+export type { SourceBatch, SourceBatchResult, SourceOperation, SourceLocator } from "../shared/source-batch.ts";
+export function applySourceBatch(batch: SourceBatch) {
+  return callApi<SourceBatchResult>("applySourceBatch", batch);
+}
 export type RemovedJsxElement = { text: string; parentStableId: string; index: number };
 export type { ConvertedNode, CheckMermaidResult, ConvertMermaidResult, MermaidHistoryResult, MermaidStatusResult } from "../server/convert-mermaid.ts";
 export type { BlockReason } from "../server/mermaid-eligibility.ts";
@@ -46,7 +53,7 @@ export async function callApi<T = unknown>(method: string, args: Record<string, 
 }
 
 function sourceArgs(source: SolidrawSource) {
-  return { file: source.file, line: source.line, column: source.column, stableId: source.stableId };
+  return { file: source.file, line: source.line, column: source.column, stableId: source.stableId, ...(source.revision ? { revision: source.revision } : {}), ...(source.tag ? { expectedTag: source.tag } : {}) };
 }
 
 export function patchJsx(source: SolidrawSource, props: PatchProps): Promise<StructureEditResult> {

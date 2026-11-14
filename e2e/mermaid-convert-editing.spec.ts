@@ -55,12 +55,8 @@ async function convert(page: Page) {
     const ed = (window as any).__solidrawEditor;
     return ids.every((id: string) => ed.getCurrentPageShapes().some((s: any) => s.meta?.solidrawStableId === id));
   }, result.ids);
-  try {
-    await expect.poll(exists, { timeout: 15_000 }).toBe(true);
-  } catch {
-    await page.evaluate(() => (window as any).__solidrawRefreshScene?.());
-    await expect.poll(exists, { timeout: 30_000 }).toBe(true);
-  }
+  // The canvas must follow the conversion write without a scene refresh.
+  await expect.poll(exists, { timeout: 15_000, message: "the canvas did not follow the conversion write" }).toBe(true);
   return { ids: result.ids as string[], converted };
 }
 

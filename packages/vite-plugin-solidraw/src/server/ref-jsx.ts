@@ -1,7 +1,9 @@
 // @ts-nocheck
 import * as t from "@babel/types";
+import recast from "recast";
 import { findJsxElementPath, parseAst } from "./jsx-locator.ts";
 import { literalText } from "./patch-jsx.ts";
+import { LAYOUT_TAGS } from "../shared/shapes.ts";
 
 export type RefPatchResult =
   | { ok: true; content: string; refName: string }
@@ -21,6 +23,7 @@ export function ensureRefOnElement(
   if (!elPath) return { ok: false, error: "Element not found" };
 
   const opening = elPath.node.openingElement;
+  if (!t.isJSXIdentifier(opening.name) || !LAYOUT_TAGS.has(opening.name.name) || opening.name.name === "arrow") return { ok: false, error: "Ref target must be a non-arrow layout element" };
   for (const a of opening.attributes ?? []) {
     if (t.isJSXAttribute(a) && t.isJSXIdentifier(a.name) && a.name.name === "ref") {
       const refName = refIdentifierName(a);
@@ -29,7 +32,7 @@ export function ensureRefOnElement(
     }
   }
 
-  const refName = preferredName ?? suggestRefName(opening, elPath);
+  const refName = preferredName ?? suggestRefName(opening, elPath, parsed.ast);
   let content = source;
   const anchor = opening.attributes?.length ? opening.attributes[opening.attributes.length - 1].end : opening.name.end;
   content = content.slice(0, anchor) + ` ref={${refName}}` + content.slice(anchor);
@@ -47,11 +50,15 @@ function refIdentifierName(attr) {
   return null;
 }
 
-function suggestRefName(opening, elPath) {
+function suggestRefName(opening, elPath, ast) {
   const tag = t.isJSXIdentifier(opening.name) ? opening.name.name : "shape";
   const sid = elPath?.node?.__solidrawId;
-  if (typeof sid === "string" && sid) return `${tag}${sid.replace(/\./g, "_")}`;
-  return `${tag}Ref`;
+  const base = typeof sid === "string" && sid ? `${tag}${sid.replace(/\W/g, "_")}` : `${tag}Ref`;
+  const used = new Set();
+  recast.types.visit(ast, { visitIdentifier(p) { used.add(p.node.name); this.traverse(p); } });
+  let name = base, n = 2;
+  while (used.has(name)) name = `${base}_${n++}`;
+  return name;
 }
 
 function insertLetDeclaration(source: string, elPath, name: string) {
@@ -99,6 +106,7 @@ export function patchArrowTerminal(
   const elPath = findJsxElementPath(parsed.ast, { line, column, stableId });
   if (!elPath) return { ok: false, error: "Arrow element not found" };
   const opening = elPath.node.openingElement;
+  if (!t.isJSXIdentifier(opening.name, { name: "arrow" }) || !["start", "end"].includes(prop)) return { ok: false, error: "Arrow terminal edits require an <arrow> and start/end" };
   const attrs = opening.attributes ?? [];
   const attr = attrs.find((a) => t.isJSXAttribute(a) && t.isJSXIdentifier(a.name) && a.name.name === prop);
   const inner = arrowTerminalInner(value).trim();

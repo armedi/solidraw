@@ -434,3 +434,22 @@ export async function dragOnCanvas(
   }
   await page.mouse.up();
 }
+
+/**
+ * Hold Vite's HMR update messages to this page (they are queued, not dropped)
+ * until release(), so a canvas edit can be made against metas that lag source.
+ * Install before openEditor.
+ */
+export async function delayHmr(page: Page) {
+  let hold = false;
+  const messages: { send: (message: string | Buffer) => void; message: string | Buffer }[] = [];
+  await page.routeWebSocket("**", (ws) => {
+    const server = ws.connectToServer();
+    server.onMessage((message) => {
+      if (hold && typeof message === "string" && /"type":"(update|full-reload)"/.test(message)) { messages.push({ send: (m) => ws.send(m), message }); return; }
+      ws.send(message);
+    });
+    ws.onMessage((message) => server.send(message));
+  });
+  return { hold: () => { hold = true; }, release: () => { hold = false; for (const m of messages.splice(0)) m.send(m.message); } };
+}

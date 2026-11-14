@@ -16,6 +16,8 @@ import {
 import { commitSource, type BuildResult } from "./file-store.ts";
 import { resolveSceneRoot } from "./scene-root.ts";
 import { saveAssetFile } from "./save-asset.ts";
+import { commitSourceBatchOnce, expectSourceTag } from "./source-batch.ts";
+import { sourceRevision } from "./source-revision.ts";
 import {
   createPageFile,
   deletePageFile,
@@ -44,24 +46,40 @@ export function resolveInRoot(root: string, file: string): string {
 
 type MutateBuild = BuildResult & { line?: number; column?: number; stableId?: string; refName?: string; removed?: import("./jsx-structure.ts").RemovedJsxElement };
 
-async function mutate(ctx: ApiContext, file: string, build: (current: string) => MutateBuild) {
-  const full = resolveInRoot(ctx.root, file);
+async function mutate(ctx: ApiContext, r: Req, method: string, build: (current: string) => MutateBuild) {
+  const full = resolveInRoot(ctx.root, r.file);
   let meta: Omit<MutateBuild, "ok" | "content" | "error"> = {};
+  let conflict: { conflict: true; revision: string } | undefined;
   const res = await commitSource(full, (cur) => {
-    const r = build(cur);
-    if (r.ok) {
-      meta = { line: r.line, column: r.column, stableId: r.stableId };
-      if (r.refName) meta.refName = r.refName;
-      if (r.removed) meta.removed = r.removed;
+    if (r.revision != null && r.revision !== sourceRevision(cur)) {
+      conflict = { conflict: true, revision: sourceRevision(cur) };
+      return { ok: false, error: "Source revision changed" };
     }
-    return r;
+    try {
+      if (["patchJsxProps", "deleteJsxElement", "moveJsxToParent", "ensureRefOnShape", "patchArrowTerminal", "unwrapJsxGroup"].includes(method)) {
+        expectSourceTag(cur, r, r.expectedTag, method === "patchArrowTerminal" ? "arrow" : method === "ensureRefOnShape" ? "ref" : method === "unwrapJsxGroup" ? "group" : "layout");
+      }
+      if (["moveJsxToParent", "insertJsxChild", "restoreJsxElement", "wrapJsxChildrenInGroup", "reorderJsxChildren"].includes(method)) {
+        expectSourceTag(cur, { stableId: r.parentStableId, line: r.parentLine, column: r.parentColumn }, r.expectedParentTag, "container");
+      }
+      const built = build(cur);
+      if (built.ok) {
+        meta = { line: built.line, column: built.column, stableId: built.stableId };
+        if (built.refName) meta.refName = built.refName;
+        if (built.removed) meta.removed = built.removed;
+      }
+      return built;
+    } catch (e) { return { ok: false, error: e instanceof Error ? e.message : String(e) }; }
   }, ctx.log);
-  if (!res.ok) return { ok: false as const, error: res.error, locked: res.locked };
+  if (!res.ok) return { ok: false as const, error: res.error, locked: res.locked, ...conflict };
   if (res.written) ctx.onWrite?.(full);
-  return { ok: true as const, written: res.written, newContent: res.content, ...meta };
+  return { ok: true as const, written: res.written, newContent: res.content, revision: sourceRevision(res.content), ...meta };
 }
 
 export const api = {
+  applySourceBatch(ctx: ApiContext, r: Req) {
+    return commitSourceBatchOnce(resolveInRoot(ctx.root, r.file), r as never, ctx.log, ctx.onWrite);
+  },
   checkMermaidConvertible(ctx: ApiContext, r: Req) {
     return checkMermaidConvertible(ctx, r as never);
   },
@@ -78,7 +96,7 @@ export const api = {
     return mermaidConversionStatus(ctx, r.txId);
   },
   patchJsxProps(ctx: ApiContext, r: Req) {
-    return mutate(ctx, r.file, (cur) => {
+    return mutate(ctx, r, "patchJsxProps", (cur) => {
       let content = cur;
       for (const [prop, value] of Object.entries(omitEventHandlerProps(r.props ?? {}))) {
         if (value === undefined || value === null) continue;
@@ -90,34 +108,34 @@ export const api = {
     });
   },
   reorderJsxChildren(ctx: ApiContext, r: Req) {
-    return mutate(ctx, r.file, (cur) =>
+    return mutate(ctx, r, "reorderJsxChildren", (cur) =>
       reorderJsxChildrenByKeys(cur, r.parentLine, r.parentColumn, r.orderedKeys, r.parentStableId) as never);
   },
   insertJsxChild(ctx: ApiContext, r: Req) {
-    return mutate(ctx, r.file, (cur) =>
+    return mutate(ctx, r, "insertJsxChild", (cur) =>
       insertJsxChild(cur, r.parentLine, r.parentColumn, r.tag, omitEventHandlerProps(r.props ?? {}), r.parentStableId) as never);
   },
   deleteJsxElement(ctx: ApiContext, r: Req) {
-    return mutate(ctx, r.file, (cur) => deleteJsxElement(cur, r.line, r.column, r.stableId) as never);
+    return mutate(ctx, r, "deleteJsxElement", (cur) => deleteJsxElement(cur, r.line, r.column, r.stableId) as never);
   },
   restoreJsxElement(ctx: ApiContext, r: Req) {
-    return mutate(ctx, r.file, (cur) => restoreJsxElement(cur, r.parentLine, r.parentColumn, r.parentStableId, r.index, r.text));
+    return mutate(ctx, r, "restoreJsxElement", (cur) => restoreJsxElement(cur, r.parentLine, r.parentColumn, r.parentStableId, r.index, r.text));
   },
   moveJsxToParent(ctx: ApiContext, r: Req) {
-    return mutate(ctx, r.file, (cur) =>
+    return mutate(ctx, r, "moveJsxToParent", (cur) =>
       moveJsxToParent(cur, r.line, r.column, r.parentLine, r.parentColumn, r.stableId, r.parentStableId) as never);
   },
   resolveSceneRoot(ctx: ApiContext, r: Req) {
     try {
       const full = resolveInRoot(ctx.root, r.file);
       const source = readFileSync(full, "utf8");
-      return resolveSceneRoot(source);
+      return { ...resolveSceneRoot(source), revision: sourceRevision(source) };
     } catch (e) {
       return { ok: false, error: e instanceof Error ? e.message : String(e) };
     }
   },
   wrapJsxChildrenInGroup(ctx: ApiContext, r: Req) {
-    return mutate(ctx, r.file, (cur) =>
+    return mutate(ctx, r, "wrapJsxChildrenInGroup", (cur) =>
       wrapJsxChildrenInGroup(
         cur,
         r.parentLine,
@@ -128,13 +146,13 @@ export const api = {
       ) as never);
   },
   unwrapJsxGroup(ctx: ApiContext, r: Req) {
-    return mutate(ctx, r.file, (cur) => unwrapJsxGroup(cur, r.line, r.column, r.stableId) as never);
+    return mutate(ctx, r, "unwrapJsxGroup", (cur) => unwrapJsxGroup(cur, r.line, r.column, r.stableId) as never);
   },
   ensureRefOnShape(ctx: ApiContext, r: Req) {
-    return mutate(ctx, r.file, (cur) => ensureRefOnElement(cur, r.line, r.column, r.stableId) as never);
+    return mutate(ctx, r, "ensureRefOnShape", (cur) => ensureRefOnElement(cur, r.line, r.column, r.stableId) as never);
   },
   patchArrowTerminal(ctx: ApiContext, r: Req) {
-    return mutate(ctx, r.file, (cur) => patchArrowTerminalAst(cur, r.line, r.column, r.prop, r.value, r.stableId) as never);
+    return mutate(ctx, r, "patchArrowTerminal", (cur) => patchArrowTerminalAst(cur, r.line, r.column, r.prop, r.value, r.stableId) as never);
   },
   async saveAsset(ctx: ApiContext, r: Req) {
     try {

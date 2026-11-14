@@ -28,6 +28,7 @@ import {
 import { isEventHandlerProp } from "../shared/event-props.ts";
 import { tagToTldrawType } from "../shared/shapes.ts";
 import { attachShapePointerEvents, resetShapePointerEvents } from "./shape-events.ts";
+import type { SourceLocator } from "../shared/source-batch.ts";
 
 export type { ReconcileStats, SolidrawNode };
 export { buildPlan, shapeTypeForElement };
@@ -52,6 +53,85 @@ let building = false;
 /** While Vite applies solid-refresh between beforeUpdate and afterUpdate, skip incremental batch sync. */
 let suppressIncremental = 0;
 let batchScheduled = false;
+/**
+ * The source locator of every rendered shape, with the revision of the file it
+ * was read from. Positional ids are only valid in that revision, so a canvas
+ * write sends both. This lives outside the tldraw store on purpose: writing a
+ * revision into shape meta changed every shape of a file on every write, which
+ * made tldraw dissolve single-child groups (GroupShapeUtil.onChildrenChange
+ * runs as a "user" change), and Undo would restore stale locators with records.
+ * Set only where the renderer applies a node to its shape (or where canvas-sync
+ * adopts a server-returned locator for a shape it created), so the revision is
+ * never newer than the locator it accompanies.
+ */
+export type ShapeSource = SourceLocator & {
+  key: string; file: string; revision: string;
+  /** Instance key of the nearest layout ancestor; null when the element renders at page level. */
+  parentKey?: string | null;
+};
+const shapeSources = new Map<TLShapeId, ShapeSource>();
+/** Source revision of each file as last applied to the canvas. */
+const appliedRevisions = new Map<string, string>();
+
+function noteApplied(entry: PlanEntry, id: TLShapeId | undefined) {
+  const revision = entry.node.props["data-solidraw-revision"];
+  if (typeof revision !== "string" || !revision) return;
+  appliedRevisions.set(entry.file, revision);
+  if (!id) return;
+  const [line, column] = String(entry.node.props["data-solidraw-loc"] ?? "0:0").split(":").map(Number);
+  shapeSources.set(id, {
+    key: entry.key, file: entry.file, stableId: entry.sourceId, line: line || 0, column: column || 0,
+    tag: entry.node.type.toLowerCase(), revision, parentKey: entry.parentKey,
+  });
+}
+
+export function shapeSource(id: string): ShapeSource | undefined {
+  return editorRef?.getShape(id as TLShapeId) ? shapeSources.get(id as TLShapeId) : undefined;
+}
+
+/** For a shape the canvas created: the locator a committed batch returned for it. */
+export function adoptShapeSource(id: string, source: ShapeSource) {
+  shapeSources.set(id as TLShapeId, source);
+}
+
+export function appliedSourceRevision(file: string): string | undefined {
+  return appliedRevisions.get(file);
+}
+
+const sourceReceipts = new Map<TLShapeId, { file: string; before: string; after: string; locator: SourceLocator | null }>();
+
+/** Exact source identities returned by a committed batch. This is not a match
+ * by content: it tells reconcile which old canvas instance became which new
+ * source element, even when all siblings are identical or both id and props
+ * changed. Kept until the new scene is actually applied.
+ */
+export function acceptSourceBatch(file: string, before: string, after: string, locators: Record<string, SourceLocator | null>) {
+  for (const [id, locator] of Object.entries(locators)) {
+    if (!id.startsWith("shape:")) continue;
+    if (shapeSources.get(id as TLShapeId)?.revision !== before) continue;
+    sourceReceipts.set(id as TLShapeId, { file, before, after, locator });
+  }
+}
+
+/**
+ * tldraw clears the store's remote flag before it runs side effects, so changes
+ * that tldraw itself makes in response to a scene update (dissolving a group
+ * whose child changed, re-indexing an arrow above its targets) reach store
+ * listeners as "user" changes. They all run synchronously inside the merge, so
+ * this marks the whole span: nothing in it is a user's canvas edit.
+ */
+let applyingScene = 0;
+export function isApplyingScene() {
+  return applyingScene > 0;
+}
+function applyScene(editor: Editor, fn: () => void) {
+  applyingScene++;
+  try {
+    editor.store.mergeRemoteChanges(fn);
+  } finally {
+    applyingScene--;
+  }
+}
 
 export function beginSuppressIncrementalSync() {
   suppressIncremental++;
@@ -287,9 +367,10 @@ export function commitStructuralRemovals(): ReconcileStats | null {
     removalHold.delete(key);
   }
   if (!deleteIds.length) return null;
-  editor.store.mergeRemoteChanges(() => {
+  applyScene(editor, () => {
     editor.run(() => {
       editor.deleteShapes(deleteIds);
+      for (const id of deleteIds) shapeSources.delete(id);
       stats.deleted = deleteIds.length;
     }, { history: "ignore", ignoreShapeLock: true });
   });
@@ -339,13 +420,33 @@ function flushBatch(reason: string) {
   }
 
   const matched = matchBatchEntries(insertedEntries, removedPool);
+  // A shape can back one node only. Reuse by key or content signature below
+  // may pick only a shape no live node owns: converted content has many
+  // identical <group>s, and reusing a group that already backs another node
+  // (for example the parent just created in this batch) reparents a shape to
+  // itself, which throws and leaves the canvas behind the source.
+  const owned = shapeIdsInTree();
   const keyToShapeId = new Map<string, TLShapeId>();
   for (const s of editor.getCurrentPageShapes()) {
     const key = s.meta?.solidrawKey;
     if (typeof key === "string" && key) keyToShapeId.set(key, s.id);
   }
 
-  editor.store.mergeRemoteChanges(() => {
+  // Reuse candidates come from maps built before this batch changed the store.
+  // Replacing a shape by another type (frame → group) deletes it with its
+  // descendants, so every candidate is checked live at the moment of use and
+  // the maps forget whatever such a replacement deleted.
+  const usable = (id: TLShapeId | undefined) => id && !owned.has(id) && editor.getShape(id) ? id : undefined;
+  const replace = (prev: TLShape, rec: ShapeRec) => {
+    const id = updateOrRecreateShape(editor, prev, rec);
+    if (id !== prev.id) {
+      for (const [key, shapeId] of keyToShapeId) if (!editor.getShape(shapeId)) keyToShapeId.delete(key);
+      for (const [key, held] of removalHold) if (!editor.getShape(held.shapeId)) removalHold.delete(key);
+    }
+    return id;
+  };
+
+  applyScene(editor, () => {
     editor.run(() => {
       for (const node of propNodes) {
         if (!shapeTypeForElement(node.type) || !node.shapeId) continue;
@@ -362,27 +463,32 @@ function flushBatch(reason: string) {
           !sameJson(cur.props, rec.props) || !sameJson(cur.meta, rec.meta) ||
           !reconcileTypesCompatible(prev.type, rec.type)
         ) {
-          const nextId = updateOrRecreateShape(editor, prev, rec as ShapeRec);
+          const nextId = replace(prev, rec as ShapeRec);
           node.shapeId = nextId;
           if (reconcileTypesCompatible(prev.type, rec.type)) stats.updated++;
           else stats.created++;
         }
         keyToShapeId.set(entry.key, node.shapeId!);
+        noteApplied(entry, node.shapeId);
       }
 
-      for (const entry of insertedEntries) {
+      // Parents before children. Solid inserts static children into their
+      // parent before the parent is attached, so in insertion order a child's
+      // parentKey still resolves to whatever shape held that key before the
+      // update. When a <mermaid> is replaced by a <group> at the same key, that
+      // is the diagram shape: the children were created under it, and replacing
+      // it with the group deleted them with it, leaving an empty group.
+      const depth = (node: SolidrawNode) => { let d = 0; for (let p = layoutParentNode(node); p; p = layoutParentNode(p)) d++; return d; };
+      const byDepth = insertedEntries.map((entry) => ({ entry, depth: depth(entry.node) })).sort((a, b) => a.depth - b.depth);
+      for (const { entry } of byDepth) {
         if (entry.node.shapeId) continue;
         const parentId = entry.parentKey ? keyToShapeId.get(entry.parentKey) ?? pageId : pageId;
-        let reused = matched.get(entry);
-        if (!reused) {
-          const onCanvas = keyToShapeId.get(entry.key);
-          if (onCanvas) reused = onCanvas;
-        }
+        let reused = usable(matched.get(entry)) ?? usable(keyToShapeId.get(entry.key));
         if (!reused) {
           const sig = contentSignature(entry);
           const type = shapeTypeForElement(entry.node.type);
           for (const s of editor.getCurrentPageShapes()) {
-            if (s.type !== type || String(s.meta?.solidrawSig ?? "") !== sig) continue;
+            if (owned.has(s.id) || s.type !== type || String(s.meta?.solidrawSig ?? "") !== sig) continue;
             reused = s.id;
             const holdKey = String(s.meta?.solidrawKey ?? "");
             if (holdKey) removalHold.delete(holdKey);
@@ -394,7 +500,7 @@ function flushBatch(reason: string) {
           const prev = editor.getShape(reused)!;
           const rec = shapeRecord(entry, parentId, prev);
           if (prev.parentId !== parentId) editor.reparentShapes([prev.id], parentId);
-          entry.node.shapeId = updateOrRecreateShape(editor, prev, rec as ShapeRec);
+          entry.node.shapeId = replace(prev, rec as ShapeRec);
           stats.updated++;
         } else {
           const id = `shape:solidraw-${crypto.randomUUID()}` as TLShapeId;
@@ -405,6 +511,8 @@ function flushBatch(reason: string) {
           stats.created++;
         }
         keyToShapeId.set(entry.key, entry.node.shapeId!);
+        noteApplied(entry, entry.node.shapeId);
+        owned.add(entry.node.shapeId!);
       }
 
       let reorderPageLevel = false;
@@ -465,15 +573,28 @@ export function reconcile(reason = "manual", opts?: ReconcileOptions): Reconcile
   const pageId = editor.getCurrentPageId() as unknown as TLShapeId;
 
   const existing = new Map<string, TLShape>();
+  const existingKeys = new Map<TLShapeId, string>();
+  const provenIdentities = new Set<TLShapeId>();
   for (const s of editor.getCurrentPageShapes()) {
-    const key = s.meta?.solidrawKey;
-    if (typeof key === "string" && key) existing.set(key, s);
+    let key = s.meta?.solidrawKey;
+    const receipt = sourceReceipts.get(s.id);
+    if (receipt && shapeSources.get(s.id)?.revision === receipt.before && plan.some((e) => e.file === receipt.file && e.node.props["data-solidraw-revision"] === receipt.after)) {
+      const suffix = typeof key === "string" ? key.match(/~\d+$/)?.[0] ?? "" : "";
+      key = receipt.locator ? `${receipt.file}#${receipt.locator.stableId}${suffix}` : `removed:${s.id}`;
+      provenIdentities.add(s.id);
+    }
+    if (typeof key === "string" && key) {
+      // Never hide a real shape behind Map's last-wins behavior. Every orphan
+      // must remain represented so full-tree reconciliation can remove it.
+      if (existing.has(key)) key = `duplicate:${s.id}`;
+      existing.set(key, s); existingKeys.set(s.id, key);
+    }
   }
 
   const matched = new Map<PlanEntry, TLShape>();
   const take = (entry: PlanEntry, shape: TLShape) => {
     matched.set(entry, shape);
-    existing.delete(String(shape.meta?.solidrawKey));
+    existing.delete(existingKeys.get(shape.id)!);
   };
   for (const entry of plan) {
     const prev = existing.get(entry.key);
@@ -481,6 +602,7 @@ export function reconcile(reason = "manual", opts?: ReconcileOptions): Reconcile
   }
   const bySig = new Map<string, TLShape[]>();
   for (const s of existing.values()) {
+    if (provenIdentities.has(s.id)) continue;
     const sig = String(s.meta?.solidrawSig ?? "");
     if (sig) bySig.set(sig, [...(bySig.get(sig) ?? []), s]);
   }
@@ -489,7 +611,7 @@ export function reconcile(reason = "manual", opts?: ReconcileOptions): Reconcile
     const list = bySig.get(contentSignature(entry));
     while (list?.length) {
       const s = list.shift()!;
-      if (existing.has(String(s.meta?.solidrawKey)) && typeOk(entry, s)) {
+      if (existing.has(existingKeys.get(s.id)!) && typeOk(entry, s)) {
         take(entry, s);
         break;
       }
@@ -504,7 +626,7 @@ export function reconcile(reason = "manual", opts?: ReconcileOptions): Reconcile
   const keyToShapeId = new Map<string, TLShapeId>();
   const childrenOf = new Map<TLShapeId, TLShapeId[]>();
 
-  editor.store.mergeRemoteChanges(() => {
+  applyScene(editor, () => {
     editor.run(() => {
       for (const entry of plan) {
         const parentId = entry.parentKey ? keyToShapeId.get(entry.parentKey) ?? pageId : pageId;
@@ -535,6 +657,7 @@ export function reconcile(reason = "manual", opts?: ReconcileOptions): Reconcile
           stats.created++;
         }
         keyToShapeId.set(entry.key, entry.node.shapeId!);
+        noteApplied(entry, entry.node.shapeId);
         const list = childrenOf.get(parentId) ?? [];
         list.push(entry.node.shapeId!);
         childrenOf.set(parentId, list);
@@ -543,6 +666,7 @@ export function reconcile(reason = "manual", opts?: ReconcileOptions): Reconcile
       const orphans = [...existing.values()].map((s) => s.id);
       if (orphans.length) {
         editor.deleteShapes(orphans);
+        for (const id of orphans) shapeSources.delete(id);
         stats.deleted += orphans.length;
       }
 
@@ -558,6 +682,13 @@ export function reconcile(reason = "manual", opts?: ReconcileOptions): Reconcile
   });
 
   emitStats(stats, reason);
+  for (const [id, receipt] of sourceReceipts) {
+    const shape = editor.getShape(id);
+    // Used, or overtaken by another revision (revisions are content hashes, so
+    // a stale receipt must not wait for its `before` content to come back).
+    const revision = shapeSources.get(id)?.revision;
+    if (!shape || revision !== receipt.before) sourceReceipts.delete(id);
+  }
   return stats;
 }
 
@@ -567,7 +698,7 @@ export function syncLayoutOrderFromTree(reason = "hmr"): ReconcileStats | null {
   const root = container;
   if (!editor || !root) return null;
   const stats: ReconcileStats = { created: 0, updated: 0, deleted: 0, reordered: 0 };
-  editor.store.mergeRemoteChanges(() => {
+  applyScene(editor, () => {
     editor.run(() => {
       const orderParents = new Set<SolidrawNode>();
       const collect = (nodes: SolidrawNode[]) => {
@@ -758,4 +889,7 @@ export function unmountScene(): void {
   pending.props.clear();
   pending.parents.clear();
   batchScheduled = false;
+  sourceReceipts.clear();
+  appliedRevisions.clear();
+  shapeSources.clear();
 }

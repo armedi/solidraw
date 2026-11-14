@@ -53,7 +53,7 @@ import {
   mermaidConversionStatus,
   type MermaidStatusResult,
 } from "./design-bridge.ts";
-import { flushCanvasSyncAndIdle, metaFromShape } from "./canvas-sync.ts";
+import { flushCanvasSyncAndIdle, sourceOf } from "./canvas-sync.ts";
 import { plainReportMessage, plainReportNote } from "./mermaid-convert-wording.ts";
 
 export { MERMAID_REPORT_KINDS, MERMAID_REPORT_NOTE_WORDING, MERMAID_REPORT_WORDING } from "./mermaid-convert-wording.ts";
@@ -448,7 +448,7 @@ function confirmConversion(dialogs: TLUiDialogsContextType, payload: ConfirmPayl
 // Pre-flight
 // ---------------------------------------------------------------------------
 
-type SourceLocator = NonNullable<ReturnType<typeof metaFromShape>>;
+type SourceLocator = NonNullable<ReturnType<typeof sourceOf>>;
 
 type Prepared = {
   txId: string;
@@ -496,7 +496,7 @@ async function preflight(editor: Editor, shapeId: TLShapeId): Promise<PreflightR
   // 2. Exactly one live shape for this tag. A loop or another reuse renders
   // several shapes with the same base key and converting the source would
   // change every one of them.
-  const source = metaFromShape(shape.meta);
+  const source = sourceOf(shape);
   if (!source) {
     return failure("blocked", "This diagram is not backed by project source, so there is no Mermaid tag to convert.");
   }

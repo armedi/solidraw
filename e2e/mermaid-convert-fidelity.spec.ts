@@ -13,7 +13,7 @@ import path from "node:path";
 import { expect, test, type Page } from "@playwright/test";
 import { registerExampleIsolation } from "./example-isolation.ts";
 import {
-  ARTIFACTS, expectEditorSyncIdle, expectParses, openEditor, read, reloadEditor, save,
+  ARTIFACTS, expectEditorSyncIdle, expectParses, openEditor, read, save,
 } from "./helpers.ts";
 import { colorDistance, parseCssColor, type Rgb } from "../packages/vite-plugin-solidraw/src/mermaid/convert/color.ts";
 import { STYLE_COLORS } from "../packages/vite-plugin-solidraw/src/shared/shapes.ts";
@@ -1052,23 +1052,10 @@ async function convertAndVerify(page: Page, name: string, source: string): Promi
     const ed = (window as any).__solidrawEditor;
     return ids.every((id: string) => ed.getCurrentPageShapes().some((s: any) => s.meta?.solidrawStableId === id));
   }, result.ids);
-  try {
-    await expect.poll(targetsExist, { timeout: 15_000 }).toBe(true);
-  } catch {
-    // Vite occasionally coalesces the atomic write with the initial save.
-    // Refresh the scene from the source that is already on disk; this does not
-    // change what is being verified, only how the test asks the editor to read it.
-    console.log("SCENE_STALE " + JSON.stringify({ name, at: new Date().toISOString() }));
-    await page.evaluate(() => (window as any).__solidrawRefreshScene?.());
-    try {
-      await expect.poll(targetsExist, { timeout: 15_000 }).toBe(true);
-      console.log("SCENE_REFRESH_RECOVERED " + JSON.stringify({ name, at: new Date().toISOString() }));
-    } catch {
-      console.log("SCENE_RELOAD_REQUIRED " + JSON.stringify({ name, at: new Date().toISOString() }));
-      await reloadEditor(page, { pageName: "Diagrams" });
-      await expect.poll(targetsExist, { timeout: 30_000 }).toBe(true);
-    }
-  }
+  // Every committed source write is announced to Vite (see ctx.onWrite in
+  // src/index.ts), so the canvas must follow the conversion write on its own:
+  // no scene refresh and no reload. SCENE_STALE fails the test.
+  await expect.poll(targetsExist, { timeout: 15_000, message: `SCENE_STALE ${name}: the canvas did not follow the conversion write` }).toBe(true);
   await expect.poll(() => page.evaluate(() => {
     const ed = (window as any).__solidrawEditor;
     return ed.getCurrentPageShapes().filter((s: any) => s.type === "solidraw-mermaid").length;
