@@ -16,7 +16,7 @@ import {
 import { commitSource, type BuildResult } from "./file-store.ts";
 import { resolveSceneRoot } from "./scene-root.ts";
 import { saveAssetFile } from "./save-asset.ts";
-import { commitSourceBatch, expectSourceTag } from "./source-batch.ts";
+import { commitSourceBatchOnce, expectSourceTag } from "./source-batch.ts";
 import { sourceRevision } from "./source-revision.ts";
 import {
   createPageFile,
@@ -78,7 +78,7 @@ async function mutate(ctx: ApiContext, r: Req, method: string, build: (current: 
 
 export const api = {
   applySourceBatch(ctx: ApiContext, r: Req) {
-    return commitSourceBatch(resolveInRoot(ctx.root, r.file), r as never, ctx.log, ctx.onWrite);
+    return commitSourceBatchOnce(resolveInRoot(ctx.root, r.file), r as never, ctx.log, ctx.onWrite);
   },
   checkMermaidConvertible(ctx: ApiContext, r: Req) {
     return checkMermaidConvertible(ctx, r as never);

@@ -19,7 +19,7 @@ function elements(source = read()) {
   }])) as Record<string, SourceLocator>;
 }
 function batch(operations: SourceOperation[], extra: Partial<SourceBatch> = {}) {
-  return api.applySourceBatch(ctx, { file, revision: sourceRevision(read()), elements: { ...elements(), root: { stableId: "__root__", line: 0, column: 0, tag: "__root__" } }, operations, ...extra });
+  return api.applySourceBatch(ctx, { batchId: randomUUID(), file, revision: sourceRevision(read()), elements: { ...elements(), root: { stableId: "__root__", line: 0, column: 0, tag: "__root__" } }, operations, ...extra });
 }
 beforeEach(() => {
   root = mkdtempSync("/tmp/opencode/source-batch-"); mkdirSync(path.join(root, "pages")); full = path.join(root, file);
@@ -248,5 +248,31 @@ describe("a batch read from an older served revision", () => {
     expect(() => recordSourceWrite(full, "<a /><b />", "<a /><c />", 0, 4, 4)).toThrow(/exactly the one replacement/);
     expect(() => recordSourceWrite(full, "<a /><b />", "<x /><c />", 5, 4, 4)).toThrow(/exactly the one replacement/);
     expect(() => recordSourceWrite(full, "<a /><b />", "<a /><cc />", 5, 4, 5)).not.toThrow();
+  });
+});
+
+describe("a replayed batch", () => {
+  test("returns the first result and is not applied twice", async () => {
+    setup(`<group><geo /></group>`);
+    const replay = { batchId: randomUUID(), revision: sourceRevision(read()), elements: { "0": elements()["0"] } };
+    const ops: SourceOperation[] = [{ method: "insertJsxChild", parent: "0", tag: "text", props: { text: "NEW" }, as: "new" }];
+    const first = await batch(ops, replay);
+    expect(first).toMatchObject({ ok: true, written: true });
+    const once = read();
+    expect(once.match(/text="NEW"/g)).toHaveLength(1);
+    const [again, concurrent] = await Promise.all([batch(ops, replay), batch(ops, replay)]);
+    expect(again).toEqual(first);
+    expect(concurrent).toEqual(first);
+    expect(read()).toBe(once);
+  });
+
+  test("that failed is applied when retried with the same id, and an id is required", async () => {
+    const original = setup(`<geo />`);
+    const batchId = randomUUID();
+    const ops: SourceOperation[] = [{ method: "patchJsxProps", target: "0", props: { x: 1 } }];
+    expect(await batch(ops, { batchId, revision: "stale" })).toMatchObject({ ok: false, conflict: true });
+    expect(await batch(ops, { batchId })).toMatchObject({ ok: true, written: true });
+    expect(read()).toBe(original.replace("<geo />", "<geo x={1} />"));
+    expect(await batch(ops, { batchId: undefined as never })).toMatchObject({ ok: false, error: expect.stringMatching(/batchId/) });
   });
 });

@@ -5,7 +5,7 @@ import { LAYOUT_TAGS } from "../shared/shapes.ts";
 import { omitEventHandlerProps } from "../shared/event-props.ts";
 import { computeStructuralIds, jsxTagName } from "./ids.ts";
 import { findJsxElementPath, parseAst, readStringAttr } from "./jsx-locator.ts";
-import { commitSource } from "./file-store.ts";
+import { commitSource, enqueue } from "./file-store.ts";
 import { patchJsxAttribute } from "./patch-jsx.ts";
 import { ensureRefOnElement, patchArrowTerminal } from "./ref-jsx.ts";
 import { deleteJsxElement, insertJsxChild, moveJsxToParent, reorderJsxChildrenByKeys, restoreJsxElement, unwrapJsxGroup, wrapJsxChildrenInGroup } from "./jsx-structure.ts";
@@ -101,12 +101,36 @@ function rebaseLocators(fullPath: string, batch: SourceBatch, current: string): 
 }
 const sameExtent = (a: Extent, b: Extent) => a.start === b.start && a.openEnd === b.openEnd && a.closeStart === b.closeStart && a.end === b.end;
 
+/** Results of committed batches by client batch id, so a replayed request
+ * (a retry after a lost response) returns the first result instead of
+ * applying its operations again. Bounded; failures are not stored. */
+const MAX_REPLAYS = 256;
+const committedBatches = new Map<string, SourceBatchResult>();
+
+/** One batch id at a time, per file; a replay waits for the first attempt. */
+export function commitSourceBatchOnce(fullPath: string, batch: SourceBatch, log: (message: string) => void, onWrite?: (file: string) => void): Promise<SourceBatchResult> {
+  if (typeof batch.batchId !== "string" || !batch.batchId || batch.batchId.length > 128) {
+    return Promise.resolve({ ok: false, error: "Supply a client-generated batchId of at most 128 characters" });
+  }
+  const key = `${fullPath}\0${batch.batchId}`;
+  return enqueue(`\0source-batch\0${key}`, async () => {
+    const stored = committedBatches.get(key);
+    if (stored) return stored;
+    const result = await commitSourceBatch(fullPath, batch, log, onWrite);
+    if (result.ok) {
+      committedBatches.set(key, result);
+      while (committedBatches.size > MAX_REPLAYS) committedBatches.delete(committedBatches.keys().next().value!);
+    }
+    return result;
+  });
+}
+
 /** All identity is planted in memory after the revision check, before any edit.
  * Existing text-splice patchers can reparse freely: the markers travel with the
  * actual elements through moves/reorders/wraps, including identical siblings.
  * No marker-bearing string is ever handed to the file store or a caller.
  */
-export async function commitSourceBatch(fullPath: string, batch: SourceBatch, log: (message: string) => void, onWrite?: (file: string) => void): Promise<SourceBatchResult> {
+async function commitSourceBatch(fullPath: string, batch: SourceBatch, log: (message: string) => void, onWrite?: (file: string) => void): Promise<SourceBatchResult> {
   let result: SourceBatchResult | undefined;
   const committed = await commitSource(fullPath, (original) => {
     const revision = sourceRevision(original);

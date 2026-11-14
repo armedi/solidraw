@@ -113,7 +113,7 @@ export class CanvasBatch {
     if (!source?.revision || !source.tag) throw new Error(`No revision-scoped source locator for ${handle}`);
     let batch = this.files.get(source.file);
     if (!batch) {
-      batch = { file: source.file, revision: source.revision, elements: {}, operations: [] };
+      batch = { batchId: crypto.randomUUID(), file: source.file, revision: source.revision, elements: {}, operations: [] };
       this.files.set(source.file, batch);
       // Include all visible locators so the receipt covers every pending edit
       // made before HMR, not just the elements changed by this flush.

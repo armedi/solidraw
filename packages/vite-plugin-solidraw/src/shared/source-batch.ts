@@ -14,6 +14,9 @@ export type SourceOperation =
   | { method: "wrapJsxChildrenInGroup"; parent: string; children: string[]; props: SourceProps; as: string };
 
 export type SourceBatch = {
+  /** Client-generated; the server returns its stored result when the same
+   * batch is sent again (a retry after a lost response), never applying it twice. */
+  batchId: string;
   file: string;
   revision: string;
   elements: Record<string, SourceLocator>;
