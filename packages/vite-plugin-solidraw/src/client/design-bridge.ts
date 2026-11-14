@@ -32,13 +32,14 @@ export class SourceBatchUnavailable extends Error {}
  * lost, so an absent answer must be distinguishable from a refusal. A response
  * the server did send is authoritative even when it is an error.
  */
-export async function applySourceBatch(batch: SourceBatch): Promise<SourceBatchResult> {
+export async function applySourceBatch(batch: SourceBatch, signal?: AbortSignal): Promise<SourceBatchResult> {
   let res: Response;
   try {
     res = await fetch(`${apiBase}/applySourceBatch`, {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify(batch),
+      signal,
     });
   } catch (e) {
     throw new SourceBatchUnavailable(e instanceof Error ? e.message : String(e));

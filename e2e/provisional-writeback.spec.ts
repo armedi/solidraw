@@ -33,9 +33,32 @@ async function holdBatches(page: Page, hold = 1) {
   await page.route("**/__solidraw/api/applySourceBatch", async (route) => {
     state.requests++;
     if (state.requests <= hold) await gate;
-    await route.continue();
+    await route.continue().catch(() => {});
   });
   return { release, count: () => state.requests };
+}
+
+/**
+ * Commit the held insert on the server, but keep the answer until `reply()`.
+ * This is the HMR-before-receipt window the reviewer used.
+ */
+async function commitThenHold(page: Page) {
+  let commit!: () => void;
+  let reply!: () => void;
+  const gate = new Promise<void>((resolve) => (commit = resolve));
+  const answer = new Promise<void>((resolve) => (reply = resolve));
+  const state = { requests: 0 };
+  await page.route("**/__solidraw/api/applySourceBatch", async (route) => {
+    if (++state.requests === 1) {
+      await gate;
+      const response = await route.fetch();
+      await answer;
+      await route.fulfill({ response });
+      return;
+    }
+    await route.continue().catch(() => {});
+  });
+  return { commit, reply, count: () => state.requests };
 }
 
 async function dragScreen(page: Page, from: { x: number; y: number }, to: { x: number; y: number }) {
@@ -80,6 +103,32 @@ function selectAndFocus(page: Page, id: string) {
     ed.select(id);
     ed.focus();
   }, id);
+}
+
+async function moveShape(page: Page, id: string, dx: number) {
+  await selectAndFocus(page, id);
+  await page.waitForTimeout(300);
+  const center = await page.evaluate((id) => {
+    const ed = (window as any).__solidrawEditor;
+    const b = ed.getShapePageBounds(id);
+    return ed.pageToScreen({ x: b.x + b.w / 2, y: b.y + b.h / 2 });
+  }, id);
+  await dragOnCanvas(page, center, { x: center.x + dx, y: center.y });
+  return page.evaluate((id) => (window as any).__solidrawEditor.getShape(id).x as number, id);
+}
+
+/** Bindings of the live arrow (the fixture arrow can be re-created by HMR). */
+async function liveArrowBindings(page: Page) {
+  return page.evaluate(() => {
+    const ed = (window as any).__solidrawEditor;
+    const arrow = ed.getCurrentPageShapes().find((s: any) => s.type === "arrow");
+    if (!arrow) return [];
+    return ed.getBindingsFromShape(arrow.id, "arrow").map((b: any) => ({
+      term: b.props.terminal as "start" | "end",
+      target: String(b.toId),
+      key: (ed.getShape(b.toId)?.meta?.solidrawKey as string | undefined) ?? null,
+    }));
+  });
 }
 
 test("deleting a shape while its insert is in flight removes it from source after adoption", async ({ page }) => {
@@ -339,6 +388,7 @@ test("resizing, restyling and labelling a provisional shape are all written afte
   expect(rect).toContain('text="Queued label"');
   const after = await geoNear(page, desired.x);
   expect(after).toMatchObject({ w: desired.w, h: desired.h, color: "red" });
+  expect(after?.text).toContain("Queued label");
   await expect(page.getByTestId("scene-error")).toHaveCount(0);
 });
 
@@ -428,4 +478,257 @@ test("a z-order choice made while a shape is provisional is written after adopti
   expect(first.type).toBe("geo");
   expect(first.x).not.toBe(100);
   await expect(page.getByTestId("scene-error")).toHaveCount(0);
+});
+
+test("a free arrow endpoint edited while its insert is in flight is replayed", async ({ page }) => {
+  save(FILE, ONE_GEO);
+  await openEditor(page, { pageName: "Diagrams" });
+  await expectEditorSyncIdle(page, { ms: 300 });
+
+  const hold = await holdBatches(page);
+  const id = await page.evaluate(() => {
+    const ed = (window as any).__solidrawEditor;
+    ed.createShape({ id: "shape:arrow-review", type: "arrow", x: 350, y: 100, props: { start: { x: 0, y: 0 }, end: { x: 200, y: 0 } } });
+    ed.setCamera({ x: 0, y: 0, z: 1 });
+    return "shape:arrow-review" as string;
+  });
+  await expect.poll(hold.count).toBeGreaterThan(0);
+
+  const before = await page.evaluate((id) => (window as any).__solidrawEditor.getShape(id).props.end, id);
+  const from = await page.evaluate((id) => {
+    const ed = (window as any).__solidrawEditor;
+    ed.setCurrentTool("select");
+    ed.select(id);
+    ed.focus();
+    const handle = ed.getShapeHandles(ed.getShape(id)).find((h: any) => h.id === "end");
+    return ed.pageToScreen(ed.getShapePageTransform(id).applyToPoint(handle));
+  }, id);
+  await page.waitForTimeout(300);
+  await dragOnCanvas(page, from, { x: from.x + 80, y: from.y + 100 });
+  const desired = await page.evaluate((id) => (window as any).__solidrawEditor.getShape(id).props.end, id);
+  expect(desired).not.toEqual(before);
+
+  hold.release();
+  await expectEditorSyncIdle(page, { ms: 600 });
+
+  const x = Math.round(desired.x * 100) / 100;
+  const y = Math.round(desired.y * 100) / 100;
+  expect(read(FILE)).toMatch(new RegExp(`<arrow[^>]*end=\\{\\{\\s*x:\\s*${x},\\s*y:\\s*${y}\\s*\\}\\}`));
+  expect(await page.evaluate(() => {
+    const ed = (window as any).__solidrawEditor;
+    return ed.getCurrentPageShapes().find((s: any) => s.type === "arrow").props.end;
+  })).toEqual(desired);
+  await expect(page.getByTestId("scene-error")).toHaveCount(0);
+});
+
+test("a newer drag on the canonical shape wins over an earlier provisional drag", async ({ page }) => {
+  save(FILE, ONE_GEO);
+  await openEditor(page, { pageName: "Diagrams" });
+  await expectEditorSyncIdle(page, { ms: 300 });
+
+  const gate = await commitThenHold(page);
+  const { id } = await createRect(page);
+  await expect.poll(gate.count).toBe(1);
+  const older = await moveShape(page, id, 55);
+
+  gate.commit();
+  const canonical = async () => {
+    await expect
+      .poll(
+        () =>
+          page.evaluate((id) => {
+            const ed = (window as any).__solidrawEditor;
+            return ed.getCurrentPageShapes().find((s: any) => s.id !== id && s.meta?.solidrawKey && s.type === "geo" && s.x !== 100)?.id ?? "";
+          }, id),
+        { timeout: 10_000 },
+      )
+      .not.toBe("");
+    return page.evaluate((id) => {
+      const ed = (window as any).__solidrawEditor;
+      return ed.getCurrentPageShapes().find((s: any) => s.id !== id && s.meta?.solidrawKey && s.type === "geo" && s.x !== 100)!.id as string;
+    }, id);
+  };
+  const desired = await moveShape(page, await canonical(), 120);
+  gate.reply();
+  await expectEditorSyncIdle(page, { ms: 600 });
+
+  expect(desired).toBeGreaterThan(older + 1);
+  expect(read(FILE)).toContain(`x={${Math.round(desired * 100) / 100}}`);
+  await expect(page.getByTestId("scene-error")).toHaveCount(0);
+});
+
+test("a child drawn into a provisional frame survives the frame's canonical adoption", async ({ page }) => {
+  save(FILE, ONE_GEO);
+  await openEditor(page, { pageName: "Diagrams" });
+  await expectEditorSyncIdle(page, { ms: 300 });
+
+  const gate = await commitThenHold(page);
+  await page.evaluate(() => {
+    const ed = (window as any).__solidrawEditor;
+    ed.createShape({ id: "shape:frame-review", type: "frame", x: 350, y: 100, props: { w: 400, h: 300 } });
+    ed.zoomToFit({ animation: { duration: 0 } });
+  });
+  await expect.poll(gate.count).toBeGreaterThan(0);
+  const at = await page.evaluate(() => {
+    const ed = (window as any).__solidrawEditor;
+    return ed.pageToScreen({ x: 430, y: 180 });
+  });
+  const { id: child } = await createRect(page, at);
+  expect(await page.evaluate((id) => String((window as any).__solidrawEditor.getShape(id).parentId), child)).toBe("shape:frame-review");
+
+  gate.commit();
+  await expect
+    .poll(() => page.evaluate(() => (window as any).__solidrawEditor.getCurrentPageShapes().filter((s: any) => s.type === "frame" && s.meta.solidrawKey).length), { timeout: 10_000 })
+    .toBe(1);
+  gate.reply();
+  await expectEditorSyncIdle(page, { ms: 600 });
+
+  const src = expectParses(FILE);
+  expect(src).toMatch(/<frame[\s\S]*<rect[\s\S]*<\/frame>/);
+  const canvas = await page.evaluate(() => {
+    const ed = (window as any).__solidrawEditor;
+    const frame = ed.getCurrentPageShapes().find((s: any) => s.type === "frame" && s.meta.solidrawKey);
+    const geo = ed.getCurrentPageShapes().find((s: any) => s.type === "geo" && s.meta.solidrawKey && s.meta.solidrawKey !== "pages/diagrams.tsx#0");
+    return { parent: geo ? String(geo.parentId) : null, frameId: frame?.id ?? null };
+  });
+  expect(canvas.frameId).toBeTruthy();
+  expect(canvas.parent).toBe(canvas.frameId);
+  await expect(page.getByTestId("scene-error")).toHaveCount(0);
+});
+
+test("a binding made while the receipt is held survives HMR creating the canonical target first", async ({ page }) => {
+  save(FILE, fixture(`<arrow x={100} y={100} start={{x:0,y:0}} end={{x:200,y:0}} />`));
+  await openEditor(page, { pageName: "Diagrams" });
+  await expectEditorSyncIdle(page, { ms: 300 });
+
+  const gate = await commitThenHold(page);
+  const { id: targetId } = await createRect(page);
+  await expect.poll(gate.count).toBeGreaterThan(0);
+
+  const points = await page.evaluate((targetId) => {
+    const ed = (window as any).__solidrawEditor;
+    const arrow = ed.getCurrentPageShapes().find((s: any) => s.type === "arrow");
+    ed.setCurrentTool("select");
+    ed.select(arrow.id);
+    ed.focus();
+    const handle = ed.getShapeHandles(arrow.id).find((h: any) => h.id === "end");
+    const b = ed.getShapePageBounds(targetId);
+    return { from: ed.pageToScreen(ed.getShapePageTransform(arrow.id).applyToPoint(handle)), to: ed.pageToScreen({ x: b.x + b.w / 2, y: b.y + b.h / 2 }) };
+  }, targetId);
+  await page.waitForTimeout(300);
+  await dragOnCanvas(page, points.from, points.to);
+  expect(await liveArrowBindings(page)).toEqual([{ term: "end", target: targetId, key: null }]);
+
+  gate.commit();
+  await expect
+    .poll(() => page.evaluate((id) => (window as any).__solidrawEditor.getCurrentPageShapes().filter((s: any) => s.id !== id && s.type === "geo" && s.meta.solidrawKey).length, targetId), { timeout: 10_000 })
+    .toBe(1);
+  gate.reply();
+  await expectEditorSyncIdle(page, { ms: 600 });
+
+  expect(read(FILE)).toMatch(/<arrow[^>]*end=\{\w+\}/);
+  const bindings = await liveArrowBindings(page);
+  expect(bindings).toHaveLength(1);
+  expect(bindings[0]!.term).toBe("end");
+  expect(bindings[0]!.key).toMatch(/^pages\/diagrams\.tsx#\d+$/);
+  await expect(page.getByTestId("scene-error")).toHaveCount(0);
+});
+
+test("a deferred z-order keeps the surviving relative order after an unrelated sibling is deleted", async ({ page }) => {
+  const hmr = await delayHmr(page);
+  save(FILE, fixture(`<geo x={100} y={100} w={100} h={60}/><geo x={250} y={100} w={100} h={60}/><geo x={400} y={100} w={100} h={60}/>`));
+  await openEditor(page, { pageName: "Diagrams" });
+  await expectEditorSyncIdle(page, { ms: 300 });
+  hmr.hold();
+
+  const hold = await holdBatches(page);
+  const { id } = await createRect(page);
+  await expect.poll(hold.count).toBeGreaterThan(0);
+  await selectAndFocus(page, id);
+  await page.getByRole("application", { name: "tldraw" }).press("[");
+  await expect
+    .poll(() =>
+      page.evaluate(() => {
+        const ed = (window as any).__solidrawEditor;
+        return ed.getCurrentPageShapes().sort((a: any, b: any) => (a.index < b.index ? -1 : 1))[0]?.id as string;
+      }),
+    )
+    .toBe(id);
+  const middle = await page.evaluate(() => {
+    const ed = (window as any).__solidrawEditor;
+    return ed.getCurrentPageShapes().find((s: any) => s.x === 250)!.id as string;
+  });
+  await selectAndFocus(page, middle);
+  await page.keyboard.press("Delete");
+  await expect.poll(() => page.evaluate((id) => !!(window as any).__solidrawEditor.getShape(id), middle)).toBe(false);
+
+  hold.release();
+  await expect.poll(() => read(FILE)).toContain("<rect");
+  hmr.release();
+  await expectEditorSyncIdle(page, { ms: 600 });
+
+  const src = expectParses(FILE);
+  expect(src).not.toMatch(/x=\{250\}/);
+  const layout = [...src.matchAll(/<(rect|geo)\b[^>]*\bx=\{([\d.]+)\}/g)].map((m) => `${m[1]}@${m[2]}`);
+  expect(layout[0]).toMatch(/^rect@/);
+  expect(layout.slice(1)).toEqual(["geo@100", "geo@400"]);
+  await expect(page.getByTestId("scene-error")).toHaveCount(0);
+});
+
+test("deleting then undoing a provisional shape keeps the restored element", async ({ page }) => {
+  save(FILE, ONE_GEO);
+  await openEditor(page, { pageName: "Diagrams" });
+  await expectEditorSyncIdle(page, { ms: 300 });
+
+  const hold = await holdBatches(page);
+  const { id } = await createRect(page);
+  await expect.poll(hold.count).toBeGreaterThan(0);
+  await selectAndFocus(page, id);
+  await page.keyboard.press("Delete");
+  await expect.poll(() => page.evaluate((id) => !!(window as any).__solidrawEditor.getShape(id), id)).toBe(false);
+  await page.keyboard.press("ControlOrMeta+z");
+  await expect.poll(() => page.evaluate((id) => !!(window as any).__solidrawEditor.getShape(id), id)).toBe(true);
+
+  hold.release();
+  await expectEditorSyncIdle(page, { ms: 600 });
+
+  const src = expectParses(FILE);
+  expect(src.match(/<rect\b/g)?.length ?? 0).toBe(1);
+  expect(src.match(/<geo\b/g)?.length ?? 0).toBe(1);
+  const geos = Object.values(await shapes(page)).filter((s) => s.type === "geo");
+  expect(geos).toHaveLength(2);
+  expect(geos.some((s) => s.x !== 100)).toBe(true);
+  await expect(page.getByTestId("scene-error")).toHaveCount(0);
+});
+
+test("an unanswered insert is bounded by the deadline and refused visibly", async ({ page }) => {
+  save(FILE, ONE_GEO);
+  await openEditor(page, { pageName: "Diagrams" });
+  await expectEditorSyncIdle(page, { ms: 300 });
+
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => (release = resolve));
+  const state = { requests: 0 };
+  await page.route("**/__solidraw/api/applySourceBatch", async (route) => {
+    state.requests++;
+    await gate;
+    await route.continue().catch(() => {});
+  });
+
+  const { id } = await createRect(page);
+  await expect.poll(() => state.requests).toBeGreaterThan(0);
+  await page.waitForTimeout(7000);
+
+  const status = await page.evaluate(() => ({
+    flushing: (window as any).__solidrawCanvasSyncFlushing?.() ?? false,
+    pending: (window as any).__solidrawPendingProvisionals?.() ?? 0,
+  }));
+  const banner = await page.getByTestId("scene-error").allTextContents();
+  expect(status).toEqual({ flushing: false, pending: 0 });
+  expect(banner.join(" ")).toContain("may already have been applied");
+  expect(read(FILE)).toBe(ONE_GEO);
+
+  release();
+  await expectEditorSyncIdle(page, { timeout: 20_000, ms: 300 });
+  expect(await page.evaluate((id) => !!(window as any).__solidrawEditor.getShape(id), id)).toBe(false);
 });

@@ -35,9 +35,14 @@ export class CanvasBatchWriter {
     try {
       // Gate on the revision the renderer has applied, not on every shape's
       // meta: an undone shape keeps the meta of the revision it was undone to
-      // and is translated through our exact receipts instead.
+      // and is translated through our exact receipts instead. A scene that has
+      // already moved past this revision through our own writes is safe too:
+      // the server rebases the batch along the same recorded history.
+      const root = { stableId: "__root__", line: 0, column: 0, tag: "__root__" };
       while (Date.now() < deadline) {
-        if (appliedSourceRevision(file) === revision) return true;
+        const applied = appliedSourceRevision(file);
+        if (applied === revision) return true;
+        if (applied && this.translate(file, revision, applied, root)) return true;
         await new Promise((resolve) => setTimeout(resolve, 50));
       }
       return false;
@@ -48,22 +53,39 @@ export class CanvasBatchWriter {
 
   /**
    * Send one batch. The batch id makes a replay return the first committed
-   * result, so a lost answer is retried with the same id instead of being
-   * treated as a refusal (which would discard a committed insert's locator and
-   * every edit queued against it). A definitive answer is never retried.
+   * result, so a lost or timed-out answer is retried with the same id instead
+   * of being treated as a refusal (which would discard a committed insert's
+   * locator and every edit queued against it). Each attempt is aborted at a
+   * share of the remaining overall deadline; a definitive answer is never
+   * retried. When the deadline runs out the caller gets a visible refusal that
+   * says the edit may already have been applied.
    */
   private async sendOnce(batch: SourceBatch, deadline: number): Promise<SourceBatchResult> {
-    for (let attempt = 0; ; attempt++) {
+    const remaining = () => Math.max(0, deadline - Date.now());
+    let detail = "no answer";
+    for (let attempt = 0; attempt < 3; attempt++) {
+      if (remaining() <= 0) break;
+      // A slow but live server gets the whole first window; only a lost
+      // answer (which fails immediately) leaves budget for a replay.
+      const budget = attempt === 0 ? remaining() : Math.max(250, Math.floor(remaining()));
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), Math.max(1, Math.min(budget, remaining())));
       try {
-        return await applySourceBatch(batch);
+        return await applySourceBatch(batch, controller.signal);
       } catch (e) {
-        if (!(e instanceof SourceBatchUnavailable) || attempt >= 2 || Date.now() >= deadline) {
-          const detail = e instanceof Error ? e.message : String(e);
-          return { ok: false, error: `Source edit refused: the dev server did not answer (${detail}). The edit may already have been applied.` };
+        if (!(e instanceof SourceBatchUnavailable)) {
+          return { ok: false, error: `Source edit refused: ${e instanceof Error ? e.message : String(e)}` };
         }
-        await new Promise((resolve) => setTimeout(resolve, 100 * (attempt + 1)));
+        detail = e.message;
+      } finally {
+        clearTimeout(timer);
       }
+      if (attempt < 2) await new Promise((resolve) => setTimeout(resolve, Math.min(100 * (attempt + 1), remaining())));
     }
+    return {
+      ok: false,
+      error: `Source edit refused: the dev server did not answer before the 6 second deadline (${detail}). The edit may already have been applied.`,
+    };
   }
 
   async send(batch: SourceBatch, rebased = false): Promise<SourceBatchResult> {
