@@ -291,7 +291,12 @@ export function DesignSurface({ options }: { options: SolidrawClientOptions }) {
     };
 
     let lastEntryRefreshTs = -1;
-    let entryIncrementalSuppressed = false;
+    // One entry refresh per pending update cycle. Several scene-changed events
+    // can arrive before Vite's afterUpdate (two quick writes): each used to
+    // begin a suppression while afterUpdate ended one, leaving incremental
+    // sync paused for good; and the last event's flags replaced the earlier
+    // ones, so the refresh the suppression was waiting for never ran.
+    let pendingEntryRefresh: { hot: boolean; order: boolean } | null = null;
     const runChildStructuralRefreshWhenIdle = () => {
       if (cancelled) return;
       const ed = win.__solidrawEditor as { inputs: { isPointing: boolean; isDragging: boolean }; getEditingShapeId: () => unknown } | undefined;
@@ -372,8 +377,12 @@ export function DesignSurface({ options }: { options: SolidrawClientOptions }) {
       if (entryRel && data.file === entryRel) {
         metrics.pendingEntryLoadTs = data.ts;
         if (data.entryHotRefresh || data.entryOrderRefresh) {
-          beginSuppressIncrementalSync();
-          entryIncrementalSuppressed = true;
+          if (!pendingEntryRefresh) {
+            beginSuppressIncrementalSync();
+            pendingEntryRefresh = { hot: false, order: false };
+          }
+          pendingEntryRefresh.hot ||= !!data.entryHotRefresh;
+          pendingEntryRefresh.order ||= !!data.entryOrderRefresh;
         }
       }
     });
@@ -405,11 +414,11 @@ export function DesignSurface({ options }: { options: SolidrawClientOptions }) {
         queueMicrotask(() => {
           try {
             const ts = metrics.pendingEntryLoadTs;
-            if (ts != null && metrics.pendingEntryHmr && metrics.entryHotRefresh) {
+            if (ts != null && metrics.pendingEntryHmr && pendingEntryRefresh?.hot) {
               applyEntrySceneRefresh(ts, false);
               return;
             }
-            if (ts != null && metrics.pendingEntryHmr && metrics.entryOrderRefresh) {
+            if (ts != null && metrics.pendingEntryHmr && pendingEntryRefresh?.order) {
               applyEntrySceneRefresh(ts, true);
               return;
             }
@@ -419,9 +428,9 @@ export function DesignSurface({ options }: { options: SolidrawClientOptions }) {
             metrics.pendingEntryHmr = false;
             metrics.entryHotRefresh = false;
             metrics.entryOrderRefresh = false;
-            if (entryIncrementalSuppressed) {
+            if (pendingEntryRefresh) {
               endSuppressIncrementalSync();
-              entryIncrementalSuppressed = false;
+              pendingEntryRefresh = null;
             }
           }
         });

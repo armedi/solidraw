@@ -1,7 +1,7 @@
 import { expect, test } from "@playwright/test";
 import path from "node:path";
 import { registerExampleIsolation } from "./example-isolation.ts";
-import { BADGE, openEditor, read, save } from "./helpers.ts";
+import { BADGE, delayHmr, openEditor, read, save } from "./helpers.ts";
 
 registerExampleIsolation();
 const FILE = path.resolve("examples/basic/pages/diagrams.tsx");
@@ -34,4 +34,30 @@ test("closely spaced child-module structural and prop writes reach the canvas", 
     expect(await (await page.request.post("/__solidraw/api/deleteJsxElement", { data: { file, stableId: insert.stableId, expectedTag: "geo" } })).json()).toMatchObject({ ok: true });
     await expect.poll(() => page.evaluate(() => (window as any).__solidrawEditor.getCurrentPageShapes().filter((s: any) => s.meta?.solidrawFile === "components/Badge.tsx").length), { timeout: 15_000 }).toBe(1);
   }
+});
+
+test("several page writes announced before their updates arrive: the canvas follows them and later writes", async ({ page }) => {
+  // Two structural writes and a prop write whose scene-changed events all
+  // arrive before Vite's updates do (held here; in use, writes close together).
+  // Each structural event suspends incremental sync until the entry refresh;
+  // that must happen once, and incremental sync must resume afterwards.
+  const hmr = await delayHmr(page);
+  save(FILE, `/** @solidraw-page-id solidraw-e2e000000000004 */
+export const name="Diagrams"; export default function DiagramsPage(){return <><geo x={20} y={10} w={140} h={70}/></>}`);
+  await openEditor(page, { pageName: "Diagrams" });
+  const geos = () => page.evaluate(() => (window as any).__solidrawEditor.getCurrentPageShapes().filter((s: any) => s.type === "geo").map((s: any) => s.x).sort((a: number, b: number) => a - b));
+  await expect.poll(geos).toEqual([20]);
+  const post = async (method: string, data: Record<string, unknown>) =>
+    expect(await (await page.request.post(`/__solidraw/api/${method}`, { data: { file: "pages/diagrams.tsx", ...data } })).json()).toMatchObject({ ok: true });
+  hmr.hold();
+  await post("insertJsxChild", { parentStableId: "__root__", tag: "geo", props: { x: 300, y: 10, w: 100, h: 70 } });
+  await post("insertJsxChild", { parentStableId: "__root__", tag: "geo", props: { x: 500, y: 10, w: 100, h: 70 } });
+  await post("patchJsxProps", { stableId: "0", expectedTag: "geo", props: { x: 40 } });
+  await page.waitForTimeout(400); // all three scene-changed events are in
+  expect(await geos()).toEqual([20]);
+  hmr.release();
+  await expect.poll(geos, { timeout: 15_000 }).toEqual([40, 300, 500]);
+  // Incremental sync resumed: a single later prop write reaches the canvas.
+  await post("patchJsxProps", { stableId: "0", expectedTag: "geo", props: { x: 60 } });
+  await expect.poll(geos, { timeout: 15_000 }).toEqual([60, 300, 500]);
 });
