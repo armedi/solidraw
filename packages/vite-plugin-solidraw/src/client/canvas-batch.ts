@@ -53,6 +53,7 @@ export class CanvasBatchWriter {
     // must not publish a revision ahead of the canvas locators. Wait for the
     // full scene to adopt that revision before sending the normalized batch.
     if (rebased && !await this.waitForScene(batch.file, batch.revision, deadline)) return timeout;
+    const refusedRebases = new Set<string>();
     for (;;) {
       const result = await applySourceBatch(batch);
       if (result.ok) {
@@ -66,12 +67,17 @@ export class CanvasBatchWriter {
         return result;
       }
       if (!result.conflict || !result.revision) return result;
+      // The server could not rebase from this revision onto result.revision.
+      refusedRebases.add(`${batch.revision}>${result.revision}`);
       if (!await this.waitForScene(batch.file, result.revision, deadline)) return timeout;
       // A sequence of our own writes has a proof of identity for every element.
-      // Follow that proof, including elements deleted locally while HMR lagged.
+      // Follow that proof as far as it goes, including elements deleted
+      // locally while HMR lagged; the server rebases what remains, if it can.
       let revision = batch.revision;
       let elements = { ...batch.elements };
-      while (revision !== result.revision) {
+      const visited = new Set<string>();
+      while (revision !== result.revision && !visited.has(revision)) {
+        visited.add(revision);
         const receipt = this.receipts.get(`${batch.file}#${revision}`);
         if (!receipt || receipt.revision === revision) break;
         const next: typeof elements = {};
@@ -86,13 +92,13 @@ export class CanvasBatchWriter {
         }
         elements = next; revision = receipt.revision;
       }
-      if (revision !== result.revision) {
-        // An external editor may have reordered identical siblings. A surviving
-        // canvas id (renderer reuse) is not proof of source identity. Refuse
-        // rather than transplant the edit onto a plausible-looking element.
+      if (revision !== result.revision && refusedRebases.has(`${revision}>${result.revision}`)) {
+        // A write we did not make touched an element this edit names (or made
+        // it ambiguous). A surviving canvas id (renderer reuse) is not proof
+        // of source identity: refuse rather than transplant the edit.
         return { ok: false, error: "Source changed outside this canvas; the edit was refused because element identity could not be established. The canvas has been restored to source." };
       }
-      batch = { ...batch, revision: result.revision, elements };
+      batch = { ...batch, revision, elements };
       if (Date.now() >= deadline) return { ok: false, conflict: true, error: "Source kept changing while retrying the edit (6 second limit)" };
     }
   }

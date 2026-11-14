@@ -10,7 +10,7 @@ import { patchJsxAttribute } from "./patch-jsx.ts";
 import { ensureRefOnElement, patchArrowTerminal } from "./ref-jsx.ts";
 import { deleteJsxElement, insertJsxChild, moveJsxToParent, reorderJsxChildrenByKeys, restoreJsxElement, unwrapJsxGroup, wrapJsxChildrenInGroup } from "./jsx-structure.ts";
 import { sceneRootJsxNode, SCENE_ROOT_STABLE_ID } from "./scene-root.ts";
-import { sourceRevision } from "./source-revision.ts";
+import { recallSource, rememberSource, sourceRevision } from "./source-revision.ts";
 
 const containers = new Set(["frame", "group"]);
 export function expectSourceTag(source: string, locator: { stableId?: string; line?: number; column?: number }, expected?: string, role: "layout" | "container" | "arrow" | "ref" | "group" = "layout") {
@@ -41,6 +41,98 @@ function locator(node: t.JSXElement, stableId: string): SourceLocator {
   return { stableId, line: node.loc!.start.line, column: node.loc!.start.column, tag: jsxTagName(node as never)! };
 }
 
+/** Handles an operation names; every other element in a batch is context. */
+function referencedHandles(batch: SourceBatch): Set<string> {
+  const out = new Set<string>();
+  for (const op of batch.operations) {
+    if ("target" in op) out.add(op.target);
+    if ("parent" in op) out.add(op.parent);
+    if ("children" in op) for (const c of op.children) out.add(c);
+    if (op.method === "patchArrowTerminal" && typeof op.value !== "string") out.add(op.value.ref);
+  }
+  return out;
+}
+
+/** [start, end) of every JSX tag token (opening/closing element or fragment). */
+function tagTokens(source: string): Array<[number, number]> {
+  const parsed = parseAst(source);
+  if (parsed.error) throw new Error(parsed.error);
+  const out: Array<[number, number]> = [];
+  const kinds = new Set(["JSXOpeningElement", "JSXClosingElement", "JSXOpeningFragment", "JSXClosingFragment"]);
+  const walk = (node: unknown) => {
+    if (!node || typeof node !== "object") return;
+    if (Array.isArray(node)) { for (const n of node) walk(n); return; }
+    const n = node as { type?: string; start?: number; end?: number } & Record<string, unknown>;
+    if (n.type && kinds.has(n.type) && n.start != null && n.end != null) out.push([n.start, n.end]);
+    for (const [key, value] of Object.entries(n)) if (key !== "loc" && key !== "tokens" && key !== "comments") walk(value);
+  };
+  walk(parsed.ast);
+  return out;
+}
+const insideToken = (tokens: Array<[number, number]>, at: number) => tokens.some(([start, end]) => start < at && at < end);
+
+type Accounts = { starts: number[]; length: number };
+/**
+ * Every minimal single-span account of how `before` became `after`: the span
+ * [p, p + length) of `before` was replaced. Normally there is one; next to
+ * repeated text there are several (deleting one of two identical siblings can
+ * be told as deleting either). Accounts that cut through a tag are artifacts of
+ * byte-level matching and are ignored unless no other account exists.
+ */
+function spanAccounts(before: string, after: string): Accounts {
+  const n = Math.min(before.length, after.length);
+  let prefix = 0, suffix = 0;
+  while (prefix < n && before[prefix] === after[prefix]) prefix++;
+  while (suffix < n && before[before.length - 1 - suffix] === after[after.length - 1 - suffix]) suffix++;
+  if (prefix + suffix <= n) return { starts: [prefix], length: before.length - prefix - suffix };
+  const length = Math.max(0, before.length - after.length), afterLength = Math.max(0, after.length - before.length);
+  const all: number[] = [];
+  for (let p = Math.max(0, before.length - length - suffix); p <= Math.min(prefix, before.length - length); p++) all.push(p);
+  const tokensBefore = tagTokens(before), tokensAfter = tagTokens(after);
+  const clean = all.filter((p) => !insideToken(tokensBefore, p) && !insideToken(tokensBefore, p + length) &&
+    !insideToken(tokensAfter, p) && !insideToken(tokensAfter, p + afterLength));
+  return { starts: clean.length ? clean : all, length };
+}
+
+/** Offset in `after` of an element of `before` that no account touches and all
+ * accounts place alike: before every span (same offset), after every span
+ * (shifted by the length change), or enclosing every span with both of its
+ * tags untouched (same offset). Otherwise its identity is not established. */
+function mapElement(node: t.JSXElement, accounts: Accounts, delta: number): number | undefined {
+  const first = Math.min(...accounts.starts), last = Math.max(...accounts.starts) + accounts.length;
+  const start = node.start!, end = node.end!, closing = node.closingElement;
+  if (end <= first) return start;
+  if (start >= last) return start + delta;
+  if (closing && node.openingElement.end! <= first && closing.start! >= last) return start;
+  return undefined;
+}
+
+/**
+ * Rebase a batch's locators from the revision they were read from onto the
+ * current source, across a write the client did not make (an editor save, a
+ * conversion, undo or redo). Identity is positional and exact (mapElement), so
+ * identical siblings next to an edit stay ambiguous. Context
+ * elements that do not map are dropped; a referenced one makes this a conflict.
+ */
+function rebaseLocators(batch: SourceBatch, before: string, current: string): SourceBatch["elements"] | undefined {
+  const old = new Map<string, t.JSXElement[]>();
+  for (const { node, id } of nodes(before)) old.set(id, [...(old.get(id) ?? []), node]);
+  const byStart = new Map(nodes(current).map((entry) => [entry.node.start!, entry]));
+  const accounts = spanAccounts(before, current), delta = current.length - before.length;
+  const referenced = referencedHandles(batch);
+  const out: SourceBatch["elements"] = {};
+  for (const [handle, loc] of Object.entries(batch.elements)) {
+    if (loc.stableId === SCENE_ROOT_STABLE_ID) { out[handle] = loc; continue; }
+    const candidates = old.get(loc.stableId) ?? [];
+    const node = candidates.length === 1 && jsxTagName(candidates[0] as never) === loc.tag ? candidates[0] : undefined;
+    const at = node ? mapElement(node, accounts, delta) : undefined;
+    const found = at == null ? undefined : byStart.get(at);
+    if (found && jsxTagName(found.node as never) === loc.tag) out[handle] = locator(found.node, found.id);
+    else if (referenced.has(handle)) return undefined;
+  }
+  return out;
+}
+
 /** All identity is planted in memory after the revision check, before any edit.
  * Existing text-splice patchers can reparse freely: the markers travel with the
  * actual elements through moves/reorders/wraps, including identical siblings.
@@ -50,11 +142,16 @@ export async function commitSourceBatch(fullPath: string, batch: SourceBatch, lo
   let result: SourceBatchResult | undefined;
   const committed = await commitSource(fullPath, (original) => {
     const revision = sourceRevision(original);
-    if (batch.revision !== revision) {
-      result = { ok: false, conflict: true, revision, error: "Source revision changed; wait for the scene to catch up" };
-      return { ok: false, error: result.error };
-    }
     try {
+      if (batch.revision !== revision) {
+        const before = recallSource(batch.revision);
+        const elements = before == null ? undefined : rebaseLocators(batch, before, original);
+        if (!elements) {
+          result = { ok: false, conflict: true, revision, error: "Source revision changed; wait for the scene to catch up" };
+          return { ok: false, error: result.error };
+        }
+        batch = { ...batch, elements };
+      }
       const marker = `data-solidraw-batch-${randomUUID().replaceAll("-", "")}`;
       if (original.includes(marker)) throw new Error("Batch marker collision");
       const parsedOriginal = parseAst(original);
@@ -199,7 +296,7 @@ export async function commitSourceBatch(fullPath: string, batch: SourceBatch, lo
         const found = final.find(({ id }) => identitiesById.get(id) === identity);
         locators[handle] = found ? locator(found.node, found.id) : null;
       }
-      result = { ok: true, revision: sourceRevision(content), written: content !== original, locators, removed };
+      result = { ok: true, revision: rememberSource(content), written: content !== original, locators, removed };
       return { ok: true, content };
     } catch (e) {
       return { ok: false, error: e instanceof Error ? e.message : String(e), locked: (e as { locked?: boolean }).locked };

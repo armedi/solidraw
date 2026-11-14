@@ -659,7 +659,10 @@ export function reconcile(reason = "manual", opts?: ReconcileOptions): Reconcile
   emitStats(stats, reason);
   for (const [id, receipt] of sourceReceipts) {
     const shape = editor.getShape(id);
-    if (!shape || shapeSources.get(id)?.revision === receipt.after) sourceReceipts.delete(id);
+    // Used, or overtaken by another revision (revisions are content hashes, so
+    // a stale receipt must not wait for its `before` content to come back).
+    const revision = shapeSources.get(id)?.revision;
+    if (!shape || revision !== receipt.before) sourceReceipts.delete(id);
   }
   return stats;
 }

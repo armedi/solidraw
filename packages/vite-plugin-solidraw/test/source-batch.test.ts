@@ -1,9 +1,9 @@
 import { mkdtempSync, readFileSync, writeFileSync, rmSync } from "node:fs";
 import path from "node:path";
-import { afterEach, beforeEach, expect, test } from "vitest";
+import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { api, type ApiContext } from "../src/server/api.ts";
 import { computeStructuralIds, jsxTagName } from "../src/server/ids.ts";
-import { parseModule } from "../src/server/source-tag.ts";
+import { parseModule, tagLayoutElements } from "../src/server/source-tag.ts";
 import { sourceRevision } from "../src/server/source-revision.ts";
 import type { SourceBatch, SourceLocator, SourceOperation } from "../src/shared/source-batch.ts";
 
@@ -136,4 +136,79 @@ test("a wrong client tag refuses, and legacy callers work without a revision but
   expect(read()).toBe(original);
   expect(await api.patchJsxProps(ctx, { file, stableId: "1", props: { x: 8 } })).toMatchObject({ ok: true });
   expect(read()).toBe(original.replace("<geo />", "<geo x={8} />"));
+});
+
+describe("a batch read from an older served revision", () => {
+  // The client's locators come from the module Vite served; tagLayoutElements is
+  // that transform. Then something the canvas did not do rewrites the file.
+  function served(jsx: string) {
+    const original = setup(jsx);
+    tagLayoutElements(original, file);
+    return { original, revision: sourceRevision(original), refs: { ...elements(original), root: { stableId: "__root__", line: 0, column: 0, tag: "__root__" } } };
+  }
+  const external = (from: string, to: string) => writeFileSync(full, read().replace(from, to));
+
+  test("is rebased exactly across an edit elsewhere, before or after the target", async () => {
+    const { revision, refs } = served(`<geo x={0} /><mermaid x={1}>{"a"}</mermaid><group x={5}><geo x={1} /></group><text text="T" />`);
+    external(`<mermaid x={1}>{"a"}</mermaid>`, `<group x={1}>\n  <geo />\n  <text text="from the diagram" />\n</group>`);
+    const r = await batch([
+      { method: "patchJsxProps", target: "0", props: { y: 60 } },
+      { method: "patchJsxProps", target: "2.0", props: { x: 70 } },
+      { method: "patchJsxProps", target: "3", props: { x: 80 } },
+    ], { revision, elements: refs });
+    expect(r).toMatchObject({ ok: true, locators: { "0": { stableId: "0", tag: "geo" }, "2.0": { stableId: "2.0", tag: "geo" }, "3": { stableId: "3", tag: "text" } } });
+    expect(read()).toContain(`<geo x={0} y={60} /><group x={1}>`);
+    expect(read()).toContain(`<group x={5}><geo x={70} /></group><text text="T" x={80} />`);
+    expect(read()).toContain(`<text text="from the diagram" />`);
+    if (r.ok) expect(r.locators).not.toHaveProperty("1"); // the replaced element maps to nothing
+  });
+
+  test("is rebased onto a container whose children changed, when both of its tags are untouched", async () => {
+    const { revision, refs } = served(`<group x={5}><text text="A" /></group>`);
+    external(`<text text="A" />`, `<text text="B" />`);
+    expect(await batch([{ method: "insertJsxChild", parent: "0", tag: "geo", props: { x: 3 }, as: "new" }], { revision, elements: refs })).toMatchObject({ ok: true });
+    expect(read()).toMatch(/<group x=\{5\}><text text="B" \/>\s*<geo x=\{3\} \/>\s*<\/group>/);
+  });
+
+  test("conflicts, writing nothing, when the edit touched the target", async () => {
+    const { revision, refs } = served(`<geo x={1} w={140} /><geo x={2} />`);
+    external(`w={140}`, `w={160}`);
+    const before = read();
+    expect(await batch([{ method: "patchJsxProps", target: "0", props: { x: 9 } }], { revision, elements: refs })).toMatchObject({ ok: false, conflict: true, revision: sourceRevision(before) });
+    expect(read()).toBe(before);
+  });
+
+  test("conflicts when identical siblings make the mapping ambiguous", async () => {
+    const { revision, refs } = served(`<geo x={1} /><geo x={1} /><text text="T" />`);
+    external(`<geo x={1} /><geo x={1} />`, `<geo x={1} />`);
+    const before = read();
+    for (const target of ["0", "1"]) {
+      expect(await batch([{ method: "deleteJsxElement", target }], { revision, elements: refs })).toMatchObject({ ok: false, conflict: true });
+      expect(read()).toBe(before);
+    }
+    // The untouched element after the edit is still exact.
+    expect(await batch([{ method: "patchJsxProps", target: "2", props: { x: 4 } }], { revision, elements: refs })).toMatchObject({ ok: true });
+    expect(read()).toBe(before.replace(`<text text="T" />`, `<text text="T" x={4} />`));
+  });
+
+  test.each([
+    { name: "an identical copy inserted beside it", from: `<geo x={1} /><text text="T" />`, to: `<geo x={1} /><geo x={1} /><text text="T" />`, target: "0", ok: false },
+    { name: "a different element inserted beside it", from: `<geo x={1} /><text text="T" />`, to: `<geo x={1} /><line /><text text="T" />`, target: "0", ok: true },
+    { name: "a different element inserted, target after it", from: `<geo x={1} /><text text="T" />`, to: `<geo x={1} /><line /><text text="T" />`, target: "1", ok: true },
+  ])("with $name: rebased only when identity is exact", async ({ from, to, target, ok }) => {
+    const { revision, refs } = served(from);
+    external(from, to);
+    const before = read();
+    const r = await batch([{ method: "patchJsxProps", target, props: { y: 5 } }], { revision, elements: refs });
+    expect(r.ok).toBe(ok);
+    if (!ok) { expect(r).toMatchObject({ conflict: true }); expect(read()).toBe(before); return; }
+    const tag = target === "0" ? `<geo x={1} />` : `<text text="T" />`;
+    expect(read()).toBe(before.replace(tag, tag.replace(" />", " y={5} />")));
+  });
+
+  test("conflicts for a revision the server has not served", async () => {
+    const original = setup(`<geo />`);
+    expect(await batch([{ method: "patchJsxProps", target: "0", props: { x: 1 } }], { revision: sourceRevision("never served") })).toMatchObject({ ok: false, conflict: true });
+    expect(read()).toBe(original);
+  });
 });
