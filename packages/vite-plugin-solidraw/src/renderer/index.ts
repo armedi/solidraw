@@ -420,6 +420,12 @@ function flushBatch(reason: string) {
   }
 
   const matched = matchBatchEntries(insertedEntries, removedPool);
+  // A shape can back one node only. Reuse by key or content signature below
+  // may pick only a shape no live node owns: converted content has many
+  // identical <group>s, and reusing a group that already backs another node
+  // (for example the parent just created in this batch) reparents a shape to
+  // itself, which throws and leaves the canvas behind the source.
+  const owned = shapeIdsInTree();
   const keyToShapeId = new Map<string, TLShapeId>();
   for (const s of editor.getCurrentPageShapes()) {
     const key = s.meta?.solidrawKey;
@@ -452,19 +458,28 @@ function flushBatch(reason: string) {
         noteApplied(entry, node.shapeId);
       }
 
-      for (const entry of insertedEntries) {
+      // Parents before children. Solid inserts static children into their
+      // parent before the parent is attached, so in insertion order a child's
+      // parentKey still resolves to whatever shape held that key before the
+      // update. When a <mermaid> is replaced by a <group> at the same key, that
+      // is the diagram shape: the children were created under it, and replacing
+      // it with the group deleted them with it, leaving an empty group.
+      const depth = (node: SolidrawNode) => { let d = 0; for (let p = layoutParentNode(node); p; p = layoutParentNode(p)) d++; return d; };
+      const byDepth = insertedEntries.map((entry) => ({ entry, depth: depth(entry.node) })).sort((a, b) => a.depth - b.depth);
+      for (const { entry } of byDepth) {
         if (entry.node.shapeId) continue;
         const parentId = entry.parentKey ? keyToShapeId.get(entry.parentKey) ?? pageId : pageId;
         let reused = matched.get(entry);
+        if (reused && owned.has(reused)) reused = undefined;
         if (!reused) {
           const onCanvas = keyToShapeId.get(entry.key);
-          if (onCanvas) reused = onCanvas;
+          if (onCanvas && !owned.has(onCanvas)) reused = onCanvas;
         }
         if (!reused) {
           const sig = contentSignature(entry);
           const type = shapeTypeForElement(entry.node.type);
           for (const s of editor.getCurrentPageShapes()) {
-            if (s.type !== type || String(s.meta?.solidrawSig ?? "") !== sig) continue;
+            if (owned.has(s.id) || s.type !== type || String(s.meta?.solidrawSig ?? "") !== sig) continue;
             reused = s.id;
             const holdKey = String(s.meta?.solidrawKey ?? "");
             if (holdKey) removalHold.delete(holdKey);
@@ -488,6 +503,7 @@ function flushBatch(reason: string) {
         }
         keyToShapeId.set(entry.key, entry.node.shapeId!);
         noteApplied(entry, entry.node.shapeId);
+        owned.add(entry.node.shapeId!);
       }
 
       let reorderPageLevel = false;
