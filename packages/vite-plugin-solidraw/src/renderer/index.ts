@@ -432,6 +432,20 @@ function flushBatch(reason: string) {
     if (typeof key === "string" && key) keyToShapeId.set(key, s.id);
   }
 
+  // Reuse candidates come from maps built before this batch changed the store.
+  // Replacing a shape by another type (frame → group) deletes it with its
+  // descendants, so every candidate is checked live at the moment of use and
+  // the maps forget whatever such a replacement deleted.
+  const usable = (id: TLShapeId | undefined) => id && !owned.has(id) && editor.getShape(id) ? id : undefined;
+  const replace = (prev: TLShape, rec: ShapeRec) => {
+    const id = updateOrRecreateShape(editor, prev, rec);
+    if (id !== prev.id) {
+      for (const [key, shapeId] of keyToShapeId) if (!editor.getShape(shapeId)) keyToShapeId.delete(key);
+      for (const [key, held] of removalHold) if (!editor.getShape(held.shapeId)) removalHold.delete(key);
+    }
+    return id;
+  };
+
   applyScene(editor, () => {
     editor.run(() => {
       for (const node of propNodes) {
@@ -449,7 +463,7 @@ function flushBatch(reason: string) {
           !sameJson(cur.props, rec.props) || !sameJson(cur.meta, rec.meta) ||
           !reconcileTypesCompatible(prev.type, rec.type)
         ) {
-          const nextId = updateOrRecreateShape(editor, prev, rec as ShapeRec);
+          const nextId = replace(prev, rec as ShapeRec);
           node.shapeId = nextId;
           if (reconcileTypesCompatible(prev.type, rec.type)) stats.updated++;
           else stats.created++;
@@ -469,12 +483,7 @@ function flushBatch(reason: string) {
       for (const { entry } of byDepth) {
         if (entry.node.shapeId) continue;
         const parentId = entry.parentKey ? keyToShapeId.get(entry.parentKey) ?? pageId : pageId;
-        let reused = matched.get(entry);
-        if (reused && owned.has(reused)) reused = undefined;
-        if (!reused) {
-          const onCanvas = keyToShapeId.get(entry.key);
-          if (onCanvas && !owned.has(onCanvas)) reused = onCanvas;
-        }
+        let reused = usable(matched.get(entry)) ?? usable(keyToShapeId.get(entry.key));
         if (!reused) {
           const sig = contentSignature(entry);
           const type = shapeTypeForElement(entry.node.type);
@@ -491,7 +500,7 @@ function flushBatch(reason: string) {
           const prev = editor.getShape(reused)!;
           const rec = shapeRecord(entry, parentId, prev);
           if (prev.parentId !== parentId) editor.reparentShapes([prev.id], parentId);
-          entry.node.shapeId = updateOrRecreateShape(editor, prev, rec as ShapeRec);
+          entry.node.shapeId = replace(prev, rec as ShapeRec);
           stats.updated++;
         } else {
           const id = `shape:solidraw-${crypto.randomUUID()}` as TLShapeId;
