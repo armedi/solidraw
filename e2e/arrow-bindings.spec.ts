@@ -2,7 +2,7 @@ import { expect, test, type Page } from "@playwright/test";
 import { parse } from "@babel/parser";
 import path from "node:path";
 import { registerExampleIsolation } from "./example-isolation.ts";
-import { ARTIFACTS, dragOnCanvas, expectEditorSyncIdle, expectNoReload, focusTldrawApplication, openEditor, read, reloadEditor, save } from "./helpers.ts";
+import { ARTIFACTS, delayHmr, dragOnCanvas, expectEditorSyncIdle, expectNoReload, focusTldrawApplication, openEditor, read, reloadEditor, save } from "./helpers.ts";
 
 registerExampleIsolation();
 test.beforeEach(async ({ page }) => {
@@ -117,19 +117,6 @@ async function dragShape(page: Page, key: string, dx: number) {
   // point as a double-click (which enters tldraw text editing, not dragging).
   await page.waitForTimeout(600);
   const from = await center(page, id); await dragOnCanvas(page, from, { x: from.x + dx, y: from.y });
-}
-async function delayHmr(page: Page) {
-  let hold = false;
-  const messages: { send: (message: string | Buffer) => void; message: string | Buffer }[] = [];
-  await page.routeWebSocket("**", (ws) => {
-    const server = ws.connectToServer();
-    server.onMessage((message) => {
-      if (hold && typeof message === "string" && /"type":"(update|full-reload)"/.test(message)) { messages.push({ send: (m) => ws.send(m), message }); return; }
-      ws.send(message);
-    });
-    ws.onMessage((message) => server.send(message));
-  });
-  return { hold: () => { hold = true; }, release: () => { hold = false; for (const m of messages.splice(0)) m.send(m.message); } };
 }
 function conflictResponse(page: Page) {
   return page.waitForResponse(async (r) => r.url().endsWith("/applySourceBatch") && (await r.json()).conflict === true, { timeout: 8000 });
