@@ -13,6 +13,7 @@ import { promises as fs } from "node:fs";
 import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { validateJsxSource } from "./jsx-locator.ts";
+import { fileStamp, noteServerWrite, type Replacement } from "./source-revision.ts";
 
 const queues = new Map<string, Promise<unknown>>();
 
@@ -53,7 +54,9 @@ export async function writeTextFileIfChanged(fullPath: string, content: string):
 }
 
 export type BuildResult =
-  | { ok: true; content: string }
+  /** `replacement`: the one span this build replaced, when it is exactly one
+   * (see noteServerWrite); any other write restarts the file's history. */
+  | { ok: true; content: string; replacement?: Replacement }
   | { ok: false; error: string; locked?: boolean };
 
 export type CommitResult =
@@ -62,14 +65,15 @@ export type CommitResult =
 
 export function commitSource(
   fullPath: string,
-  build: (current: string) => BuildResult | Promise<BuildResult>,
+  /** `stamp`: the file's stamp as read with `current`, undefined if it moved. */
+  build: (current: string, stamp: string | undefined) => BuildResult | Promise<BuildResult>,
   onRefused?: (message: string) => void,
-  /** Runs inside the lock after a write landed, before any later write. */
-  onWritten?: (before: string, after: string) => void,
 ): Promise<CommitResult> {
   return enqueue(fullPath, async () => {
+    const stampBefore = await fileStamp(fullPath);
     const current = await readText(fullPath);
-    const built = await build(current);
+    const stamp = stampBefore === await fileStamp(fullPath) ? stampBefore : undefined;
+    const built = await build(current, stamp);
     if (!built.ok) return { ok: false, error: built.error, locked: built.locked };
     if (isJsxPath(fullPath)) {
       const valid = validateJsxSource(built.content);
@@ -79,7 +83,7 @@ export function commitSource(
       }
     }
     const written = await writeTextFileIfChanged(fullPath, built.content);
-    if (written) onWritten?.(current, built.content);
+    if (written) noteServerWrite(fullPath, current, stamp, built.content, await fileStamp(fullPath), built.replacement);
     return { ok: true, written, content: built.content };
   });
 }

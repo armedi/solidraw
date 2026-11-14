@@ -10,7 +10,7 @@ import { patchJsxAttribute } from "./patch-jsx.ts";
 import { ensureRefOnElement, patchArrowTerminal } from "./ref-jsx.ts";
 import { deleteJsxElement, insertJsxChild, moveJsxToParent, reorderJsxChildrenByKeys, restoreJsxElement, unwrapJsxGroup, wrapJsxChildrenInGroup } from "./jsx-structure.ts";
 import { sceneRootJsxNode, SCENE_ROOT_STABLE_ID } from "./scene-root.ts";
-import { recallSource, recordedWrites, rememberSource, sourceRevision, type RecordedWrite } from "./source-revision.ts";
+import { recordedHistory, sourceRevision, type RecordedWrite } from "./source-revision.ts";
 
 const containers = new Set(["frame", "group"]);
 export function expectSourceTag(source: string, locator: { stableId?: string; line?: number; column?: number }, expected?: string, role: "layout" | "container" | "arrow" | "ref" | "group" = "layout") {
@@ -73,15 +73,16 @@ const extentOf = (node: t.JSXElement): Extent => ({ start: node.start!, openEnd:
 
 /**
  * Rebase a batch's locators from the revision they were read from onto the
- * current source, along writes the server recorded with their exact replaced
- * span (conversion, undo, redo). Any unrecorded step (an editor save, a legacy
- * API write) is a conflict. Context elements that do not map are dropped; a
- * referenced one makes this a conflict.
+ * current source, through the file's linear history of recorded writes (the
+ * conversion, its undo and redo, each with its exact replaced span). Any other
+ * write since that revision, the server's or not, or a revision that occurs
+ * twice in the history, is a conflict. Context elements that do not map are
+ * dropped; a referenced one makes this a conflict.
  */
-function rebaseLocators(fullPath: string, batch: SourceBatch, current: string): SourceBatch["elements"] | undefined {
-  const chain = recordedWrites(fullPath, batch.revision, sourceRevision(current));
-  const before = recallSource(batch.revision);
-  if (!chain || before == null) return undefined;
+function rebaseLocators(fullPath: string, batch: SourceBatch, current: string, stamp: string | undefined): SourceBatch["elements"] | undefined {
+  const history = recordedHistory(fullPath, batch.revision, current, stamp);
+  if (!history) return undefined;
+  const { source: before, writes: chain } = history;
   const old = new Map<string, t.JSXElement[]>();
   for (const { node, id } of nodes(before)) old.set(id, [...(old.get(id) ?? []), node]);
   const byStart = new Map(nodes(current).map((entry) => [entry.node.start!, entry]));
@@ -101,9 +102,15 @@ function rebaseLocators(fullPath: string, batch: SourceBatch, current: string): 
 }
 const sameExtent = (a: Extent, b: Extent) => a.start === b.start && a.openEnd === b.openEnd && a.closeStart === b.closeStart && a.end === b.end;
 
-/** Results of committed batches by client batch id, so a replayed request
- * (a retry after a lost response) returns the first result instead of
- * applying its operations again. Bounded; failures are not stored. */
+/**
+ * Results of committed batches by client batch id, so a replayed request (a
+ * retry after a lost response) returns the first result instead of applying
+ * its operations again. Failures are not stored. The store is in memory and
+ * bounded to the last 256 committed batches: a replay of an older batch, or
+ * any replay after the dev server restarts, is not recognized and is checked
+ * like a new batch (its revision no longer matches the file it changed, so it
+ * conflicts unless the file has come back to that exact content).
+ */
 const MAX_REPLAYS = 256;
 const committedBatches = new Map<string, SourceBatchResult>();
 
@@ -132,11 +139,11 @@ export function commitSourceBatchOnce(fullPath: string, batch: SourceBatch, log:
  */
 async function commitSourceBatch(fullPath: string, batch: SourceBatch, log: (message: string) => void, onWrite?: (file: string) => void): Promise<SourceBatchResult> {
   let result: SourceBatchResult | undefined;
-  const committed = await commitSource(fullPath, (original) => {
+  const committed = await commitSource(fullPath, (original, stamp) => {
     const revision = sourceRevision(original);
     try {
       if (batch.revision !== revision) {
-        const elements = rebaseLocators(fullPath, batch, original);
+        const elements = rebaseLocators(fullPath, batch, original, stamp);
         if (!elements) {
           result = { ok: false, conflict: true, revision, error: "Source revision changed; wait for the scene to catch up" };
           return { ok: false, error: result.error };
@@ -287,7 +294,7 @@ async function commitSourceBatch(fullPath: string, batch: SourceBatch, log: (mes
         const found = final.find(({ id }) => identitiesById.get(id) === identity);
         locators[handle] = found ? locator(found.node, found.id) : null;
       }
-      result = { ok: true, revision: rememberSource(content), written: content !== original, locators, removed };
+      result = { ok: true, revision: sourceRevision(content), written: content !== original, locators, removed };
       return { ok: true, content };
     } catch (e) {
       return { ok: false, error: e instanceof Error ? e.message : String(e), locked: (e as { locked?: boolean }).locked };

@@ -3,7 +3,7 @@ import { parse } from "@babel/parser";
 import MagicString from "magic-string";
 import * as t from "@babel/types";
 import { computeStructuralIds, SOLIDRAW_ID_ATTR } from "./ids.ts";
-import { rememberSource } from "./source-revision.ts";
+import { sourceRevision } from "./source-revision.ts";
 
 function refAttrName(opening: { attributes?: t.JSXAttribute[] }): string | null {
   for (const a of opening.attributes ?? []) {
@@ -26,8 +26,7 @@ export function parseModule(code: string) {
 export function tagLayoutElements(code: string, relFile: string) {
   const ast = parseModule(code);
   const s = new MagicString(code);
-  // This is the revision the client's locators will be read from.
-  const revision = rememberSource(code);
+  const revision = sourceRevision(code);
   let count = 0;
   for (const { node, id } of computeStructuralIds(ast as never)) {
     const opening = node.openingElement as {

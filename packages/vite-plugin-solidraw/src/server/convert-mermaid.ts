@@ -5,7 +5,6 @@ import { resolveInRoot } from "./api.ts";
 import { CONTAINER_TAGS, LAYOUT_TAGS } from "../shared/shapes.ts";
 import { isEventHandlerProp } from "../shared/event-props.ts";
 import { commitSource, enqueue, readSerialized } from "./file-store.ts";
-import { recordSourceWrite } from "./source-revision.ts";
 import { computeStructuralIds } from "./ids.ts";
 import { equalJsx } from "./jsx-equality.ts";
 import { analyzeMermaid, type BlockReason, type MermaidLocator } from "./mermaid-eligibility.ts";
@@ -65,19 +64,6 @@ function notifyWrite(ctx: ApiContext, file: string, written: boolean) {
     // reported as an atomic-write failure or hide the committed transaction.
     ctx.log(`[solidraw] source written, but write notification failed: ${errorText(e)}`);
   }
-}
-
-/** The one replacement a conversion write makes, recorded for canvas batches
- * whose locators predate it (source-batch.ts). Taken from the code that makes
- * the replacement; a record that does not match the write is never kept. */
-type Replacement = { start: number; oldLength: number; newLength: number };
-function recordReplacement(ctx: ApiContext, full: string, span: () => Replacement | undefined) {
-  return (before: string, after: string) => {
-    const s = span();
-    if (!s) return;
-    try { recordSourceWrite(full, before, after, s.start, s.oldLength, s.newLength); }
-    catch (e) { ctx.log(`[solidraw] conversion write not recorded for canvas rebasing: ${errorText(e)}`); }
-  };
 }
 
 function generatedElements(group: t.JSXElement): t.JSXElement[] {
@@ -179,7 +165,6 @@ export async function convertMermaidToShapes(ctx: ApiContext, req: ConvertReques
       }
       let reason: BlockReason | "stale" | "invalid" | "write-failed" = "write-failed";
       let found: Located | undefined;
-      let span: Replacement | undefined;
       const result = await commitSource(full, (text) => {
         const checked = analyzeMermaid(ctx, full, text, req);
         if (!checked.ok) { reason = checked.reason; return checked; }
@@ -206,9 +191,10 @@ export async function convertMermaidToShapes(ctx: ApiContext, req: ConvertReques
         const original = text.slice(el.start!, el.end!);
         tx = { file: full, original, replacement, stableId: checked.stableId, originalElement: el, replacementElement: group, generated: new Set(generatedElements(group)), bytes: Buffer.byteLength(original) + Buffer.byteLength(replacement) };
         if (tx.bytes > MAX_REGISTRY_BYTES) { reason = "invalid"; return failure("invalid", "This diagram exceeds the conversion history size limit."); }
-        span = { start: el.start!, oldLength: el.end! - el.start!, newLength: replacement.length };
-        return { ok: true, content };
-      }, ctx.log, recordReplacement(ctx, full, () => span));
+        // The one replacement this write makes, so a canvas batch whose
+        // locators predate it can be mapped across it (source-batch.ts).
+        return { ok: true, content, replacement: { start: el.start!, oldLength: el.end! - el.start!, newLength: replacement.length } };
+      }, ctx.log);
       if (!result.ok) return failure(reason, result.error);
       remember(map, req.txId, tx!); // Only publish history after the atomic rename.
       notifyWrite(ctx, full, result.written);
@@ -225,7 +211,6 @@ export async function changeMermaidConversion(ctx: ApiContext, txId: string, tar
       const full = resolveInRoot(ctx.root, path.relative(ctx.root, tx.file));
       let reason: "diverged" | "write-failed" = "write-failed";
       let found: Located | undefined;
-      let span: Replacement | undefined;
       const result = await commitSource(full, (text) => {
         const current = stateOf(text, tx);
         if (current.state === "diverged") { reason = "diverged"; return diverged(); }
@@ -233,13 +218,12 @@ export async function changeMermaidConversion(ctx: ApiContext, txId: string, tar
         const el = current.found.element;
         const replacement = target === "original" ? tx.original : tx.replacement;
         const content = text.slice(0, el.start!) + replacement + text.slice(el.end!);
-        span = { start: el.start!, oldLength: el.end! - el.start!, newLength: replacement.length };
         const ast = parseModule(content);
         const restored = computeStructuralIds(ast as never).find((entry) => entry.node.start === el.start)?.node as t.JSXElement | undefined;
         if (!restored) throw new Error("Restored conversion element could not be located.");
         found = locate(ast, restored);
-        return { ok: true, content };
-      }, ctx.log, recordReplacement(ctx, full, () => span));
+        return { ok: true, content, replacement: { start: el.start!, oldLength: el.end! - el.start!, newLength: replacement.length } };
+      }, ctx.log);
       if (!result.ok) return failure(reason, result.error);
       notifyWrite(ctx, full, result.written);
       return { ok: true, written: result.written, ...location(found!), ...(target === "converted" ? { ids: found!.ids } : {}) };
