@@ -64,6 +64,8 @@ export function commitSource(
   fullPath: string,
   build: (current: string) => BuildResult | Promise<BuildResult>,
   onRefused?: (message: string) => void,
+  /** Runs inside the lock after a write landed, before any later write. */
+  onWritten?: (before: string, after: string) => void,
 ): Promise<CommitResult> {
   return enqueue(fullPath, async () => {
     const current = await readText(fullPath);
@@ -77,6 +79,7 @@ export function commitSource(
       }
     }
     const written = await writeTextFileIfChanged(fullPath, built.content);
+    if (written) onWritten?.(current, built.content);
     return { ok: true, written, content: built.content };
   });
 }
