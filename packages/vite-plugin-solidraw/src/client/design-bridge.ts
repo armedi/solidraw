@@ -23,8 +23,38 @@ export type StructureEditResult =
 export type PatchProps = Record<string, string | number | boolean>;
 import type { SourceBatch, SourceBatchResult } from "../shared/source-batch.ts";
 export type { SourceBatch, SourceBatchResult, SourceOperation, SourceLocator } from "../shared/source-batch.ts";
-export function applySourceBatch(batch: SourceBatch) {
-  return callApi<SourceBatchResult>("applySourceBatch", batch);
+
+/** No answer from the dev server: the batch may or may not have been applied. */
+export class SourceBatchUnavailable extends Error {}
+
+/**
+ * Unlike the other calls, a batch is retried by the writer when the answer is
+ * lost, so an absent answer must be distinguishable from a refusal. A response
+ * the server did send is authoritative even when it is an error.
+ */
+export async function applySourceBatch(batch: SourceBatch): Promise<SourceBatchResult> {
+  let res: Response;
+  try {
+    res = await fetch(`${apiBase}/applySourceBatch`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(batch),
+    });
+  } catch (e) {
+    throw new SourceBatchUnavailable(e instanceof Error ? e.message : String(e));
+  }
+  if (!res.ok) {
+    // A 5xx without a result body is an unanswered request, not a refusal: the
+    // server may have committed before it failed to reply.
+    const body = await res.json().catch(() => null);
+    if (body && typeof body === "object") return body as SourceBatchResult;
+    throw new SourceBatchUnavailable(`HTTP ${res.status}`);
+  }
+  try {
+    return (await res.json()) as SourceBatchResult;
+  } catch (e) {
+    throw new SourceBatchUnavailable(e instanceof Error ? e.message : String(e));
+  }
 }
 export type RemovedJsxElement = { text: string; parentStableId: string; index: number };
 export type { ConvertedNode, CheckMermaidResult, ConvertMermaidResult, MermaidHistoryResult, MermaidStatusResult } from "../server/convert-mermaid.ts";

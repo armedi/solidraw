@@ -1,6 +1,6 @@
 import type { Editor, TLShapeId } from "tldraw";
 import { acceptSourceBatch, appliedSourceRevision, shapeSource, type ShapeSource } from "vite-plugin-solidraw/renderer";
-import { applySourceBatch, type SolidrawSource, type SourceBatch, type SourceBatchResult, type SourceLocator, type SourceOperation } from "./design-bridge.ts";
+import { applySourceBatch, SourceBatchUnavailable, type SolidrawSource, type SourceBatch, type SourceBatchResult, type SourceLocator, type SourceOperation } from "./design-bridge.ts";
 
 /** The revision-scoped source locator of a rendered (or adopted) shape. */
 export function sourceOf(shape: { id: string } | null | undefined): ShapeSource | undefined {
@@ -46,6 +46,26 @@ export class CanvasBatchWriter {
     }
   }
 
+  /**
+   * Send one batch. The batch id makes a replay return the first committed
+   * result, so a lost answer is retried with the same id instead of being
+   * treated as a refusal (which would discard a committed insert's locator and
+   * every edit queued against it). A definitive answer is never retried.
+   */
+  private async sendOnce(batch: SourceBatch, deadline: number): Promise<SourceBatchResult> {
+    for (let attempt = 0; ; attempt++) {
+      try {
+        return await applySourceBatch(batch);
+      } catch (e) {
+        if (!(e instanceof SourceBatchUnavailable) || attempt >= 2 || Date.now() >= deadline) {
+          const detail = e instanceof Error ? e.message : String(e);
+          return { ok: false, error: `Source edit refused: the dev server did not answer (${detail}). The edit may already have been applied.` };
+        }
+        await new Promise((resolve) => setTimeout(resolve, 100 * (attempt + 1)));
+      }
+    }
+  }
+
   async send(batch: SourceBatch, rebased = false): Promise<SourceBatchResult> {
     const deadline = Date.now() + 6000;
     const timeout = { ok: false as const, conflict: true, error: "Source edit refused: the scene did not reach the current source revision within 6 seconds" };
@@ -55,7 +75,7 @@ export class CanvasBatchWriter {
     if (rebased && !await this.waitForScene(batch.file, batch.revision, deadline)) return timeout;
     const refusedRebases = new Set<string>();
     for (;;) {
-      const result = await applySourceBatch(batch);
+      const result = await this.sendOnce(batch, deadline);
       if (result.ok) {
         acceptSourceBatch(batch.file, batch.revision, result.revision, result.locators);
         const locators = new Map<string, SourceLocator | null>();
