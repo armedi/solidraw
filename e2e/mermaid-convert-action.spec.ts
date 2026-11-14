@@ -713,7 +713,8 @@ test("pending drag write-back is flushed before conversion uses the tag position
   let releasePatch!: () => void;
   const patchGate = new Promise<void>((resolve) => { releasePatch = resolve; });
   let patchSeen = false;
-  await page.route("**/__solidraw/api/patchJsxProps", async (route) => {
+  // Canvas write-back posts one applySourceBatch per file and flush.
+  await page.route("**/__solidraw/api/applySourceBatch", async (route) => {
     patchSeen = true;
     await patchGate;
     await route.continue();
@@ -747,7 +748,7 @@ test("pending drag write-back is flushed before conversion uses the tag position
     await shot(page, "mermaid-convert-drag-writeback.png");
   } finally {
     releasePatch();
-    await page.unroute("**/__solidraw/api/patchJsxProps");
+    await page.unroute("**/__solidraw/api/applySourceBatch");
   }
 });
 
