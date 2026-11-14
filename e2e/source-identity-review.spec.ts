@@ -92,6 +92,41 @@ test("a stale drag of a deleted shape is refused visibly and never lands on the 
   await expectNoReload(page, loads);
 });
 
+test("a recorded conversion does not bridge later unrecorded writes that restore its exact text (ABA)", async ({ page }) => {
+  const hmr = await delayHmr(page);
+  const code = "flowchart LR\nA-->B";
+  save(FILE, fixture(`<geo x={100} y={100} w={100} h={60} /><geo x={300} y={100} w={100} h={60} /><mermaid x={100} y={300}>{\`${code}\`}</mermaid>`));
+  const loads = await openEditor(page, { pageName: "Diagrams" });
+  await expectEditorSyncIdle(page, { ms: 300 });
+  const a = (await shapes(page)).find((s) => s.type === "geo" && s.x === 100)!;
+
+  // The scene keeps showing A, B and the diagram while: the conversion is
+  // recorded; then unrecorded API writes delete A, move B to A's place and
+  // restore C in B's; then a save formats the file back to exactly the
+  // converted text. B now stands where A was.
+  hmr.hold();
+  expect(await post(page, "convertMermaidToShapes", { file: REL, stableId: "2", txId: crypto.randomUUID(), expectedSource: code, children: [{ tag: "geo", props: { x: 1, y: 2, w: 30, h: 20 } }, { tag: "text", props: { text: "converted" } }] })).toMatchObject({ ok: true, written: true });
+  const converted = read(FILE);
+  expect(await post(page, "deleteJsxElement", { file: REL, stableId: "0" })).toMatchObject({ ok: true });
+  expect(await post(page, "patchJsxProps", { file: REL, stableId: "0", props: { x: 100 } })).toMatchObject({ ok: true });
+  expect(await post(page, "restoreJsxElement", { file: REL, parentStableId: "__root__", index: 1, text: "<geo x={300} y={100} w={100} h={60} />" })).toMatchObject({ ok: true });
+  save(FILE, read(FILE).replace(/\s+(?=<geo x=\{300\} y=\{100\} w=\{100\} h=\{60\} \/>)/g, "").replace(/(<geo x=\{300\} y=\{100\} w=\{100\} h=\{60\} \/>)\s+(?=<group)/g, "$1"));
+  expect(read(FILE)).toBe(converted);
+
+  const responses: any[] = [];
+  page.on("response", async (r) => { if (r.url().endsWith("/__solidraw/api/applySourceBatch")) responses.push(await r.json().catch(() => null)); });
+  await drag(page, a.id, 40);
+  await expect.poll(() => responses.length, { timeout: 10_000 }).toBeGreaterThan(0);
+  expect(responses[0]).toMatchObject({ ok: false, conflict: true });
+  hmr.release();
+
+  await expect(page.getByTestId("scene-error")).toContainText("Source changed outside this canvas", { timeout: 15_000 });
+  await expectEditorSyncIdle(page, { timeout: 25_000, ms: 300 });
+  expect(responses.every((r) => r?.ok === false)).toBe(true);
+  expect(read(FILE)).toBe(converted); // B (now in A's place) is untouched
+  await expectNoReload(page, loads);
+});
+
 const CHILDREN = `<geo x={20} y={20} w={100} h={60} /><text x={20} y={100} text="Child" />`;
 for (const where of ["a child component", "the page"] as const) {
   test(`a container replaced by another container type keeps its children (${where})`, async ({ page }) => {
