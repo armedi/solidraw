@@ -281,6 +281,65 @@ test("editing a converted label writes text JSX and survives reload", async ({ p
   }), { timeout: 30_000 }).toBe(true);
 });
 
+test("a label typed while a slow commit of its first part is in flight is written in full", async ({ page }) => {
+  test.setTimeout(120_000);
+  await setupDiagram(page);
+  await expectEditorSyncIdle(page);
+  const start = await shapeByText(page, "Database");
+  expect(start).toBeTruthy();
+  const known = new Set(["Cluster", "yes", "no", "retry", "Decide", "Done", "Later", "Hex", "Para"]);
+  const fileLabel = () => [...read(FILE).matchAll(/<text [^>]*text="([^"]*)"/g)].map((m) => m[1]).filter((x) => !known.has(x));
+  // The first flush starts after the scene root resolves; delaying that puts
+  // its capture in the middle of the second typing. The server commits that
+  // capture at once but answers slower than the scene budget.
+  let armed = false;
+  let batches = 0;
+  await page.route("**/__solidraw/api/resolveSceneRoot", async (route) => {
+    if (armed) await new Promise((resolve) => setTimeout(resolve, 600));
+    await route.continue().catch(() => {});
+  });
+  await page.route("**/__solidraw/api/applySourceBatch", async (route) => {
+    if (armed && ++batches === 1) {
+      const response = await route.fetch();
+      await new Promise((resolve) => setTimeout(resolve, 6_500));
+      await route.fulfill({ response }).catch(() => {});
+      return;
+    }
+    await route.continue().catch(() => {});
+  });
+  const center = await page.evaluate((id) => {
+    const ed = (window as any).__solidrawEditor;
+    const b = ed.getShapePageBounds(id);
+    return ed.pageToScreen({ x: b.x + b.w / 2, y: b.y + b.h / 2 });
+  }, start!.id);
+  const type = async (text: string, delay: number) => {
+    await page.evaluate((id) => { (window as any).__solidrawEditor.select(id); }, start!.id);
+    await page.waitForTimeout(150);
+    await page.mouse.dblclick(center.x, center.y);
+    await expect.poll(() => page.evaluate(() => (window as any).__solidrawEditor.getEditingShapeId()), { timeout: 10_000 }).toBe(start!.id);
+    await expect.poll(() => page.evaluate(() => !!document.activeElement?.classList.contains("ProseMirror"))).toBe(true);
+    await page.keyboard.press("ControlOrMeta+a");
+    await page.keyboard.type(text, { delay });
+    await page.keyboard.press("Escape");
+  };
+  armed = true;
+  await type("Launch", 20);
+  await type("Launch", 150);
+  await expect.poll(fileLabel, { timeout: 30_000 }).toEqual(["Launch"]);
+  await expectEditorSyncIdle(page);
+
+  expect(batches).toBeGreaterThan(1);
+  expect(fileLabel()).toEqual(["Launch"]);
+  // Idle is not "the canvas has applied the last write": wait for the canvas
+  // labels to agree with the file.
+  await expect.poll(() => page.evaluate((known) => {
+    const ed = (window as any).__solidrawEditor;
+    const flatten = (rt: any) => (rt?.content ?? []).flatMap((b: any) => (b.content ?? []).map((c: any) => c.text ?? "")).join("");
+    return ed.getCurrentPageShapes().filter((s: any) => s.type === "text").map((s: any) => flatten(s.props.richText).trim()).filter((x: string) => !known.includes(x));
+  }, [...known]), { timeout: 20_000 }).toEqual(["Launch"]);
+  await expect(page.getByTestId("scene-error")).toHaveCount(0);
+});
+
 test("rotating a converted unbound arrow writes JSX and keeps it unbound", async ({ page }) => {
   test.setTimeout(120_000);
   await setupDiagram(page);
@@ -397,9 +456,13 @@ test("ungrouping a converted node writes child JSX and survives reload", async (
   await expect.poll(() => page.evaluate(() => (window as any).__solidrawEditor.getCurrentPageShapes().filter((s: any) => s.type === "group").length), { timeout: 20_000 }).toBe(groupsBefore - 1);
   await expectEditorSyncIdle(page);
   expectParses(FILE);
+  // A slow commit is waited for, not refused and then applied anyway.
+  await expect(page.getByTestId("scene-error")).toHaveCount(0);
   await page.screenshot({ path: path.join(ARTIFACTS, "mermaid-convert-editing-03-ungrouped.png") });
   await reloadEditor(page, { pageName: "Diagrams" });
-  const persisted = await page.evaluate(() => {
+  // reloadEditor returns at the first rendered shape; the converted scene
+  // mounts in stages. Read it once it has mounted the expected groups.
+  const persisted = () => page.evaluate(() => {
     const ed = (window as any).__solidrawEditor;
     const flatten = (rt: any) => (rt?.content ?? []).flatMap((b: any) => (b.content ?? []).map((c: any) => c.text ?? "")).join("");
     return {
@@ -407,6 +470,5 @@ test("ungrouping a converted node writes child JSX and survives reload", async (
       database: ed.getCurrentPageShapes().some((s: any) => s.type === "text" && flatten(s.props.richText).trim() === "Database"),
     };
   });
-  expect(persisted.groups).toBe(groupsBefore - 1);
-  expect(persisted.database).toBe(true);
+  await expect.poll(persisted, { timeout: 30_000 }).toEqual({ groups: groupsBefore - 1, database: true });
 });
