@@ -100,6 +100,14 @@ export class CanvasBatchWriter {
       const result = await this.sendOnce(batch, deadline);
       if (result.ok) {
         acceptSourceBatch(batch.file, batch.revision, result.revision, result.locators);
+        // A revision is a content hash: our write can recreate an earlier
+        // revision's bytes with the elements permuted (an ABA). Receipts out of
+        // or into that earlier occurrence describe other elements; following
+        // them would bridge a stale batch onto the wrong element.
+        for (const [key, receipt] of this.receipts) {
+          if (!key.startsWith(`${batch.file}#`)) continue;
+          if (key === `${batch.file}#${result.revision}` || receipt.revision === result.revision) this.receipts.delete(key);
+        }
         const locators = new Map<string, SourceLocator | null>();
         for (const [handle, loc] of Object.entries(batch.elements)) locators.set(loc.stableId, result.locators[handle]);
         this.receipts.set(`${batch.file}#${batch.revision}`, { revision: result.revision, locators });
