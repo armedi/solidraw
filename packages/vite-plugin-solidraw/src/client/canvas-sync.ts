@@ -192,7 +192,11 @@ export function wireCanvasToCode(editor: Editor, entryFile: string | null) {
   const intents = new Map<string, ShapeIntent>();
   /** Current tldraw instance → intent key. Re-bound when HMR replaces an instance. */
   const byShape = new Map<TLShapeId, string>();
-  /** Exact revision-scoped locator → immutable intent id. Old aliases stay valid. */
+  /**
+   * Each record's *current* revision-scoped locator → its immutable id. A
+   * revision is a content hash and can recur with the elements permuted, so a
+   * locator from an earlier occurrence is never kept as an alias: see recordAt.
+   */
   const bySource = new Map<string, string>();
   /** Pending z-order choices, by parent identity. */
   const orders = new Map<string, OrderIntent>();
@@ -211,8 +215,8 @@ export function wireCanvasToCode(editor: Editor, entryFile: string | null) {
 
   const intentFor = (shape: TLShape): ShapeIntent | undefined => {
     const src = sourceOf(shape);
-    const exact = src && bySource.get(sourceIndex(adoptedSource(src)));
-    if (exact) return intents.get(exact);
+    const exact = src && recordAt(adoptedSource(src));
+    if (exact) return exact;
     const known = byShape.get(shape.id);
     const intent = known && intents.get(known);
     if (!intent) return undefined;
@@ -312,17 +316,41 @@ export function wireCanvasToCode(editor: Editor, entryFile: string | null) {
     byShape.set(shape.id, intent.key);
   }
 
+  /**
+   * The record whose current locator is exactly this one. An index entry is
+   * proof only while it is that record's current locator; anything else is a
+   * leftover from an earlier occurrence of the revision hash and is dropped.
+   */
+  function recordAt(source: AdoptedSource): ShapeIntent | undefined {
+    const index = sourceIndex(source);
+    const key = bySource.get(index);
+    if (!key) return undefined;
+    const intent = intents.get(key);
+    if (intent?.source && sourceIndex(intent.source) === index) return intent;
+    bySource.delete(index);
+    return undefined;
+  }
+
+  /** Move a record to a new locator; its previous index entry goes with it. */
+  function setSource(intent: ShapeIntent, source: AdoptedSource) {
+    if (intent.source) {
+      const old = sourceIndex(intent.source);
+      if (bySource.get(old) === intent.key) bySource.delete(old);
+    }
+    intent.source = source;
+    bySource.set(sourceIndex(source), intent.key);
+  }
+
   function ensureSourceIntent(source: AdoptedSource): ShapeIntent {
-    const known = bySource.get(sourceIndex(source));
-    const existing = known && intents.get(known);
+    const existing = recordAt(source);
     if (existing) return existing;
     const intent: ShapeIntent = {
       key: crypto.randomUUID(), file: source.file, tag: source.tag,
-      base: {}, props: {}, source, state: "adopted",
+      base: {}, props: {}, state: "adopted",
       fromParent: { kind: "page", file: source.file }, baseTerminals: {}, terminals: {},
     };
     intents.set(intent.key, intent);
-    bySource.set(sourceIndex(source), intent.key);
+    setSource(intent, source);
     return intent;
   }
 
@@ -752,9 +780,8 @@ export function wireCanvasToCode(editor: Editor, entryFile: string | null) {
     for (const [key, value] of Object.entries(other.base)) if (!target.props[key]) target.base[key] = value;
     if (!target.parent) target.fromParent = other.fromParent;
     redirectRefs(other.key, { kind: "intent", key: target.key });
-    for (const [key, id] of bySource) if (id === other.key) bySource.set(key, target.key);
-    for (const [id, key] of byShape) if (key === other.key) byShape.delete(id);
-    intents.delete(other.key);
+    // The caller moves target onto the shared locator; other's entries go.
+    removeIntent(other);
   }
 
   /** Adoption merges each field by its own sequence, never whole snapshots. */
@@ -766,16 +793,15 @@ export function wireCanvasToCode(editor: Editor, entryFile: string | null) {
   ) {
     const prov = intents.get(provKey);
     if (!prov) return;
-    const canonicalKey = bySource.get(sourceIndex(source));
-    const canonical = canonicalKey && intents.get(canonicalKey);
+    const canonical = recordAt(source);
     if (canonical && canonical !== prov) mergeIntents(prov, canonical);
-    // Remove *all* aliases of both instances, including an earlier provisional
-    // id replaced by HMR. Only the receipt-proven live instance is re-bound.
-    for (const [id, key] of byShape) if (key === prov.key || key === canonicalKey) byShape.delete(id);
-    prov.source = source;
+    // Remove *all* aliases of both instances (mergeIntents removed the
+    // canonical's), including an earlier provisional id replaced by HMR. Only
+    // the receipt-proven live instance is re-bound.
+    for (const [id, key] of byShape) if (key === prov.key) byShape.delete(id);
+    setSource(prov, source);
     prov.state = "adopted";
     prov.file = source.file;
-    bySource.set(sourceIndex(source), prov.key);
     const live = editor.getShape(liveShapeId);
     if (live) bindInstance(prov, live);
     if (parentReplacement) redirectRefs(prov.key, { kind: "intent", key: prov.key }, parentReplacement);
@@ -887,11 +913,11 @@ export function wireCanvasToCode(editor: Editor, entryFile: string | null) {
     const loc = writer.translate(source.file, source.revision, revision, source);
     if (!loc) return;
     const next = { ...source, ...loc, key: `${source.file}#${loc.stableId}`, revision };
-    const existingKey = bySource.get(sourceIndex(next));
-    const existing = existingKey && intents.get(existingKey);
+    // Merge only with a record whose *current* locator is next: by our own
+    // receipt both then denote the same element.
+    const existing = recordAt(next);
     if (existing && existing !== intent) mergeIntents(intent, existing);
-    intent.source = next;
-    bySource.set(sourceIndex(intent.source), intent.key);
+    setSource(intent, next);
   }
 
   function removeIntent(intent: ShapeIntent) {
