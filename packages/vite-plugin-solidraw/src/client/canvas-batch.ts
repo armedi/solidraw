@@ -1,11 +1,29 @@
 import type { Editor, TLShapeId } from "tldraw";
 import { acceptSourceBatch, appliedSourceRevision, shapeSource, type ShapeSource } from "vite-plugin-solidraw/renderer";
-import { applySourceBatch, type SolidrawSource, type SourceBatch, type SourceBatchResult, type SourceLocator, type SourceOperation } from "./design-bridge.ts";
+import { applySourceBatch, SourceBatchUnavailable, type SolidrawSource, type SourceBatch, type SourceBatchResult, type SourceLocator, type SourceOperation } from "./design-bridge.ts";
 
 /** The revision-scoped source locator of a rendered (or adopted) shape. */
 export function sourceOf(shape: { id: string } | null | undefined): ShapeSource | undefined {
   return shape ? shapeSource(shape.id) : undefined;
 }
+
+/**
+ * How long the writer waits. The scene and the server are separate budgets: a
+ * scene that does not catch up is refused after sceneMs, but a slow server
+ * commit is waited for (answerAttemptMs per request, answerTotalMs overall,
+ * retried with the same batchId), so it is not refused and then applied.
+ */
+export type WriterBudget = { sceneMs: number; answerAttemptMs: number; answerTotalMs: number };
+export const WRITER_BUDGET: Readonly<WriterBudget> = { sceneMs: 6_000, answerAttemptMs: 30_000, answerTotalMs: 60_000 };
+
+/** Test-only seam: an e2e test sets window.__solidrawWriterBudget before load
+ * to exercise the answer budget without waiting a minute. Nothing else sets it. */
+export function writerBudget(): WriterBudget {
+  const override = (globalThis as { __solidrawWriterBudget?: Partial<WriterBudget> }).__solidrawWriterBudget;
+  return { ...WRITER_BUDGET, ...override };
+}
+
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, Math.max(0, ms)));
 
 /** A flush snapshots intent once; retries replace locators, never the user's
  * desired values. Exact server receipts bridge our own intervening revisions.
@@ -13,6 +31,10 @@ export function sourceOf(shape: { id: string } | null | undefined): ShapeSource 
  */
 export class CanvasBatchWriter {
   private receipts = new Map<string, { revision: string; locators: Map<string, SourceLocator | null> }>();
+  /** The latest time a send in progress can legitimately end; 0 when idle. */
+  activeUntil = 0;
+  /** When the last send ended (a flush may send one batch per file in turn). */
+  lastSendEnded = 0;
   constructor(private editor: Editor) {}
 
   translate(file: string, before: string, after: string, locator: SourceLocator): SourceLocator | undefined {
@@ -35,9 +57,14 @@ export class CanvasBatchWriter {
     try {
       // Gate on the revision the renderer has applied, not on every shape's
       // meta: an undone shape keeps the meta of the revision it was undone to
-      // and is translated through our exact receipts instead.
+      // and is translated through our exact receipts instead. A scene that has
+      // already moved past this revision through our own writes is safe too:
+      // the server rebases the batch along the same recorded history.
+      const root = { stableId: "__root__", line: 0, column: 0, tag: "__root__" };
       while (Date.now() < deadline) {
-        if (appliedSourceRevision(file) === revision) return true;
+        const applied = appliedSourceRevision(file);
+        if (applied === revision) return true;
+        if (applied && this.translate(file, revision, applied, root)) return true;
         await new Promise((resolve) => setTimeout(resolve, 50));
       }
       return false;
@@ -46,18 +73,75 @@ export class CanvasBatchWriter {
     }
   }
 
+  /**
+   * Send one batch. The batch id makes a replay return the first committed
+   * result: the server serializes on it, so a retry after an aborted or lost
+   * attempt waits for that attempt and gets its real result instead of being
+   * treated as a refusal (which would discard a committed insert's locator and
+   * every edit queued against it). Each attempt may take answerAttemptMs; a
+   * definitive answer is never retried. Only when the whole answer budget is
+   * used up does the caller get a refusal that says the edit may already have
+   * been applied.
+   */
+  private async sendOnce(batch: SourceBatch, answerDeadline: number, budget: WriterBudget): Promise<SourceBatchResult> {
+    const remaining = () => Math.max(0, answerDeadline - Date.now());
+    let detail = "no answer";
+    for (let attempt = 0; remaining() > 0; attempt++) {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), Math.max(1, Math.min(budget.answerAttemptMs, remaining())));
+      try {
+        return await applySourceBatch(batch, controller.signal);
+      } catch (e) {
+        if (!(e instanceof SourceBatchUnavailable)) {
+          return { ok: false, error: `Source edit refused: ${e instanceof Error ? e.message : String(e)}` };
+        }
+        detail = e.message;
+      } finally {
+        clearTimeout(timer);
+      }
+      await sleep(Math.min(100 * Math.min(attempt + 1, 10), remaining()));
+    }
+    return {
+      ok: false,
+      error: `Source edit refused: the dev server did not answer within ${Math.round(budget.answerTotalMs / 1000)} seconds (${detail}). The edit may already have been applied.`,
+    };
+  }
+
   async send(batch: SourceBatch, rebased = false): Promise<SourceBatchResult> {
-    const deadline = Date.now() + 6000;
-    const timeout = { ok: false as const, conflict: true, error: "Source edit refused: the scene did not reach the current source revision within 6 seconds" };
+    const budget = writerBudget();
+    // A send is one optional scene wait, then answers within answerTotalMs,
+    // each conflict followed by one scene wait. That bounds it, and
+    // flushCanvasSyncAndIdle waits at least this long.
+    this.activeUntil = Date.now() + 2 * budget.sceneMs + budget.answerTotalMs + 1_000;
+    try {
+      return await this.sendWithin(batch, rebased, budget);
+    } finally {
+      this.activeUntil = 0;
+      this.lastSendEnded = Date.now();
+    }
+  }
+
+  private async sendWithin(batch: SourceBatch, rebased: boolean, budget: WriterBudget): Promise<SourceBatchResult> {
+    const sceneDeadline = () => Date.now() + budget.sceneMs;
+    const timeout = { ok: false as const, conflict: true, error: `Source edit refused: the scene did not reach the current source revision within ${Math.round(budget.sceneMs / 1000)} seconds` };
     // A mixed-version flush can be normalized using a previous receipt, but
     // must not publish a revision ahead of the canvas locators. Wait for the
     // full scene to adopt that revision before sending the normalized batch.
-    if (rebased && !await this.waitForScene(batch.file, batch.revision, deadline)) return timeout;
+    if (rebased && !await this.waitForScene(batch.file, batch.revision, sceneDeadline())) return timeout;
+    const answerDeadline = Date.now() + budget.answerTotalMs;
     const refusedRebases = new Set<string>();
     for (;;) {
-      const result = await applySourceBatch(batch);
+      const result = await this.sendOnce(batch, answerDeadline, budget);
       if (result.ok) {
         acceptSourceBatch(batch.file, batch.revision, result.revision, result.locators);
+        // A revision is a content hash: our write can recreate an earlier
+        // revision's bytes with the elements permuted (an ABA). Receipts out of
+        // or into that earlier occurrence describe other elements; following
+        // them would bridge a stale batch onto the wrong element.
+        for (const [key, receipt] of this.receipts) {
+          if (!key.startsWith(`${batch.file}#`)) continue;
+          if (key === `${batch.file}#${result.revision}` || receipt.revision === result.revision) this.receipts.delete(key);
+        }
         const locators = new Map<string, SourceLocator | null>();
         for (const [handle, loc] of Object.entries(batch.elements)) locators.set(loc.stableId, result.locators[handle]);
         this.receipts.set(`${batch.file}#${batch.revision}`, { revision: result.revision, locators });
@@ -69,7 +153,7 @@ export class CanvasBatchWriter {
       if (!result.conflict || !result.revision) return result;
       // The server could not rebase from this revision onto result.revision.
       refusedRebases.add(`${batch.revision}>${result.revision}`);
-      if (!await this.waitForScene(batch.file, result.revision, deadline)) return timeout;
+      if (!await this.waitForScene(batch.file, result.revision, sceneDeadline())) return timeout;
       // A sequence of our own writes has a proof of identity for every element.
       // Follow that proof as far as it goes, including elements deleted
       // locally while HMR lagged; the server rebases what remains, if it can.
@@ -99,7 +183,7 @@ export class CanvasBatchWriter {
         return { ok: false, error: "Source changed outside this canvas; the edit was refused because element identity could not be established. The canvas has been restored to source." };
       }
       batch = { ...batch, revision, elements };
-      if (Date.now() >= deadline) return { ok: false, conflict: true, error: "Source kept changing while retrying the edit (6 second limit)" };
+      if (Date.now() >= answerDeadline) return { ok: false, conflict: true, error: "Source kept changing while retrying the edit" };
     }
   }
 }

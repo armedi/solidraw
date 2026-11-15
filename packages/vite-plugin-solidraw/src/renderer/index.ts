@@ -182,10 +182,20 @@ function emitStats(stats: ReconcileStats, reason: string) {
   for (const fn of listeners) fn(stats, reason);
 }
 
-export type ReconcileOptions = { preserveInstanceKeys?: boolean };
+export type ReconcileOptions = {
+  preserveInstanceKeys?: boolean;
+  /** Shape id → tldraw prop keys whose canvas value must not survive this reconcile. */
+  fromSource?: ReadonlyMap<string, ReadonlySet<string>>;
+};
 
 function shapeRecord(entry: PlanEntry, parentId: TLShapeId, existing?: TLShape, opts?: ReconcileOptions) {
-  const raw = buildShapeRecord(entry, parentId, existing);
+  // A prop the JSX omits keeps its canvas value. For a refused edit that value
+  // is the user's unwritten change, so only those props fall back to defaults.
+  const discard = existing && opts?.fromSource?.get(existing.id);
+  const prev = existing && discard?.size
+    ? ({ ...existing, props: Object.fromEntries(Object.entries(existing.props as Record<string, unknown>).filter(([k]) => !discard.has(k))) } as TLShape)
+    : existing;
+  const raw = buildShapeRecord(entry, parentId, prev);
   const { _sig: _s, _arrowTerminals: _a, ...rec } = raw as typeof raw & { _sig?: string; _arrowTerminals?: unknown };
   if (opts?.preserveInstanceKeys && existing?.meta?.solidrawKey) {
     rec.meta = { ...rec.meta, solidrawKey: existing.meta.solidrawKey as string };

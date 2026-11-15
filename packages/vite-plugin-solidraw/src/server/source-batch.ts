@@ -13,14 +13,20 @@ import { sceneRootJsxNode, SCENE_ROOT_STABLE_ID } from "./scene-root.ts";
 import { recordedHistory, sourceRevision, type RecordedWrite } from "./source-revision.ts";
 
 const containers = new Set(["frame", "group"]);
-export function expectSourceTag(source: string, locator: { stableId?: string; line?: number; column?: number }, expected?: string, role: "layout" | "container" | "arrow" | "ref" | "group" = "layout") {
+type TagRole = "layout" | "container" | "arrow" | "ref" | "group";
+type Locator = { stableId?: string; line?: number; column?: number };
+export function expectSourceTag(source: string, locator: Locator, expected?: string, role: TagRole = "layout") {
   const parsed = parseAst(source);
   if (parsed.error) throw new Error(parsed.error);
+  expectTagIn(parsed.ast, locator, expected, role);
+}
+/** expectSourceTag on an already parsed (and only read) AST of the source. */
+function expectTagIn(ast: Parameters<typeof findJsxElementPath>[0], locator: Locator, expected?: string, role: TagRole = "layout") {
   if (locator.stableId === SCENE_ROOT_STABLE_ID) {
-    if (role !== "container" || !sceneRootJsxNode(parsed.ast)) throw new Error("Expected a layout element, not the scene root");
+    if (role !== "container" || !sceneRootJsxNode(ast)) throw new Error("Expected a layout element, not the scene root");
     return;
   }
-  const node = (findJsxElementPath(parsed.ast, locator) as { node: t.JSXElement } | null)?.node;
+  const node = (findJsxElementPath(ast, locator) as { node: t.JSXElement } | null)?.node;
   const tag = node && jsxTagName(node as never);
   if (!tag || !LAYOUT_TAGS.has(tag) || expected && tag !== expected || role === "container" && !containers.has(tag) || role === "arrow" && tag !== "arrow" || role === "ref" && tag === "arrow" || role === "group" && tag !== "group") {
     throw new Error(`Tag mismatch: expected ${expected ?? role}, found ${tag ?? "no element"}`);
@@ -175,17 +181,32 @@ async function commitSourceBatch(fullPath: string, batch: SourceBatch, log: (mes
         identities.set(handle, marks.get(matches[0])!);
       }
       let content = splice(original, initial.map(({ node }) => ({ start: node.openingElement.name.end!, end: node.openingElement.name.end!, text: ` ${marker}="${marks.get(node)}"` })));
+      // Lookups only read the parse of the current content, so one parse per
+      // content is enough: it is redone exactly when an operation changes it.
+      // (Re-parsing the whole file per element made one ungroup of a converted
+      // node take ~20 s.) Patchers get the string and parse for themselves.
+      let parsedFor: string | undefined;
+      let parsedContent: { ast: Parameters<typeof findJsxElementPath>[0]; nodes: ReturnType<typeof nodes> } | undefined;
+      const current = () => {
+        if (parsedFor !== content || !parsedContent) {
+          const parsed = parseAst(content);
+          if (parsed.error) throw new Error(parsed.error);
+          parsedContent = { ast: parsed.ast, nodes: computeStructuralIds(parsed.ast).map(({ node, id }) => ({ node: node as unknown as t.JSXElement, id })) };
+          parsedFor = content;
+        }
+        return parsedContent;
+      };
       const locate = (handle: string): SourceLocator => {
         const identity = identities.get(handle);
         if (identity === SCENE_ROOT_STABLE_ID) return { stableId: SCENE_ROOT_STABLE_ID, line: 0, column: 0, tag: "__root__" };
         if (identity == null) throw new Error(`Unknown element handle ${handle}`);
-        const found = nodes(content).find(({ node }) => readStringAttr(node.openingElement, marker) === identity);
+        const found = current().nodes.find(({ node }) => readStringAttr(node.openingElement, marker) === identity);
         if (!found) throw new Error(`Element ${handle} was removed earlier in this batch`);
         return locator(found.node, found.id);
       };
-      const check = (handle: string, role: Parameters<typeof expectSourceTag>[3]) => {
+      const check = (handle: string, role: TagRole) => {
         const loc = locate(handle);
-        expectSourceTag(content, loc, batch.elements[handle]?.tag, role);
+        expectTagIn(current().ast, loc, batch.elements[handle]?.tag, role);
         return loc;
       };
       const apply = (r: { ok: boolean; content?: string; error?: string; locked?: boolean }) => {
@@ -285,7 +306,7 @@ async function commitSourceBatch(fullPath: string, batch: SourceBatch, log: (mes
       }
       const locators: Record<string, SourceLocator | null> = {};
       // Strip first: marker widths must not contaminate the returned columns.
-      const finalMarked = nodes(content);
+      const finalMarked = current().nodes;
       const identitiesById = new Map(finalMarked.map(({ node, id }) => [id, readStringAttr(node.openingElement, marker)]));
       content = clean(content);
       const final = nodes(content);
