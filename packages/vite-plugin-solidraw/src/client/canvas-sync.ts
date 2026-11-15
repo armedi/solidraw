@@ -944,6 +944,16 @@ export function wireCanvasToCode(editor: Editor, entryFile: string | null) {
       for (const intent of intents.values()) if (!intent.source && intent.shape) provisionalIds.add(intent.shape.id);
       for (const id of groupWraps) provisionalIds.add(id);
       for (const id of wrapped.keys()) provisionalIds.add(id);
+      // The restore must not keep an unwritten change in a prop the JSX omits.
+      const fromSource = new Map<string, Set<string>>();
+      for (const intent of intents.values()) {
+        if (!intent.source) continue;
+        const keys = new Set(Object.keys(intent.props).map((k) => k === "text" ? "richText" : k === "fontSize" ? "size" : k));
+        if (!keys.size) continue;
+        const ids = new Set<string>([...byShape].filter(([, key]) => key === intent.key).map(([id]) => id));
+        if (intent.shape) ids.add(intent.shape.id);
+        for (const id of ids) fromSource.set(id, new Set([...(fromSource.get(id) ?? []), ...keys]));
+      }
       intents.clear(); byShape.clear(); bySource.clear(); orders.clear(); orderBefore.clear();
       groupWraps.clear(); pendingUnwrap.clear(); dissolvingGroups.clear();
       if (timer) { clearTimeout(timer); timer = null; }
@@ -952,11 +962,15 @@ export function wireCanvasToCode(editor: Editor, entryFile: string | null) {
           editor.run(() => editor.deleteShapes([...provisionalIds].filter((id) => editor.getShape(id) && !sourceOf(editor.getShape(id)))), { history: "ignore" });
         });
       });
-      reconcile("restore");
       if (reload) {
+        // The scene is behind the source; that is why the edit was refused. A
+        // reconcile from it would show an older revision than the file holds,
+        // so the reload, which reads the committed file, is the restore.
         sessionStorage.setItem(SOURCE_EDIT_REFUSED_KEY, error);
         if (activeEntryFile) sessionStorage.setItem("solidraw:restore-page", activeEntryFile);
         window.location.reload();
+      } else {
+        reconcile("restore", { fromSource });
       }
     };
 
