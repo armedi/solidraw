@@ -365,7 +365,10 @@ test("resizing, restyling and labelling a provisional shape are all written afte
   await expect.poll(() => page.evaluate(() => !!(window as any).__solidrawEditor.getEditingShapeId())).toBe(true);
   await page.waitForTimeout(300);
   // Type only once the label editor has focus, or the keys go to the canvas.
-  await expect.poll(() => page.evaluate(() => !!document.activeElement?.classList.contains("ProseMirror"))).toBe(true);
+  // Editing can start without DOM focus; then click into the label editor.
+  const labelFocused = () => page.evaluate(() => !!document.activeElement?.classList.contains("ProseMirror"));
+  if (!await labelFocused()) await page.locator(`[data-shape-id="${id}"] [contenteditable="true"]`).first().click();
+  await expect.poll(labelFocused).toBe(true);
   await page.keyboard.press("ControlOrMeta+a");
   await page.waitForTimeout(100);
   await page.keyboard.type("Queued label", { delay: 20 });
@@ -705,35 +708,94 @@ test("deleting then undoing a provisional shape keeps the restored element", asy
 });
 
 test("an unanswered insert is bounded by the deadline and refused visibly", async ({ page }) => {
+  // The real answer budget is a minute; this test injects a short one (the
+  // writer's test-only __solidrawWriterBudget seam) instead of waiting for it.
+  await page.addInitScript(() => { (window as any).__solidrawWriterBudget = { answerAttemptMs: 1_000, answerTotalMs: 3_000 }; });
   save(FILE, ONE_GEO);
   await openEditor(page, { pageName: "Diagrams" });
   await expectEditorSyncIdle(page, { ms: 300 });
 
   let release!: () => void;
   const gate = new Promise<void>((resolve) => (release = resolve));
-  const state = { requests: 0 };
+  const state = { requests: 0, batchIds: [] as string[] };
   await page.route("**/__solidraw/api/applySourceBatch", async (route) => {
     state.requests++;
+    state.batchIds.push(route.request().postDataJSON().batchId);
     await gate;
     await route.continue().catch(() => {});
   });
 
   const { id } = await createRect(page);
   await expect.poll(() => state.requests).toBeGreaterThan(0);
-  await page.waitForTimeout(7000);
+  await expect(page.getByTestId("scene-error")).toContainText("may already have been applied", { timeout: 15_000 });
 
   const status = await page.evaluate(() => ({
     flushing: (window as any).__solidrawCanvasSyncFlushing?.() ?? false,
     pending: (window as any).__solidrawPendingProvisionals?.() ?? 0,
   }));
-  const banner = await page.getByTestId("scene-error").allTextContents();
   expect(status).toEqual({ flushing: false, pending: 0 });
-  expect(banner.join(" ")).toContain("may already have been applied");
+  // Each aborted attempt was retried as the same batch.
+  expect(state.requests).toBeGreaterThan(1);
+  expect(new Set(state.batchIds).size).toBe(1);
   expect(read(FILE)).toBe(ONE_GEO);
 
   release();
   await expectEditorSyncIdle(page, { timeout: 20_000, ms: 300 });
   expect(await page.evaluate((id) => !!(window as any).__solidrawEditor.getShape(id), id)).toBe(false);
+});
+
+test("a server answer slower than the scene budget is waited for, not refused", async ({ page }) => {
+  save(FILE, ONE_GEO);
+  await openEditor(page, { pageName: "Diagrams" });
+  await expectEditorSyncIdle(page, { ms: 300 });
+  const state = { requests: 0 };
+  await page.route("**/__solidraw/api/applySourceBatch", async (route) => {
+    // The first answer takes longer than the old 6 s deadline.
+    if (++state.requests === 1) await new Promise((resolve) => setTimeout(resolve, 8_000));
+    await route.continue().catch(() => {});
+  });
+  await createRect(page);
+  await expect.poll(() => state.requests).toBe(1);
+  await page.waitForTimeout(7_000);
+  await expect(page.getByTestId("scene-error")).toHaveCount(0);
+  await expect.poll(() => read(FILE), { timeout: 15_000 }).toContain("<rect");
+  await expectEditorSyncIdle(page, { ms: 600 });
+
+  expect(expectParses(FILE).match(/<rect\b/g)).toHaveLength(1);
+  expect(state.requests).toBe(1);
+  expect(await page.evaluate(() => (window as any).__solidrawEditor.getCurrentPageShapes()
+    .filter((s: any) => s.type === "geo").map((s: any) => !!s.meta.solidrawKey))).toEqual([true, true]);
+  await expect(page.getByTestId("scene-error")).toHaveCount(0);
+});
+
+test("an aborted slow attempt is retried as the same batch and gets the committed result", async ({ page }) => {
+  await page.addInitScript(() => { (window as any).__solidrawWriterBudget = { answerAttemptMs: 1_000, answerTotalMs: 20_000 }; });
+  save(FILE, ONE_GEO);
+  await openEditor(page, { pageName: "Diagrams" });
+  await expectEditorSyncIdle(page, { ms: 300 });
+  const state = { requests: 0, batchIds: [] as string[] };
+  await page.route("**/__solidraw/api/applySourceBatch", async (route) => {
+    state.requests++;
+    state.batchIds.push(route.request().postDataJSON().batchId);
+    if (state.requests === 1) {
+      // The server commits at once, but the answer is slower than the attempt
+      // budget: the client aborts and retries the same batch id.
+      const response = await route.fetch();
+      await new Promise((resolve) => setTimeout(resolve, 2_000));
+      await route.fulfill({ response }).catch(() => {});
+      return;
+    }
+    await route.continue().catch(() => {});
+  });
+  await createRect(page);
+  await expect.poll(() => state.requests, { timeout: 10_000 }).toBeGreaterThan(1);
+  await expectEditorSyncIdle(page, { ms: 600 });
+
+  expect(new Set(state.batchIds.slice(0, 2)).size).toBe(1);
+  expect(expectParses(FILE).match(/<rect\b/g)).toHaveLength(1);
+  expect(await page.evaluate(() => (window as any).__solidrawEditor.getCurrentPageShapes()
+    .filter((s: any) => s.type === "geo").map((s: any) => !!s.meta.solidrawKey))).toEqual([true, true]);
+  await expect(page.getByTestId("scene-error")).toHaveCount(0);
 });
 
 test("adoption preserves an earlier provisional color and a later canonical position", async ({ page }) => {
