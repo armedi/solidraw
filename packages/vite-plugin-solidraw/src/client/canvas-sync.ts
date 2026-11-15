@@ -159,7 +159,9 @@ let flushIdle: (() => Promise<void>) | null = null;
  * flushes queued edits instead of waiting for the debounce timer. A flush that
  * meets a revision conflict is still in flight while it waits for the scene
  * and retries (bounded by CanvasBatchWriter), so this covers that too.
- * Rejects if write-back is not idle within 15 seconds.
+ * Rejects if write-back is not idle within 15 seconds of the call or of the
+ * last send, but never while a send is still inside the writer's budget (a
+ * slow server answer may take up to WRITER_BUDGET.answerTotalMs).
  */
 export function flushCanvasSyncAndIdle(): Promise<void> {
   return flushIdle?.() ?? Promise.resolve();
@@ -170,6 +172,7 @@ export function setCanvasSyncEntryFile(entryFile: string | null) {
 }
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, Math.max(0, ms)));
+const IDLE_MS = 15_000;
 
 export function wireCanvasToCode(editor: Editor, entryFile: string | null) {
   setCanvasSyncEntryFile(entryFile);
@@ -495,9 +498,14 @@ export function wireCanvasToCode(editor: Editor, entryFile: string | null) {
     void startFlush();
   };
   flushIdle = async () => {
-    const deadline = Date.now() + 15_000;
-    while (Date.now() < deadline) {
-      const remaining = deadline - Date.now();
+    // 15 s to become idle, counted from the call or from the end of the last
+    // send, and extended while a send is inside its own budget
+    // (writer.activeUntil): never reject while the server may legitimately
+    // still be committing.
+    const idleBy = Date.now() + IDLE_MS;
+    const deadline = () => Math.max(idleBy, writer.activeUntil, writer.lastSendEnded + IDLE_MS);
+    while (Date.now() < deadline()) {
+      const remaining = deadline() - Date.now();
       if (running) { await Promise.race([running, sleep(remaining)]); continue; }
       if (gestureActive()) { await sleep(Math.min(25, remaining)); continue; }
       // No flush can replay intent against a locator that has not arrived, and
@@ -508,7 +516,7 @@ export function wireCanvasToCode(editor: Editor, entryFile: string | null) {
       if (timer) { clearTimeout(timer); timer = null; }
       await Promise.race([startFlush(), sleep(remaining)]);
     }
-    throw new Error("Canvas write-back did not finish within 15 seconds.");
+    throw new Error("Canvas write-back did not become idle within 15 seconds of its last activity.");
   };
 
   clearOrderSnapshotHook = () => orderBefore.clear();
