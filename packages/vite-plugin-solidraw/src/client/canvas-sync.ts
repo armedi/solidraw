@@ -21,15 +21,18 @@ import { shapeToPatchProps, tagForNewShape } from "./shape-patch.ts";
 import { CanvasBatch, CanvasBatchWriter, sourceOf } from "./canvas-batch.ts";
 import {
   adoptedSource,
+  desiredProps,
+  exists,
   parentKey,
-  refKey,
   sameParent,
   sameTerminal,
-  sourceRef,
+  sourceIndex,
   TERMINALS,
   type AdoptedSource,
+  type Change,
   type OrderIntent,
   type ParentRef,
+  type PropChanges,
   type ShapeIntent,
   type ShapeRef,
   type Terminal,
@@ -45,6 +48,8 @@ export { shapeToPatchProps };
 
 const byIndex = (a: TLShape, b: TLShape) => (a.index < b.index ? -1 : a.index > b.index ? 1 : 0);
 const round2 = (n: number) => Math.round(n * 100) / 100;
+const sameRefs = (a: { key: string }[], b: { key: string }[]) =>
+  a.length === b.length && a.every((ref, i) => ref.key === b[i]!.key);
 
 const GEO_JSX_PROPS = new Set([
   "x",
@@ -187,6 +192,8 @@ export function wireCanvasToCode(editor: Editor, entryFile: string | null) {
   const intents = new Map<string, ShapeIntent>();
   /** Current tldraw instance → intent key. Re-bound when HMR replaces an instance. */
   const byShape = new Map<TLShapeId, string>();
+  /** Exact revision-scoped locator → immutable intent id. Old aliases stay valid. */
+  const bySource = new Map<string, string>();
   /** Pending z-order choices, by parent identity. */
   const orders = new Map<string, OrderIntent>();
   /** Live sibling order just before an index change, used to skip no-op orders. */
@@ -203,10 +210,17 @@ export function wireCanvasToCode(editor: Editor, entryFile: string | null) {
   const pageFile = () => activeEntryFile?.replace(/^\//, "") ?? sceneRoot?.file ?? "";
 
   const intentFor = (shape: TLShape): ShapeIntent | undefined => {
-    const known = byShape.get(shape.id);
-    if (known) return intents.get(known) ?? undefined;
     const src = sourceOf(shape);
-    return src ? intents.get(`src:${src.key}`) : undefined;
+    const exact = src && bySource.get(sourceIndex(adoptedSource(src)));
+    if (exact) return intents.get(exact);
+    const known = byShape.get(shape.id);
+    const intent = known && intents.get(known);
+    if (!intent) return undefined;
+    if (!src && !intent.source) return intent;
+    if (src && intent.source && provenSameSource(intent.source, adoptedSource(src))) return intent;
+    // Renderer reuse is not a transition of logical identity.
+    byShape.delete(shape.id);
+    return undefined;
   };
 
   const pendingIntent = (shape: TLShape): ShapeIntent | undefined => {
@@ -220,10 +234,8 @@ export function wireCanvasToCode(editor: Editor, entryFile: string | null) {
     if (isPageParent(editor, String(shape.parentId))) return { kind: "page", file: ownFile };
     const parent = editor.getShape(shape.parentId);
     if (!parent) return { kind: "page", file: ownFile };
-    const src = sourceOf(parent);
-    if (src) return { kind: "source", source: adoptedSource(src), shapeId: parent.id };
-    const intent = intentFor(parent);
-    if (intent && !intent.source) return { kind: "provisional", key: intent.key, shapeId: parent.id };
+    const intent = ensureIntent(parent);
+    if (intent) return { kind: "intent", key: intent.key };
     return { kind: "unmanaged", id: parent.id };
   };
 
@@ -231,15 +243,14 @@ export function wireCanvasToCode(editor: Editor, entryFile: string | null) {
   const sourceParentRef = (shape: TLShape): ParentRef | undefined => {
     const src = sourceOf(shape);
     if (!src) return undefined;
-    if (src.parentKey == null) return { kind: "page", file: src.file };
-    const parent = editor.getCurrentPageShapes().find((s) => sourceOf(s)?.key === src.parentKey);
-    if (parent) return { kind: "source", source: adoptedSource(sourceOf(parent)!), shapeId: parent.id };
+    if (src.parentKey === null) return { kind: "page", file: src.file };
+    if (src.parentKey === undefined) return undefined; // an insert receipt has no parent metadata
+    const parent = editor.getCurrentPageShapes().find((s) => sourceOf(s)?.key === src.parentKey && sourceOf(s)?.revision === src.revision);
+    if (parent) return { kind: "intent", key: ensureIntent(parent)!.key };
     const at = src.parentKey.indexOf("#");
     if (at < 0) return undefined;
-    return {
-      kind: "source",
-      source: { key: src.parentKey, file: src.parentKey.slice(0, at), stableId: src.parentKey.slice(at + 1), line: 0, column: 0, tag: "group", revision: src.revision },
-    };
+    const intent = ensureSourceIntent({ key: src.parentKey, file: src.parentKey.slice(0, at), stableId: src.parentKey.slice(at + 1), line: 0, column: 0, tag: "group", revision: src.revision });
+    return { kind: "intent", key: intent.key };
   };
 
   /** Parent identity for a new element: skip unmanaged tldraw groups, as inserts do. */
@@ -249,20 +260,16 @@ export function wireCanvasToCode(editor: Editor, entryFile: string | null) {
     while (parentId && !isPageParent(editor, String(parentId))) {
       const parent = editor.getShape(parentId);
       if (!parent) break;
-      const src = sourceOf(parent);
-      if (src) return { kind: "source", source: adoptedSource(src), shapeId: parent.id };
-      const intent = intentFor(parent);
-      if (intent && !intent.source) return { kind: "provisional", key: intent.key, shapeId: parent.id };
+      const intent = ensureIntent(parent);
+      if (intent) return { kind: "intent", key: intent.key };
       parentId = parent.parentId;
     }
     return { kind: "page", file: ownFile };
   };
 
   const refForShape = (shape: TLShape): ShapeRef | undefined => {
-    const src = sourceOf(shape);
-    if (src) return { kind: "source", source: adoptedSource(src), shapeId: shape.id };
-    const intent = pendingIntent(shape);
-    return intent ? { kind: "provisional", key: intent.key, shapeId: shape.id } : undefined;
+    const intent = ensureIntent(shape);
+    return intent ? { kind: "intent", key: intent.key } : undefined;
   };
 
   const liveRefs = (parentId: string): ShapeRef[] =>
@@ -279,10 +286,8 @@ export function wireCanvasToCode(editor: Editor, entryFile: string | null) {
     if (isPageParent(editor, parentId)) return { kind: "page", file: pageFile() };
     const parent = editor.getShape(parentId as TLShapeId);
     if (!parent) return { kind: "page", file: pageFile() };
-    const src = sourceOf(parent);
-    if (src) return { kind: "source", source: adoptedSource(src), shapeId: parent.id };
-    const intent = intentFor(parent);
-    if (intent && !intent.source) return { kind: "provisional", key: intent.key, shapeId: parent.id };
+    const intent = ensureIntent(parent);
+    if (intent) return { kind: "intent", key: intent.key };
     return { kind: "unmanaged", id: parent.id };
   };
 
@@ -293,72 +298,74 @@ export function wireCanvasToCode(editor: Editor, entryFile: string | null) {
     if (binding) {
       const target = editor.getShape(binding.toId);
       if (target) {
-        const src = sourceOf(target);
-        if (src) return { kind: "target", ref: { kind: "source", source: adoptedSource(src), shapeId: target.id } };
-        const targetIntent = intentFor(target);
-        if (targetIntent && !targetIntent.source) {
-          return { kind: "target", ref: { kind: "provisional", key: targetIntent.key, shapeId: target.id } };
-        }
+        const targetIntent = ensureIntent(target);
+        if (targetIntent) return { kind: "target", ref: { kind: "intent", key: targetIntent.key } };
       }
     }
     const point = (shape.props as Record<string, unknown>)[term] as { x: number; y: number } | undefined;
     return { kind: "point", x: round2(point?.x ?? 0), y: round2(point?.y ?? 0) };
   };
 
-  const ensureIntent = (shape: TLShape, prev?: TLShape): ShapeIntent | undefined => {
-    let key = byShape.get(shape.id);
-    let intent = key ? intents.get(key) : undefined;
-    if (!intent) {
-      const src = sourceOf(shape);
-      if (!src) return undefined;
-      key = `src:${src.key}`;
-      intent = intents.get(key);
-      if (!intent) {
-        const parent = sourceParentRef(shape) ?? immediateParentRef(shape);
-        intent = {
-          key,
-          seq: ++editSeq,
-          shapeId: shape.id,
-          shape,
-          desired: shapeToPatchProps(shape, editor),
-          file: src.file,
-          tag: src.tag ?? "geo",
-          base: shapeToPatchProps(prev ?? shape, editor),
-          exists: true,
-          source: adoptedSource(src),
-          state: "adopted",
-          fromParent: (prev && sourceParentRef(prev)) ?? parent,
-          parent,
-          parentDirty: false,
-          terminals: {},
-          terminalDirty: new Set(),
-        };
-        if (shape.type === "arrow") {
-          for (const term of TERMINALS) intent.terminals[term] = terminalDesire(shape, term);
-        }
-        intents.set(key, intent);
+  function bindInstance(intent: ShapeIntent, shape: TLShape) {
+    for (const [id, key] of byShape) if (key === intent.key && id !== shape.id) byShape.delete(id);
+    intent.shape = shape;
+    byShape.set(shape.id, intent.key);
+  }
+
+  function ensureSourceIntent(source: AdoptedSource): ShapeIntent {
+    const known = bySource.get(sourceIndex(source));
+    const existing = known && intents.get(known);
+    if (existing) return existing;
+    const intent: ShapeIntent = {
+      key: crypto.randomUUID(), file: source.file, tag: source.tag,
+      base: {}, props: {}, source, state: "adopted",
+      fromParent: { kind: "page", file: source.file }, baseTerminals: {}, terminals: {},
+    };
+    intents.set(intent.key, intent);
+    bySource.set(sourceIndex(source), intent.key);
+    return intent;
+  }
+
+  function ensureIntent(shape: TLShape, prev?: TLShape): ShapeIntent | undefined {
+    const existing = intentFor(shape);
+    if (existing?.shape) return existing;
+    const src = sourceOf(shape);
+    if (!src) return undefined;
+    const intent = ensureSourceIntent(adoptedSource(src));
+    const initialized = !!intent.shape;
+    bindInstance(intent, prev ?? shape);
+    if (!initialized) {
+      intent.base = shapeToPatchProps(prev ?? shape, editor);
+      intent.fromParent = sourceParentRef(prev ?? shape) ?? immediateParentRef(prev ?? shape);
+      if (shape.type === "arrow") {
+        for (const term of TERMINALS) intent.baseTerminals[term] = terminalDesire(prev ?? shape, term);
       }
-      byShape.set(shape.id, key);
     }
     return intent;
-  };
+  }
 
   const touchIntent = (shape: TLShape, prev?: TLShape): ShapeIntent | undefined => {
     const intent = ensureIntent(shape, prev);
     if (!intent) return undefined;
-    intent.seq = ++editSeq;
-    intent.shape = shape;
-    intent.desired = shapeToPatchProps(shape, editor);
-    intent.shapeId = shape.id;
-    byShape.set(shape.id, intent.key);
+    if (prev) {
+      const before = shapeToPatchProps(prev, editor);
+      const after = shapeToPatchProps(shape, editor);
+      const changed = Object.fromEntries(Object.entries(after).filter(([key, value]) => before[key] !== value));
+      const bound = shape.type === "arrow" && TERMINALS.some((term) =>
+        (intent.terminals[term]?.value ?? intent.baseTerminals[term])?.kind === "target");
+      const seq = ++editSeq;
+      for (const [key, value] of Object.entries(filterPatchProps(shape, changed, bound))) {
+        intent.props[key] = { value, seq };
+      }
+    }
+    bindInstance(intent, shape);
     return intent;
   };
 
   const recordTerminal = (shape: TLShape, term: Terminal): void => {
     const intent = touchIntent(shape);
     if (!intent) return;
-    intent.terminals[term] = terminalDesire(shape, term);
-    intent.terminalDirty.add(term);
+    intent.terminals[term] = { value: terminalDesire(shape, term), seq: ++editSeq };
   };
 
   /**
@@ -371,28 +378,21 @@ export function wireCanvasToCode(editor: Editor, entryFile: string | null) {
     const intent = intentFor(shape);
     if (!intent?.source) return;
     const remote = shapeToPatchProps(shape, editor);
-    const keys = new Set([...Object.keys(remote), ...Object.keys(intent.base), ...Object.keys(intent.desired)]);
+    const keys = new Set([...Object.keys(remote), ...Object.keys(intent.base)]);
     for (const key of keys) {
-      if (intent.desired[key] !== intent.base[key]) continue; // a user edit is pending
+      if (intent.props[key]) continue;
       if (remote[key] === undefined) {
         delete intent.base[key];
-        delete intent.desired[key];
       } else {
         intent.base[key] = remote[key];
-        intent.desired[key] = remote[key];
       }
     }
-    intent.shape = shape;
-    intent.shapeId = shape.id;
-    byShape.set(shape.id, intent.key);
-    for (const term of TERMINALS) {
-      if (!intent.terminalDirty.has(term)) intent.terminals[term] = terminalDesire(shape, term);
+    bindInstance(intent, shape);
+    if (shape.type === "arrow") for (const term of TERMINALS) {
+      if (!intent.terminals[term]) intent.baseTerminals[term] = terminalDesire(shape, term);
     }
     const parent = sourceParentRef(shape);
-    if (parent && !intent.parentDirty) {
-      intent.parent = parent;
-      intent.fromParent = parent;
-    }
+    if (parent && !intent.parent) intent.fromParent = parent;
   };
 
   /** A fast capture of the live order before an index change is applied. */
@@ -409,21 +409,14 @@ export function wireCanvasToCode(editor: Editor, entryFile: string | null) {
     orderBefore.delete(key);
     const members = liveRefs(parentId);
     const existing = orders.get(key);
-    if (existing) {
-      existing.members = members;
-      existing.seq = ++editSeq;
-    } else {
-      orders.set(key, { seq: ++editSeq, parent: before?.parent ?? parentRefForId(parentId), before: before?.members ?? members, members });
-    }
+    // An index key can change without changing relative order. Do not record a
+    // user change in that case. Once recorded, only its exact receipt clears it.
+    if (sameRefs(before?.members ?? members, members)) return;
+    if (existing && sameRefs(existing.value, members)) return;
+    orders.set(key, { seq: ++editSeq, parent: before?.parent ?? parentRefForId(parentId), value: members });
     schedule(0);
   };
 
-  (globalThis as typeof globalThis & { __solidrawPendingProvisionals?: () => number }).__solidrawPendingProvisionals =
-    () => {
-      let n = 0;
-      for (const intent of intents.values()) if (!intent.source && (intent.state === "pending" || intent.state === "inserted")) n++;
-      return n;
-    };
   let timer: ReturnType<typeof setTimeout> | null = null;
   let flushing = false;
   let groupWrapInProgress = false;
@@ -437,26 +430,20 @@ export function wireCanvasToCode(editor: Editor, entryFile: string | null) {
   (globalThis as typeof globalThis & { __solidrawGroupWrapBusy?: () => boolean }).__solidrawGroupWrapBusy =
     () => groupWrapInProgress || groupWraps.size > 0;
 
-  const patchFor = (intent: ShapeIntent) => {
-    const changed: PatchProps = {};
-    for (const [k, v] of Object.entries(intent.desired)) if (intent.base[k] !== v) changed[k] = v;
-    const bound = intent.shape.type === "arrow" && TERMINALS.some((term) => intent.terminals[term]?.kind === "target");
-    return { now: intent.desired, filtered: filterPatchProps(intent.shape, changed, bound) };
-  };
-
   const pendingProvisionals = () => {
     let n = 0;
     for (const intent of intents.values()) if (!intent.source && (intent.state === "pending" || intent.state === "inserted")) n++;
     return n;
   };
+  (globalThis as typeof globalThis & { __solidrawPendingProvisionals?: () => number }).__solidrawPendingProvisionals = pendingProvisionals;
 
   const hasPendingWriteback = () => {
     if (running !== null || timer !== null) return true;
     if (groupWraps.size > 0 || pendingUnwrap.size > 0 || orders.size > 0) return true;
     for (const intent of intents.values()) {
       if (!intent.source) return true;
-      if (!intent.exists || intent.parentDirty || intent.terminalDirty.size > 0) return true;
-      if (Object.keys(patchFor(intent).filtered).length > 0) return true;
+      if (intent.existence || intent.parent || Object.keys(intent.terminals).length > 0) return true;
+      if (Object.keys(intent.props).length > 0) return true;
     }
     return false;
   };
@@ -501,6 +488,14 @@ export function wireCanvasToCode(editor: Editor, entryFile: string | null) {
   const isUserEdit = (source: string) => source !== "remote" && !isApplyingScene();
 
   onReconcile((_stats, reason) => {
+    // noteApplied has published the scene's locators by this point. Shape store
+    // side effects run earlier, while sourceOf still describes the old scene.
+    refreshRecordIdentities();
+    for (const intent of intents.values()) {
+      if (!intent.source) continue;
+      const live = liveShapeForSource(intent.source);
+      if (live) rebaseFromScene(live);
+    }
     if (reason === "mount" || reason === "fallback") {
       orderBefore.clear();
       void refreshSceneRoot();
@@ -526,18 +521,17 @@ export function wireCanvasToCode(editor: Editor, entryFile: string | null) {
       const known = sourceParentRef(next) ?? sourceParentRef(prev);
       if (dissolvingGroups.has(prev.parentId as TLShapeId)) {
         // The unwrap moves the children in JSX; no extra move is wanted.
-        intent.parent = known ?? intent.fromParent;
-        intent.parentDirty = false;
+        intent.fromParent = known ?? intent.fromParent;
+        delete intent.parent;
       } else if (desired.kind === "unmanaged") {
         // An unmanaged tldraw group is being wrapped; the wrapper moves the
         // children in JSX. A move intent here would race the wrap.
-        intent.parent = known ?? intent.fromParent;
-        intent.parentDirty = false;
+        intent.fromParent = known ?? intent.fromParent;
+        delete intent.parent;
         groupWraps.add(desired.id);
       } else {
         const unchanged = !!known && sameParent(desired, known);
-        intent.parent = unchanged ? known! : desired;
-        intent.parentDirty = !unchanged;
+        if (!unchanged || intent.parent) intent.parent = { value: desired, seq: ++editSeq };
         const newParent = editor.getShape(next.parentId);
         if (newParent?.type === "group" && !sourceOf(newParent) && !intentFor(newParent)) groupWraps.add(newParent.id);
       }
@@ -547,8 +541,7 @@ export function wireCanvasToCode(editor: Editor, entryFile: string | null) {
       const p1 = next.props as { start?: unknown; end?: unknown };
       for (const term of TERMINALS) {
         if (JSON.stringify(p0[term]) !== JSON.stringify(p1[term])) {
-          intent.terminals[term] = terminalDesire(next, term);
-          intent.terminalDirty.add(term);
+          intent.terminals[term] = { value: terminalDesire(next, term), seq: ++editSeq };
         }
       }
     }
@@ -559,7 +552,7 @@ export function wireCanvasToCode(editor: Editor, entryFile: string | null) {
 
   editor.sideEffects.registerAfterChangeHandler("shape", (prev, next, source) => {
     if (bypassCanvasSync) return;
-    if (!isUserEdit(source)) { rebaseFromScene(next); return; }
+    if (!isUserEdit(source)) return;
     if (prev.index !== next.index) recordOrder(String(next.parentId));
     if (prev.parentId !== next.parentId) schedule(0);
   });
@@ -581,12 +574,9 @@ export function wireCanvasToCode(editor: Editor, entryFile: string | null) {
     if (existing) {
       // History re-created a shape whose intent already exists. Undo of a
       // provisional delete clears the delete; it never re-inserts a duplicate.
-      if (!existing.exists) {
-        existing.exists = true;
-        existing.seq = ++editSeq;
-        existing.shape = shape;
-        existing.shapeId = shape.id;
-        byShape.set(shape.id, existing.key);
+      if (!exists(existing)) {
+        existing.existence = { value: true, seq: ++editSeq };
+        bindInstance(existing, shape);
         schedule(0);
       }
       return;
@@ -599,35 +589,28 @@ export function wireCanvasToCode(editor: Editor, entryFile: string | null) {
     if (sourceOf(shape) || !tagForNewShape(shape)) return;
     const tag = tagForNewShape(shape)!;
     const parent = managedParentRef(shape);
-    const parentIntent = parent.kind === "provisional" ? intents.get(parent.key) : undefined;
+    const parentIntent = parent.kind === "intent" ? intents.get(parent.key) : undefined;
     const file =
       parent.kind === "page"
         ? parent.file
-        : parent.kind === "source"
-          ? parent.source.file
-          : parentIntent?.file ?? pageFile();
-    const key = `prov:${crypto.randomUUID()}`;
+        : parentIntent?.file ?? pageFile();
+    const key = crypto.randomUUID();
     const intent: ShapeIntent = {
       key,
-      seq: ++editSeq,
-      shapeId: shape.id,
       shape,
-      desired: shapeToPatchProps(shape, editor),
       file,
       tag,
-      base: {},
-      exists: true,
+      base: shapeToPatchProps(shape, editor),
+      props: {},
+      existence: { value: true, seq: ++editSeq },
       state: "pending",
       fromParent: parent,
-      parent,
-      parentDirty: false,
+      baseTerminals: {},
       terminals: {},
-      terminalDirty: new Set(),
     };
     if (shape.type === "arrow") {
       for (const term of TERMINALS) {
-        intent.terminals[term] = terminalDesire(shape, term);
-        intent.terminalDirty.add(term);
+        intent.terminals[term] = { value: terminalDesire(shape, term), seq: ++editSeq };
       }
     }
     intents.set(key, intent);
@@ -643,7 +626,7 @@ export function wireCanvasToCode(editor: Editor, entryFile: string | null) {
       dissolvingGroups.add(shape.id);
       queueMicrotask(() => dissolvingGroups.delete(shape.id));
       for (const [key, order] of [...orders]) {
-        if (order.parent.kind === "source" && order.parent.source.key === src.key) orders.delete(key);
+        if (order.parent.kind === "intent" && intents.get(order.parent.key)?.source?.key === src.key) orders.delete(key);
       }
       schedule(0);
       return;
@@ -652,13 +635,11 @@ export function wireCanvasToCode(editor: Editor, entryFile: string | null) {
     if (!intent) return;
     if (intent.state === "pending" && !intent.source) {
       // The insert never left: cancelling the create is the whole edit.
-      intents.delete(intent.key);
-      byShape.delete(shape.id);
+      removeIntent(intent);
       schedule(0);
       return;
     }
-    intent.exists = false;
-    intent.seq = ++editSeq;
+    intent.existence = { value: false, seq: ++editSeq };
     intent.shape = shape;
     schedule(0);
   });
@@ -674,11 +655,11 @@ export function wireCanvasToCode(editor: Editor, entryFile: string | null) {
     schedule(150);
   };
   editor.sideEffects.registerAfterCreateHandler("binding", (binding, source) => {
-    if (!isUserEdit(source) || binding.type !== "arrow") return;
+    if (bypassCanvasSync || !isUserEdit(source) || binding.type !== "arrow") return;
     recordTerminalSoon(binding.fromId, (binding.props as { terminal: Terminal }).terminal);
   });
   editor.sideEffects.registerBeforeDeleteHandler("binding", (binding, source) => {
-    if (!isUserEdit(source) || binding.type !== "arrow") return;
+    if (bypassCanvasSync || !isUserEdit(source) || binding.type !== "arrow") return;
     // A before-delete still sees the binding; recapture after it is gone so a
     // detached terminal becomes the literal point, not a stale ref.
     const arrow = editor.getShape(binding.fromId);
@@ -691,7 +672,7 @@ export function wireCanvasToCode(editor: Editor, entryFile: string | null) {
     schedule(150);
   });
   editor.sideEffects.registerBeforeChangeHandler("binding", (prev, next, source) => {
-    if (!isUserEdit(source) || next.type !== "arrow") return next;
+    if (bypassCanvasSync || !isUserEdit(source) || next.type !== "arrow") return next;
     recordTerminalSoon(next.fromId, (next.props as { terminal: Terminal }).terminal);
     return next;
   });
@@ -700,11 +681,10 @@ export function wireCanvasToCode(editor: Editor, entryFile: string | null) {
     if (info.name === "pointer_up" || info.name === "key_up") schedule(0);
   });
 
-  const resolveShapeRef = (ref: ShapeRef): ShapeRef | "wait" | undefined => {
-    if (ref.kind === "source") return ref;
+  const resolveShapeRef = (ref: ShapeRef): { source: AdoptedSource; handle: string } | "wait" | undefined => {
     const intent = intents.get(ref.key);
     if (!intent) return undefined;
-    if (intent.source) return { kind: "source", source: intent.source, shapeId: intent.shapeId };
+    if (intent.source) return { source: intent.source, handle: intent.key };
     if (intent.state === "pending" || intent.state === "inserted") return "wait";
     return undefined;
   };
@@ -720,47 +700,64 @@ export function wireCanvasToCode(editor: Editor, entryFile: string | null) {
       if (applied) source.revision = applied;
       return { source, handle: `parent:${source.file}#${source.stableId}` };
     }
-    if (parent.kind === "source") return { source: parent.source, handle: `src:${parent.source.key}` };
-    if (parent.kind === "provisional") {
-      const intent = intents.get(parent.key);
-      if (!intent) return undefined;
-      if (intent.source) return { source: intent.source, handle: `src:${intent.source.key}` };
-      if (intent.state === "pending" || intent.state === "inserted") return "wait";
-      return undefined;
-    }
+    if (parent.kind === "intent") return resolveShapeRef(parent);
     return undefined;
   };
 
-  /** Update every logical reference to an adopted provisional. */
-  function resolveProvisionalRefs(provKey: string, source: AdoptedSource, parentReplacement: ParentRef = sourceRef(source)) {
-    const refReplacement = sourceRef(source);
+  /** Receipt-proven transitions can join two previously separate records.
+   * Rewrite all indexes and references together; never mutate a record's key. */
+  function redirectRefs(oldKey: string, replacement: ShapeRef, parentReplacement: ParentRef = replacement) {
+    const parent = (ref: ParentRef) => ref.kind === "intent" && ref.key === oldKey ? parentReplacement : ref;
+    const terminal = (desire: TerminalDesire): TerminalDesire =>
+      desire.kind === "target" && desire.ref.key === oldKey ? { kind: "target", ref: replacement } : desire;
     for (const intent of intents.values()) {
-      if (intent.parent.kind === "provisional" && intent.parent.key === provKey) intent.parent = parentReplacement;
-      if (intent.fromParent.kind === "provisional" && intent.fromParent.key === provKey) intent.fromParent = parentReplacement;
+      if (intent.parent) intent.parent = { ...intent.parent, value: parent(intent.parent.value) };
+      intent.fromParent = parent(intent.fromParent);
       for (const term of TERMINALS) {
         const desire = intent.terminals[term];
-        if (desire?.kind === "target" && desire.ref.kind === "provisional" && desire.ref.key === provKey) {
-          intent.terminals[term] = { kind: "target", ref: refReplacement };
-        }
+        if (desire) intent.terminals[term] = { ...desire, value: terminal(desire.value) };
+        const base = intent.baseTerminals[term];
+        if (base) intent.baseTerminals[term] = terminal(base);
       }
     }
     for (const [key, order] of [...orders]) {
-      if (order.parent.kind === "provisional" && order.parent.key === provKey) {
+      const nextOrder = {
+        ...order,
+        value: order.value.map((ref) => ref.key === oldKey ? replacement : ref),
+      };
+      if (order.parent.kind === "intent" && order.parent.key === oldKey) {
         orders.delete(key);
-        order.parent = parentReplacement;
+        nextOrder.parent = parentReplacement;
         const next = parentKey(parentReplacement);
         const cur = orders.get(next);
-        if (!cur || order.seq >= cur.seq) orders.set(next, order);
-      }
-      order.before = order.before.map((ref) => (ref.kind === "provisional" && ref.key === provKey ? refReplacement : ref));
-      order.members = order.members.map((ref) => (ref.kind === "provisional" && ref.key === provKey ? refReplacement : ref));
+        if (!cur || order.seq >= cur.seq) orders.set(next, nextOrder);
+      } else orders.set(key, nextOrder);
     }
   }
 
-  /**
-   * Adoption transfers identity, never intent. If the scene already made a
-   * canonical shape and the user edited it, the newer edit sequence wins.
-   */
+  const newer = <T,>(a: Change<T> | undefined, b: Change<T> | undefined) =>
+    !a || b && b.seq > a.seq ? b : a;
+
+  /** Called only with proof that both records denote the same source element. */
+  function mergeIntents(target: ShapeIntent, other: ShapeIntent) {
+    for (const [key, change] of Object.entries(other.props)) target.props[key] = newer(target.props[key], change)!;
+    target.existence = newer(target.existence, other.existence);
+    target.parent = newer(target.parent, other.parent);
+    for (const term of TERMINALS) {
+      const change = newer(target.terminals[term], other.terminals[term]);
+      if (change) target.terminals[term] = change;
+      else delete target.terminals[term];
+      if (!target.terminals[term]) target.baseTerminals[term] = other.baseTerminals[term];
+    }
+    for (const [key, value] of Object.entries(other.base)) if (!target.props[key]) target.base[key] = value;
+    if (!target.parent) target.fromParent = other.fromParent;
+    redirectRefs(other.key, { kind: "intent", key: target.key });
+    for (const [key, id] of bySource) if (id === other.key) bySource.set(key, target.key);
+    for (const [id, key] of byShape) if (key === other.key) byShape.delete(id);
+    intents.delete(other.key);
+  }
+
+  /** Adoption merges each field by its own sequence, never whole snapshots. */
   function adoptIdentity(
     provKey: string,
     source: AdoptedSource,
@@ -769,20 +766,19 @@ export function wireCanvasToCode(editor: Editor, entryFile: string | null) {
   ) {
     const prov = intents.get(provKey);
     if (!prov) return;
-    const sourceKey = `src:${source.key}`;
-    const canonical = intents.get(sourceKey);
-    const winner = canonical && canonical.seq > prov.seq ? canonical : prov;
-    intents.delete(provKey);
-    intents.delete(sourceKey);
-    winner.key = sourceKey;
-    winner.source = source;
-    winner.state = "adopted";
-    winner.shapeId = liveShapeId;
-    winner.file = source.file;
-    intents.set(sourceKey, winner);
-    byShape.set(liveShapeId, sourceKey);
-    if (liveShapeId !== prov.shapeId) byShape.delete(prov.shapeId);
-    resolveProvisionalRefs(provKey, source, parentReplacement);
+    const canonicalKey = bySource.get(sourceIndex(source));
+    const canonical = canonicalKey && intents.get(canonicalKey);
+    if (canonical && canonical !== prov) mergeIntents(prov, canonical);
+    // Remove *all* aliases of both instances, including an earlier provisional
+    // id replaced by HMR. Only the receipt-proven live instance is re-bound.
+    for (const [id, key] of byShape) if (key === prov.key || key === canonicalKey) byShape.delete(id);
+    prov.source = source;
+    prov.state = "adopted";
+    prov.file = source.file;
+    bySource.set(sourceIndex(source), prov.key);
+    const live = editor.getShape(liveShapeId);
+    if (live) bindInstance(prov, live);
+    if (parentReplacement) redirectRefs(prov.key, { kind: "intent", key: prov.key }, parentReplacement);
   }
 
   /**
@@ -806,17 +802,20 @@ export function wireCanvasToCode(editor: Editor, entryFile: string | null) {
       revision: res.revision,
     };
     const expectKey = source.key;
-    const exact = editor
-      .getCurrentPageShapes()
-      .find((s) => s.id !== provId && sourceOf(s)?.key === expectKey && sourceOf(s)?.revision === res.revision);
-    const canonical =
-      exact ??
-      editor.getCurrentPageShapes().find((s) => s.id !== provId && sourceOf(s)?.key === expectKey);
+    const applied = appliedSourceRevision(source.file);
+    const root = { stableId: "__root__", line: 0, column: 0, tag: "__root__" };
+    if (applied && applied !== source.revision &&
+        !writer.translate(source.file, applied, source.revision, root) &&
+        !writer.translate(source.file, source.revision, applied, source)) {
+      throw new Error("Source changed outside this canvas; insert identity could not be established. The canvas has been restored to source.");
+    }
+    const found = liveShapeForSource(source);
+    const canonical = found?.id !== provId ? found : undefined;
     if (canonical) {
       const canonicalShape = editor.getShape(canonical.id);
       const isContainer = canonicalShape?.type === "frame" || canonicalShape?.type === "group";
       const replacement: ParentRef = isContainer
-        ? { kind: "source", source: adoptedSource(sourceOf(canonical)!), shapeId: canonical.id }
+        ? { kind: "intent", key: intent.key }
         : canonicalShape?.parentId
           ? parentRefForId(String(canonicalShape.parentId))
           : { kind: "page", file: source.file };
@@ -836,11 +835,15 @@ export function wireCanvasToCode(editor: Editor, entryFile: string | null) {
       selectAfterReconcile = expectKey;
       return { id: provId, source };
     }
+    const existingSource = sourceOf(editor.getShape(provId));
+    if (existingSource && !provenSameSource(source, adoptedSource(existingSource))) {
+      throw new Error("Insert identity could not be established; the canvas has been restored to source.");
+    }
     withoutCanvasSync(() => {
       editor.run(() => {
         editor.updateShape({
           id: provId,
-          type: intent.shape.type,
+          type: intent.shape!.type,
           meta: {
             ...(editor.getShape(provId)?.meta ?? {}),
             solidrawKey: expectKey,
@@ -861,40 +864,40 @@ export function wireCanvasToCode(editor: Editor, entryFile: string | null) {
   /**
    * Our own writes can renumber stable ids; HMR can replace the instance that
    * represents a logical shape. Re-anchor each record to the renderer's current
-   * source map before building a batch, so a record never names a sibling that
-   * inherited its old positional id.
+   * source map only through exact receipts. If an outside edit has overtaken
+   * it, keep its old revision for the server to rebase or visibly refuse.
    */
   function refreshRecordIdentities() {
-    const refreshRef = (ref: ShapeRef): ShapeRef => {
-      if (ref.kind !== "source") return ref;
-      const live = liveShapeForSource(ref.source);
-      const src = live && sourceOf(live);
-      return live && src ? { kind: "source", source: adoptedSource(src), shapeId: live.id } : ref;
-    };
     for (const intent of intents.values()) {
       if (!intent.source) continue;
-      const live = editor.getShape(intent.shapeId) ?? liveShapeForSource(intent.source);
-      const src = live && sourceOf(live);
-      if (!live || !src) continue;
-      intent.shapeId = live.id;
-      byShape.set(live.id, intent.key);
-      intent.source = adoptedSource(src);
-      const parent = sourceParentRef(live);
-      if (parent) {
-        intent.fromParent = parent;
-        if (!intent.parentDirty) intent.parent = parent;
-      }
-      for (const term of TERMINALS) {
-        const desire = intent.terminals[term];
-        if (desire?.kind !== "target") continue;
-        intent.terminals[term] = { kind: "target", ref: refreshRef(desire.ref) };
+      const source = intent.source;
+      const applied = appliedSourceRevision(source.file);
+      if (applied) advanceIdentity(intent, applied);
+      const live = liveShapeForSource(intent.source!);
+      if (live) bindInstance(intent, live);
+      else {
+        for (const [id, key] of byShape) if (key === intent.key) byShape.delete(id);
       }
     }
-    for (const order of orders.values()) {
-      order.parent = order.parent.kind === "source" ? refreshRef(order.parent) : order.parent;
-      order.before = order.before.map(refreshRef);
-      order.members = order.members.map(refreshRef);
-    }
+  }
+
+  function advanceIdentity(intent: ShapeIntent, revision: string) {
+    const source = intent.source;
+    if (!source || source.revision === revision) return;
+    const loc = writer.translate(source.file, source.revision, revision, source);
+    if (!loc) return;
+    const next = { ...source, ...loc, key: `${source.file}#${loc.stableId}`, revision };
+    const existingKey = bySource.get(sourceIndex(next));
+    const existing = existingKey && intents.get(existingKey);
+    if (existing && existing !== intent) mergeIntents(intent, existing);
+    intent.source = next;
+    bySource.set(sourceIndex(intent.source), intent.key);
+  }
+
+  function removeIntent(intent: ShapeIntent) {
+    intents.delete(intent.key);
+    for (const [id, key] of byShape) if (key === intent.key) byShape.delete(id);
+    for (const [locator, key] of bySource) if (key === intent.key) bySource.delete(locator);
   }
 
   async function flush() {
@@ -906,17 +909,16 @@ export function wireCanvasToCode(editor: Editor, entryFile: string | null) {
     const wrapped = new Map<TLShapeId, string>();
     const written = new Map<string, string>();
     let anyRefused = false;
-    type ResolvedParent = { source: AdoptedSource; handle: string };
 
     const refused = (error: string, reload = false) => {
       anyRefused = true;
       console.warn("[solidraw] source edit refused:", error);
       window.dispatchEvent(new CustomEvent("solidraw:source-edit-refused", { detail: error }));
       const provisionalIds = new Set<TLShapeId>();
-      for (const intent of intents.values()) if (!intent.source) provisionalIds.add(intent.shapeId);
+      for (const intent of intents.values()) if (!intent.source && intent.shape) provisionalIds.add(intent.shape.id);
       for (const id of groupWraps) provisionalIds.add(id);
       for (const id of wrapped.keys()) provisionalIds.add(id);
-      intents.clear(); byShape.clear(); orders.clear(); orderBefore.clear();
+      intents.clear(); byShape.clear(); bySource.clear(); orders.clear(); orderBefore.clear();
       groupWraps.clear(); pendingUnwrap.clear(); dissolvingGroups.clear();
       if (timer) { clearTimeout(timer); timer = null; }
       withoutCanvasSync(() => {
@@ -932,73 +934,86 @@ export function wireCanvasToCode(editor: Editor, entryFile: string | null) {
       }
     };
 
-    type PatchApplied = { intent: ShapeIntent; sent: PatchProps; seq: number; file: string };
-    type ParentApplied = { intent: ShapeIntent; parent: ParentRef; seq: number; file: string };
-    type DeleteApplied = { intent: ShapeIntent; seq: number; file: string };
-    type TerminalApplied = { intent: ShapeIntent; terms: Terminal[]; desires: Partial<Record<Terminal, TerminalDesire>>; file: string };
-    type InsertApplied = { intent: ShapeIntent; handle: TLShapeId; seq: number; file: string };
-    type OrderApplied = { key: string; order: OrderIntent };
-    const patchApplied: PatchApplied[] = [];
-    const parentApplied: ParentApplied[] = [];
-    const deleteApplied: DeleteApplied[] = [];
-    const terminalApplied: TerminalApplied[] = [];
+    type InsertApplied = { intent: ShapeIntent; handle: TLShapeId; file: string };
     const insertApplied: InsertApplied[] = [];
-    const orderApplied: OrderApplied[] = [];
+    const acknowledgements: { file: string; apply: () => void }[] = [];
     const insertedThisFlush = new Set<TLShapeId>();
     const reparentedThisFlush = new Set<string>();
     const unwritable = new Map<string, string>();
 
-    const sourceHandle = (source: AdoptedSource) => `src:${source.key}`;
+    const acknowledge = (file: string, apply: () => void) => acknowledgements.push({ file, apply });
+    const current = (intent: ShapeIntent) => intents.get(intent.key) === intent;
+    const ackProps = (intent: ShapeIntent, sent: PatchProps, changes: PropChanges) => {
+      const snapshot = { ...changes };
+      acknowledge(intent.file, () => {
+        if (!current(intent)) return;
+        for (const [key, value] of Object.entries(sent)) {
+          intent.base[key] = value;
+          const change = snapshot[key], pending = intent.props[key];
+          if (change && pending?.seq === change.seq && pending.value === change.value) delete intent.props[key];
+        }
+      });
+    };
+    const ackParent = (intent: ShapeIntent, sent: ParentRef, change = intent.parent) => {
+      acknowledge(intent.file, () => {
+        if (!current(intent)) return;
+        intent.fromParent = sent;
+        if (change && intent.parent?.seq === change.seq && sameParent(intent.parent.value, change.value)) delete intent.parent;
+      });
+    };
+    const ackExistence = (intent: ShapeIntent) => {
+      const change = intent.existence;
+      if (!change) return;
+      acknowledge(intent.file, () => {
+        if (!current(intent) || intent.existence?.seq !== change.seq || intent.existence.value !== change.value) return;
+        if (!change.value) removeIntent(intent);
+        else delete intent.existence;
+      });
+    };
 
     const writeTerminals = (intent: ShapeIntent, file: string, created: boolean) => {
-      if (!intent.terminalDirty.size || intent.shape.type !== "arrow") return;
+      if (!Object.keys(intent.terminals).length || intent.shape?.type !== "arrow") return;
       if (!created && !intent.source) return;
-      const arrowHandle = created ? intent.shapeId : sourceHandle(intent.source!);
+      const arrowHandle = created ? intent.shape.id : intent.key;
       if (!created) batch.source(arrowHandle, intent.source!);
-      const terms: Terminal[] = [];
-      const desires: Partial<Record<Terminal, TerminalDesire>> = {};
-      for (const term of [...intent.terminalDirty]) {
-        const desire = intent.terminals[term];
-        if (!desire) { intent.terminalDirty.delete(term); continue; }
+      for (const term of TERMINALS) {
+        const change = intent.terminals[term];
+        if (!change) continue;
+        const desire = change.value;
         const binding = editor
-          .getBindingsFromShape(intent.shapeId, "arrow")
+          .getBindingsFromShape(intent.shape.id, "arrow")
           .find((b) => (b.props as { terminal: string }).terminal === term);
         let value: string | { ref: string };
         if (desire.kind === "target") {
           const resolved = resolveShapeRef(desire.ref);
           if (resolved === "wait") continue;
           if (!resolved) throw new Error("Arrow target no longer exists");
-          if (resolved.kind !== "source") continue;
           if (resolved.source.file !== file) throw new Error("Arrow target has no source locator in this file");
-          value = { ref: batch.source(`src:${resolved.source.key}`, resolved.source) };
+          value = { ref: batch.source(resolved.handle, resolved.source) };
         } else {
           value = JSON.stringify({ x: desire.x, y: desire.y });
           if (binding) withoutCanvasSync(() => editor.deleteBindings([binding]));
         }
         batch.operation(file, { method: "patchArrowTerminal", target: arrowHandle, prop: term, value });
-        terms.push(term);
-        desires[term] = desire;
+        acknowledge(file, () => {
+          if (!current(intent)) return;
+          intent.baseTerminals[term] = desire;
+          const pending = intent.terminals[term];
+          if (pending?.seq === change.seq && sameTerminal(pending.value, desire)) {
+            delete intent.terminals[term];
+            if (desire.kind === "target") ensureCanvasBinding(intent, term, desire);
+          }
+        });
       }
-      if (terms.length) terminalApplied.push({ intent, terms, desires, file });
     };
 
     /** Source elements removed by an unwrap earlier in this same batch. */
     const unwrappingNow = new Set<string>();
-    const orderResolve = (ref: ShapeRef): ShapeRef | "wait" | undefined => {
-      if (ref.kind === "source" && unwrappingNow.has(ref.source.key)) return undefined;
-      const alive = (r: ShapeRef): boolean => {
-        if (r.kind === "provisional") return !!intents.get(r.key);
-        const intent = intents.get(`src:${r.source.key}`);
-        if (intent && !intent.exists) return false;
-        if (intent) return true;
-        return editor.getCurrentPageShapes().some((s) => sourceOf(s)?.key === r.source.key);
-      };
-      if (!alive(ref)) return undefined;
+    const orderResolve = (ref: ShapeRef) => {
+      const intent = intents.get(ref.key);
+      if (!intent || !exists(intent) || intent.source && unwrappingNow.has(intent.source.key)) return undefined;
       return resolveShapeRef(ref);
     };
-
-    const sameRefs = (a: ShapeRef[], b: ShapeRef[]) =>
-      a.length === b.length && a.every((ref, i) => refKey(ref) === refKey(b[i]!));
 
     try {
       const uw = [...pendingUnwrap.entries()];
@@ -1011,55 +1026,52 @@ export function wireCanvasToCode(editor: Editor, entryFile: string | null) {
       // Parent moves. A provisional parent is a logical identity; wait for its
       // adoption rather than reading a live parent shape at replay time.
       for (const intent of intents.values()) {
-        if (!intent.source || !intent.parentDirty || !intent.exists) continue;
-        if (intent.parent.kind === "unmanaged") {
+        if (!intent.source || !intent.parent || !exists(intent)) continue;
+        if (intent.parent.value.kind === "unmanaged") {
           // A tldraw group wrap owns this structure; see groupWraps.
-          intent.parent = intent.fromParent;
-          intent.parentDirty = false;
+          delete intent.parent;
           continue;
         }
-        const parent = resolveParentRef(intent.parent);
+        const parent = resolveParentRef(intent.parent.value);
         if (parent === "wait") continue;
         if (!parent) {
           unwritable.set(intent.key, `${intent.source.key} cannot move into an unmanaged parent`);
           continue;
         }
-        const previous = resolveParentRef(intent.fromParent);
-        if (previous && previous !== "wait" && previous.source.key === parent.source.key) {
-          intent.parentDirty = false;
-          continue;
-        }
-        const target = batch.source(sourceHandle(intent.source), intent.source);
+        const target = batch.source(intent.key, intent.source);
         const parentHandle = batch.source(parent.handle, parent.source);
-        const props = shapeToPatchProps(intent.shape, editor);
+        const props = desiredProps(intent);
+        const coords = { x: props.x!, y: props.y!, rotation: props.rotation! };
         batch.operation(intent.source.file, {
           method: "moveJsxToParent",
           target,
           parent: parentHandle,
-          props: { x: props.x!, y: props.y!, rotation: props.rotation! },
+          props: coords,
         });
         reparentedThisFlush.add(intent.key);
-        parentApplied.push({ intent, parent: intent.parent, seq: intent.seq, file: intent.source.file });
+        ackParent(intent, intent.parent.value);
+        ackProps(intent, coords, intent.props);
       }
 
       // Arrows already in source.
       for (const intent of intents.values()) {
-        if (intent.source && intent.exists && intent.shape.type === "arrow") writeTerminals(intent, intent.source.file, false);
+        if (intent.source && exists(intent) && intent.shape?.type === "arrow") writeTerminals(intent, intent.source.file, false);
       }
 
       // Props and deletes.
       for (const intent of intents.values()) {
         if (!intent.source || unwritable.has(intent.key)) continue;
-        if (!intent.exists) {
-          batch.operation(intent.source.file, { method: "deleteJsxElement", target: batch.source(sourceHandle(intent.source), intent.source) });
-          deleteApplied.push({ intent, seq: intent.seq, file: intent.source.file });
+        if (!exists(intent)) {
+          batch.operation(intent.source.file, { method: "deleteJsxElement", target: batch.source(intent.key, intent.source) });
+          ackExistence(intent);
           continue;
         }
-        const { now, filtered } = patchFor(intent);
+        const filtered = Object.fromEntries(Object.entries(intent.props).map(([key, change]) => [key, change.value]));
         if (reparentedThisFlush.has(intent.key)) { delete filtered.x; delete filtered.y; delete filtered.rotation; }
-        if (!Object.keys(filtered).length) continue;
-        batch.operation(intent.source.file, { method: "patchJsxProps", target: batch.source(sourceHandle(intent.source), intent.source), props: filtered });
-        patchApplied.push({ intent, sent: now, seq: intent.seq, file: intent.source.file });
+        if (!Object.keys(filtered).length && !intent.existence) continue;
+        batch.operation(intent.source.file, { method: "patchJsxProps", target: batch.source(intent.key, intent.source), props: filtered });
+        ackProps(intent, filtered, intent.props);
+        ackExistence(intent);
       }
 
       // Z-order. Members are logical identities; a member deleted while the
@@ -1071,50 +1083,46 @@ export function wireCanvasToCode(editor: Editor, entryFile: string | null) {
         const parentLiveId =
           order.parent.kind === "page"
             ? String(editor.getCurrentPageId())
-            : order.parent.kind === "source"
-              ? String(liveShapeForSource(order.parent.source)?.id ?? "")
+            : order.parent.kind === "intent"
+              ? String(liveShapeForIntent(intents.get(order.parent.key))?.id ?? "")
               : "";
         const stillInParent = (ref: ShapeRef) => {
-          if (ref.kind === "provisional" || !parentLiveId) return true;
-          const live = liveShapeForSource(ref.source);
+          if (!parentLiveId) return true;
+          const live = liveShapeForIntent(intents.get(ref.key));
           // A member that moved out of this parent is not part of its order.
           return !live || String(live.parentId) === parentLiveId;
         };
-        const resolvedMembers: ShapeRef[] = [];
+        const resolvedMembers: { key: string; source: AdoptedSource; handle: string }[] = [];
         let wait = false;
-        for (const ref of order.members) {
+        for (const ref of order.value) {
           const resolved = orderResolve(ref);
           if (resolved === "wait") { wait = true; break; }
-          if (!resolved || !stillInParent(resolved)) continue;
-          if (resolved.kind === "source" && resolved.source.file === parent.source.file) resolvedMembers.push(resolved);
+          if (!resolved || !stillInParent(ref)) continue;
+          if (resolved.source.file === parent.source.file) resolvedMembers.push({ ...resolved, key: ref.key });
         }
         if (wait) continue;
-        const resolvedBefore: ShapeRef[] = [];
-        for (const ref of order.before) {
-          const resolved = orderResolve(ref);
-          if (resolved === "wait" || !resolved || !stillInParent(resolved)) continue;
-          if (resolved.kind === "source" && resolved.source.file === parent.source.file) resolvedBefore.push(resolved);
-        }
         if (resolvedMembers.length < 2) { orders.delete(key); continue; }
-        if (sameRefs(resolvedBefore, resolvedMembers)) { orders.delete(key); continue; }
         const parentHandle = batch.source(parent.handle, parent.source);
         batch.operation(parent.source.file, {
           method: "reorderJsxChildren",
           parent: parentHandle,
-          children: resolvedMembers.map((ref) => (ref.kind === "source" ? batch.source(`src:${ref.source.key}`, ref.source) : batch.source(`prov:${ref.key}`, intents.get(ref.key)!.source!))),
+          children: resolvedMembers.map((ref) => batch.source(ref.handle, ref.source)),
         });
-        orderApplied.push({ key, order });
-        orders.delete(key);
+        acknowledge(parent.source.file, () => {
+          const pending = orders.get(key);
+          if (pending?.seq === order.seq && sameRefs(pending.value, order.value)) orders.delete(key);
+        });
       }
 
       // Inserts, parent source first. A child whose parent is still in flight
       // keeps its record and waits; it is never silently moved to the page.
       for (const intent of intents.values()) {
-        if (intent.source || intent.state !== "pending" || !intent.exists) continue;
-        const parent = resolveParentRef(intent.parent);
+        if (intent.source || intent.state !== "pending" || !exists(intent) || !intent.shape) continue;
+        const desiredParent = intent.parent?.value ?? intent.fromParent;
+        const parent = resolveParentRef(desiredParent);
         if (parent === "wait") continue;
         if (!parent) throw new Error(`No managed parent for new ${intent.tag}`);
-        let shape = editor.getShape(intent.shapeId);
+        let shape = editor.getShape(intent.shape.id);
         if (!shape) {
           // HMR deleted the provisional instance; the record still owns the
           // element, so restore a canvas instance for the insert handle.
@@ -1122,19 +1130,13 @@ export function wireCanvasToCode(editor: Editor, entryFile: string | null) {
           withoutCanvasSync(() => editor.run(() => editor.createShape({ ...intent.shape, id: nextId } as never), { history: "ignore" }));
           shape = editor.getShape(nextId);
           if (!shape) continue;
-          byShape.delete(intent.shapeId);
-          intent.shape = shape;
-          intent.shapeId = nextId;
-          byShape.set(nextId, intent.key);
+          bindInstance(intent, shape);
         }
-        const base = shapeToPatchProps(shape, editor);
-        let props = { ...base };
-        props = filterInsertProps(shape, props);
+        const props = filterInsertProps(shape, desiredProps(intent));
         if (!props.rotation) delete props.rotation;
         if (props.opacity === 1) delete props.opacity;
         if (intent.tag === "text" && !String(props.text ?? "").trim()) {
-          intents.delete(intent.key);
-          byShape.delete(shape.id);
+          removeIntent(intent);
           continue;
         }
         if (intent.tag === "arrow") {
@@ -1145,14 +1147,15 @@ export function wireCanvasToCode(editor: Editor, entryFile: string | null) {
             delete props[k];
           }
         }
-        intent.base = base;
-        intent.desired = base;
         intent.state = "inserted";
         intent.file = parent.source.file;
         const parentHandle = batch.source(parent.handle, parent.source);
         batch.operation(intent.file, { method: "insertJsxChild", parent: parentHandle, tag: intent.tag, props, as: shape.id });
         insertedThisFlush.add(shape.id);
-        insertApplied.push({ intent, handle: shape.id, seq: intent.seq, file: intent.file });
+        insertApplied.push({ intent, handle: shape.id, file: intent.file });
+        ackProps(intent, props, intent.props);
+        ackParent(intent, desiredParent);
+        ackExistence(intent);
         if (intent.shape.type === "arrow") writeTerminals(intent, intent.file, true);
       }
 
@@ -1185,7 +1188,7 @@ export function wireCanvasToCode(editor: Editor, entryFile: string | null) {
           parentSrc = ps ? adoptedSource(ps) : adoptedSource({ ...child, stableId: "__root__", tag: "__root__" });
         } else {
           const pi = pendingIntent(children[0]!);
-          const rp = pi ? resolveParentRef(pi.parent) : undefined;
+          const rp = pi ? resolveParentRef(pi.parent?.value ?? pi.fromParent) : undefined;
           if (rp === "wait") { groupWraps.add(gid); schedule(120); continue; }
           parentSrc = rp ? rp.source : undefined;
         }
@@ -1200,11 +1203,24 @@ export function wireCanvasToCode(editor: Editor, entryFile: string | null) {
         batch.operation(parentSrc.file, {
           method: "wrapJsxChildrenInGroup",
           parent,
-          children: children.map((s) => (pendingIntent(s) ? s.id : batch.source(sourceHandle(sourceOf(s)!), sourceOf(s)!))),
+          children: children.map((s) => {
+            if (pendingIntent(s)) return s.id;
+            const intent = ensureIntent(s)!;
+            return batch.source(intent.key, intent.source!);
+          }),
           props: groupProps,
           as: gid,
         });
         wrapped.set(gid, parentSrc.file);
+      }
+
+      // Preserve renderer receipts for every visible instance, even when its
+      // scene is older than an intent's newly acknowledged locator. Normalizing
+      // these handles also makes the unchanged writer wait for that scene.
+      // An unrelated revision cannot be normalized and is refused, never guessed.
+      for (const shape of editor.getCurrentPageShapes()) {
+        const source = sourceOf(shape);
+        if (source && batch.files.get(source.file)?.operations.length) batch.source(shape.id, source);
       }
 
       for (const fileBatch of batch.files.values()) {
@@ -1212,6 +1228,11 @@ export function wireCanvasToCode(editor: Editor, entryFile: string | null) {
         const result = await writer.send(fileBatch, batch.rebased.has(fileBatch.file));
         if (!result.ok) { refused(result.error, !!result.conflict); continue; }
         written.set(fileBatch.file, result.revision);
+        // The writer cached the exact server-returned locators, including any
+        // recorded-history rebase. Follow them to the *applied scene*, not ahead
+        // of it: a still-visible older scene must be able to submit a stale edit
+        // for the unchanged writer/server to rebase (e.g. across conversion undo).
+        refreshRecordIdentities();
         for (const applied of insertApplied) {
           if (applied.file !== fileBatch.file) continue;
           const loc = result.locators[applied.handle];
@@ -1220,37 +1241,8 @@ export function wireCanvasToCode(editor: Editor, entryFile: string | null) {
           adoptIdentity(applied.intent.key, promoted.source, promoted.id, promoted.replacement);
           schedule(0);
         }
-        for (const applied of patchApplied) {
-          if (applied.file !== fileBatch.file) continue;
-          if (intents.get(applied.intent.key) !== applied.intent) continue;
-          applied.intent.base = applied.sent;
-        }
-        for (const applied of parentApplied) {
-          if (applied.file !== fileBatch.file) continue;
-          if (intents.get(applied.intent.key) !== applied.intent) continue;
-          applied.intent.fromParent = applied.parent;
-          if (applied.intent.seq === applied.seq) applied.intent.parentDirty = false;
-        }
-        for (const applied of deleteApplied) {
-          if (applied.file !== fileBatch.file) continue;
-          if (intents.get(applied.intent.key) !== applied.intent) continue;
-          if (!applied.intent.exists && applied.intent.seq === applied.seq) {
-            intents.delete(applied.intent.key);
-            byShape.delete(applied.intent.shapeId);
-          }
-        }
-        for (const applied of terminalApplied) {
-          if (applied.file !== fileBatch.file) continue;
-          if (intents.get(applied.intent.key) !== applied.intent) continue;
-          for (const term of applied.terms) {
-            if (sameTerminal(applied.intent.terminals[term], applied.desires[term])) applied.intent.terminalDirty.delete(term);
-            const desire = applied.desires[term];
-            if (desire?.kind === "target") ensureCanvasBinding(applied.intent, term, desire);
-          }
-        }
-        for (const applied of orderApplied) {
-          if (orders.get(applied.key) === applied.order) orders.delete(applied.key);
-        }
+        for (const ack of acknowledgements) if (ack.file === fileBatch.file) ack.apply();
+        refreshRecordIdentities();
         // As on the base commit, the written <group> arrives with the scene
         // update; dissolve tldraw's own group now, keeping its children (their
         // identities follow the batch receipts).
@@ -1270,7 +1262,7 @@ export function wireCanvasToCode(editor: Editor, entryFile: string | null) {
         anyRefused = true;
         for (const key of unwritable.keys()) {
           const intent = intents.get(key);
-          if (intent) { intent.parent = intent.fromParent; intent.parentDirty = false; }
+          if (intent) delete intent.parent;
         }
         for (const [file, revision] of written) await writer.waitForScene(file, revision, Date.now() + 6000);
         reconcile("restore");
@@ -1291,33 +1283,37 @@ export function wireCanvasToCode(editor: Editor, entryFile: string | null) {
    * to the revision the renderer has applied.
    */
   function liveShapeForSource(source: AdoptedSource): TLShape | undefined {
-    let locator: { stableId: string; line: number; column: number; tag: string } = source;
-    const applied = appliedSourceRevision(source.file);
-    if (applied && applied !== source.revision) {
-      const translated = writer.translate(source.file, source.revision, applied, source);
-      if (translated) locator = translated;
-    }
-    return editor
+    const matches = editor
       .getCurrentPageShapes()
-      .find((s) => sourceOf(s)?.file === source.file && sourceOf(s)?.stableId === locator.stableId && sourceOf(s)?.tag === locator.tag);
+      .filter((shape) => {
+        const src = sourceOf(shape);
+        return src && provenSameSource(source, adoptedSource(src));
+      });
+    return matches.length === 1 ? matches[0] : undefined;
+  }
+
+  function provenSameSource(a: AdoptedSource, b: AdoptedSource): boolean {
+    if (a.file !== b.file || a.tag !== b.tag) return false;
+    if (a.revision === b.revision) return a.stableId === b.stableId;
+    const forward = writer.translate(a.file, a.revision, b.revision, a);
+    if (forward?.stableId === b.stableId && forward.tag === b.tag) return true;
+    const backward = writer.translate(b.file, b.revision, a.revision, b);
+    return backward?.stableId === a.stableId && backward.tag === a.tag;
+  }
+
+  function liveShapeForIntent(intent: ShapeIntent | undefined): TLShape | undefined {
+    if (!intent) return undefined;
+    if (intent.source) return liveShapeForSource(intent.source);
+    return intent.shape && editor.getShape(intent.shape.id);
   }
 
   /** Restore the canvas binding a source ref implies when a scene update removed it. */
   function ensureCanvasBinding(intent: ShapeIntent, term: Terminal, desire: TerminalDesire) {
     if (desire.kind !== "target") return;
     const ref = desire.ref;
-    const arrow =
-      (intent.source ? liveShapeForSource(intent.source) : undefined) ??
-      editor.getShape(intent.shapeId);
-    if (arrow && arrow.id !== intent.shapeId) {
-      byShape.delete(intent.shapeId);
-      intent.shapeId = arrow.id;
-      byShape.set(arrow.id, intent.key);
-    }
-    const targetShapeId =
-      ref.kind === "source"
-        ? liveShapeForSource(ref.source)?.id
-        : editor.getShape(ref.shapeId ?? ("" as TLShapeId))?.id;
+    const arrow = liveShapeForIntent(intent);
+    if (arrow) bindInstance(intent, arrow);
+    const targetShapeId = liveShapeForIntent(intents.get(ref.key))?.id;
     if (!arrow || arrow.type !== "arrow" || !targetShapeId) return;
     const existing = editor.getBindingsFromShape(arrow.id, "arrow").find((b) => (b.props as { terminal: string }).terminal === term);
     if (existing) return;
