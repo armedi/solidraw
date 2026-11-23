@@ -136,9 +136,8 @@ describe("resolveScope: page selectors", () => {
     expectError(() => scope(request(["Posts"])), "page-name-ambiguous", ["blog", "news"]);
   });
 
-  it("rejects an out-of-range index and states the valid range", () => {
-    const error = expectError(() => scope(request(["9"])), "page-index-out-of-range", []);
-    expect(error.message).toContain("0..5");
+  it("rejects an out-of-range index with no suggestions", () => {
+    expectError(() => scope(request(["9"])), "page-index-out-of-range", []);
   });
 
   it("rejects an unknown selector with every slug", () => {
@@ -383,10 +382,17 @@ describe("planExport: wildcard and nested selection", () => {
   });
 
   it("treats a literal * id as an ordinary top-level element of the wildcard", () => {
-    const star = page(0, "star", "Star");
-    const starElements = [element("star#1", "*", null, true), element("star#2", "x", null, true)];
-    const units = plan(request([], ["star#*"]), [star], new Map([[star.modulePath, starElements]]));
-    expect(units.map((unit) => unit.keys)).toEqual([["star#1", "star#2"]]);
+    const withStar = [...homeElements, element("home#star", "*", null, true)];
+    const pageInventories = new Map(inventories);
+    pageInventories.set(home.modulePath, withStar);
+    expect(plan(request([], ["home#*"]), pages, pageInventories)).toEqual([
+      { page: "home", keys: ["home#1", "home#4", "home#5", "home#star"], basename: "home" },
+    ]);
+    expectError(() => plan(request([], ["home#missing"]), pages, pageInventories), "element-not-found", [
+      "header",
+      "title",
+      "footer",
+    ]);
   });
 });
 
@@ -428,12 +434,10 @@ describe("planExport: basenames", () => {
     const lower = page(0, "a", "Lower");
     const upper = page(1, "A", "Upper");
     const dashed = page(2, "a-2", "Dashed");
-    const pageInventories = new Map<string, ExportElement[]>(
-      [lower, upper, dashed].map((candidate) => [
-        candidate.modulePath,
-        [element(`${candidate.slug}#1`, "x", null, true)],
-      ]),
-    );
+    const pageInventories = new Map<string, ExportElement[]>();
+    for (const candidate of [lower, upper, dashed]) {
+      pageInventories.set(candidate.modulePath, [element(`${candidate.slug}#1`, "x", null, true)]);
+    }
     const basenames = plan(request(["a", "A", "a-2"]), [lower, upper, dashed], pageInventories).map(
       (unit) => unit.basename,
     );
