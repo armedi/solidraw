@@ -250,7 +250,7 @@ function decodeClipboard(html: string) {
 
 test("a copied Mermaid diagram pastes into a stock tldraw editor as an SVG image", async ({ page, context }) => {
   await context.grantPermissions(["clipboard-read", "clipboard-write"]);
-  save(FILE, scene(`<mermaid x={40} y={40} rotation={0.5} code={\`flowchart LR\n A[Clipboard] --> B[Picture]\`} />`));
+  save(FILE, scene(`<mermaid x={40} y={40} rotation={30} code={\`flowchart LR\n A[Clipboard] --> B[Picture]\`} />`));
   await openEditor(page, { pageName: "Diagrams" });
   await ready(page, 1);
   await expectEditorSyncIdle(page);
@@ -269,7 +269,7 @@ test("a copied Mermaid diagram pastes into a stock tldraw editor as an SVG image
   }, diagram.id);
   expect(canvas.types).toEqual(["solidraw-mermaid"]);
   expect(canvas.svgAssets).toBe(0);
-  expect(canvas.rotation).toBeGreaterThan(0);
+  expect(canvas.rotation).toBeCloseTo(Math.PI / 6);
 
   const content = decodeClipboard(html);
   const pasted = await page.evaluate(async ({ renderer, content }) => {
@@ -325,6 +325,9 @@ test("a copied Mermaid diagram pastes into a stock tldraw editor as an SVG image
   expect((svg.match(/@font-face/g) ?? []).length).toBe(4);
   expect(svg).not.toContain("var(--");
   expect(svg).toContain(`viewBox="0 0 ${diagram.props.w} ${diagram.props.h}"`);
+  const rootTag = svg.slice(0, svg.indexOf(">") + 1);
+  expect(rootTag).toContain(`width="${diagram.props.w}"`);
+  expect(rootTag).toContain(`height="${diagram.props.h}"`);
 });
 
 test("pasting a copied Mermaid diagram inside solidraw writes a new live Mermaid tag", async ({ page, context }) => {
