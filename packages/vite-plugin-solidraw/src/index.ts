@@ -22,7 +22,7 @@ import { computeStructuralIds, jsxTagName } from "./server/ids.ts";
 import { layoutSlotFingerprint } from "./server/jsx-structure.ts";
 import { parseModule, tagLayoutElements } from "./server/source-tag.ts";
 import { patchMetaForSlugRename } from "./server/page-meta.ts";
-import { discoverPages, isPagesOrderLocked, seedPageEntries, type PageIdPolicy, type PageSpec } from "./server/pages.ts";
+import { discoverPages, isPagesOrderLocked, readPagesManifest, seedPageEntries, type PageIdPolicy, type PageSpec } from "./server/pages.ts";
 
 export type SolidrawOptions = {
   /** Directory of tldraw pages (root-relative). Default `pages`. */
@@ -266,8 +266,7 @@ import { mountSolidrawExport } from ${JSON.stringify(posix(exportClientFile))};
 const root = document.getElementById(${JSON.stringify(EXPORT_ROOT_ID)});
 const page = root?.getAttribute("data-page") ?? "";
 if (!root) throw new Error("SoliDraw export: missing #${EXPORT_ROOT_ID}");
-if (!page) throw new Error("SoliDraw export: missing page module path");
-mountSolidrawExport(root, { page });
+mountSolidrawExport(root, { page: page || undefined });
 `;
       }
       if (id !== ENTRY_ID) return null;
@@ -398,12 +397,16 @@ if (import.meta.hot) {
         }
         if (exportMode && req.method === "GET" && pathname === EXPORT_PAGE_PATH) {
           const page = new URL(url, "http://solidraw.local").searchParams.get("page") ?? "";
-          const known = discoverPages(root, pagesDir, undefined, "read-only").some((p) => p.modulePath === page);
-          if (!known) {
-            res.statusCode = 404;
-            res.setHeader("content-type", "text/plain; charset=utf-8");
-            res.end("Unknown page module");
-            return;
+          // No page: the bare surface, ready for `loadPage` swaps. An unknown
+          // non-empty page stays a 404.
+          if (page) {
+            const known = discoverPages(root, pagesDir, undefined, "read-only").some((p) => p.modulePath === page);
+            if (!known) {
+              res.statusCode = 404;
+              res.setHeader("content-type", "text/plain; charset=utf-8");
+              res.end("Unknown page module");
+              return;
+            }
           }
           const html = await s.transformIndexHtml(url, exportHtml(page), req.originalUrl);
           res.setHeader("content-type", "text/html; charset=utf-8");
@@ -530,3 +533,22 @@ if (import.meta.hot) {
 
 export { solidraw };
 export type { PagesMeta } from "./pages-meta-types.ts";
+export type {
+  ExportElement,
+  ExportImage,
+  ExportImageOptions,
+  ExportInventory,
+  SolidrawExportBridge,
+} from "./export/bridge.ts";
+
+/**
+ * Export-mode page listing without a Vite server: exactly the `pages` that the
+ * export-mode `listPages` API returns, in the same order, resolved the same
+ * read-only way (`@solidraw-page-id` comments are never written to disk).
+ */
+export function listExportPages(
+  root: string,
+  log?: (message: string) => void,
+): Array<{ name: string; slug: string; modulePath: string }> {
+  return readPagesManifest(root, "pages", log, "read-only");
+}
