@@ -127,6 +127,12 @@ export type ExportBrowser = {
   browser: Browser;
   /** One shared context; every export page is a tab in it. */
   context: BrowserContext;
+  /**
+   * PID of the launched browser process, or null when Playwright did not
+   * expose it. A long-lived daemon records this so a forced stop can kill the
+   * process tree even if the pool cannot close gracefully.
+   */
+  pid: number | null;
   /** Idempotent; closes tabs, the browser, then kills its process if close hangs. */
   close(): Promise<void>;
 };
@@ -204,6 +210,8 @@ export async function launchExportBrowser(): Promise<ExportBrowser> {
     throw new Error(`solidraw: could not open an export browser window: ${messageOf(error)}`);
   }
 
+  const pid = server.process()?.pid ?? null;
+
   let closing: Promise<void> | null = null;
   const close = (): Promise<void> =>
     (closing ??= (async () => {
@@ -222,5 +230,5 @@ export async function launchExportBrowser(): Promise<ExportBrowser> {
       }
     })());
 
-  return { browser, context, close };
+  return { browser, context, pid, close };
 }
