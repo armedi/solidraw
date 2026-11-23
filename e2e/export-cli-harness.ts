@@ -163,22 +163,36 @@ export function trackProcess(run: ExportProcess): ProcessTracking {
   };
 }
 
-/** PIDs whose environment contains `SOLIDRAW_E2E_RUN=<marker>`. */
-export function markerPids(marker: string): number[] {
-  const needle = `SOLIDRAW_E2E_RUN=${marker}`;
+/** PIDs whose environment contains `NAME=value`. */
+export function envPids(name: string, value: string): number[] {
+  const needle = `${name}=${value}`;
   const found: number[] = [];
-  for (const name of readdirSync("/proc")) {
-    if (!/^\d+$/.test(name)) continue;
+  for (const entry of readdirSync("/proc")) {
+    if (!/^\d+$/.test(entry)) continue;
     let environ: string[];
     try {
-      environ = readFileSync(`/proc/${name}/environ`, "utf8").split("\0");
+      environ = readFileSync(`/proc/${entry}/environ`, "utf8").split("\0");
     } catch {
       // The process exited between readdir and read, or is not ours.
       continue;
     }
-    if (environ.includes(needle)) found.push(Number(name));
+    if (environ.includes(needle)) found.push(Number(entry));
   }
   return found;
+}
+
+/** PIDs whose environment contains `SOLIDRAW_E2E_RUN=<marker>`. */
+export function markerPids(marker: string): number[] {
+  return envPids("SOLIDRAW_E2E_RUN", marker);
+}
+
+/** The full command line of `pid`, NULs turned into spaces; empty when gone. */
+export function pidCommandLine(pid: number): string {
+  try {
+    return readFileSync(`/proc/${pid}/cmdline`, "utf8").replace(/\0/g, " ").trim();
+  } catch {
+    return "";
+  }
 }
 
 /** A zombie still answers signal 0, so it cannot hide behind the environ scan. */

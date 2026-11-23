@@ -20,13 +20,20 @@ export async function runCli(argv: string[]): Promise<void> {
     console.log(cliVersion());
     return;
   }
+  if (args.command === "export-stop") {
+    installSignalHandlers();
+    // The client is light (no Vite, Playwright, or plugin); it either talks to
+    // the shared daemon or loads the heavy module graph for a one-shot run.
+    const { stopExportDaemon } = await import("./export-daemon-client.js");
+    await stopExportDaemon();
+    return;
+  }
   if (args.command === "export") {
     // Installed before the export module graph (Vite and the plugin) is
     // evaluated, so a signal during startup still exits 130/143 cleanly.
     installSignalHandlers();
-    // Loaded only for export: `open` must not pull in the browser runtime.
-    const { runExport } = await import("./export.js");
-    await runExport(args);
+    const { runExportCommand } = await import("./export-daemon-client.js");
+    await runExportCommand(args);
     return;
   }
 
