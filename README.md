@@ -29,6 +29,18 @@ Convenience geo tags map to tldraw `geo` with a fixed `geo` kind; use `<geo geo=
 
 Shared on all tags: `x`, `y`, `rotation` (full precision degrees in source), `opacity`, `isLocked`, optional `meta` (JSON primitives merged into shape meta, never overwriting SoliDraw keys), and Solid-style pointer handlers (below).
 
+### Element ids
+
+`id` is a **public, page-local** name for an element, used by `solidraw export --element` to select what to export:
+
+```tsx
+<frame id="hero" w={640} h={480}>…</frame>
+```
+
+The **runtime value** of `id` is used, so computed values and ids forwarded through a component (`<Card id="a" />` → `<frame id={props.id}>`) both work. It must be a non-empty string; anything else (missing, empty, non-string) means "no public id". Ids must be unique within a page when one is selected. The literal `id="*"` is reserved by the exporter's wildcard and cannot be selected on its own.
+
+`id` does not change the element's **canvas identity** (`data-solidraw-id` / `meta.solidrawKey` stay structural), never becomes a tldraw shape prop, and is never written back by canvas edits — move, resize and style edits leave it untouched.
+
 ### Shape events
 
 Every shape tag accepts Solid-style handlers. `onClick`, `onclick`, and `on:click` are the same event; if more than one is set, they all run, in that order. `onClick={[fn, data]}` calls `fn(data, event)` (Solid's array form). The same three spellings exist for each event below.
