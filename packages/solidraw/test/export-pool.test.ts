@@ -8,7 +8,19 @@
  * pixels, SVG after normalizing only generated ids/counters. The pages added
  * here avoid draw-style jitter on purpose.
  */
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  cpSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  readlinkSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { connect } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -187,6 +199,45 @@ async function waitForDisconnected(port: number, message: string): Promise<void>
     await new Promise((resolve) => setTimeout(resolve, 100));
   }
   throw new Error(message);
+}
+
+/**
+ * TCP LISTEN ports owned by `pid`, resolved through its socket inodes. The
+ * pool's export servers and Playwright's launch-server socket both live in
+ * this process, which is exactly what an orphaned server would leak.
+ */
+function listeningPorts(pid: number): number[] {
+  const inodes = new Set<string>();
+  try {
+    for (const fd of readdirSync(`/proc/${pid}/fd`)) {
+      try {
+        const match = /^socket:\[(\d+)\]$/.exec(readlinkSync(`/proc/${pid}/fd/${fd}`));
+        if (match) inodes.add(match[1]!);
+      } catch {
+        // fd closed between readdir and readlink
+      }
+    }
+  } catch {
+    return [];
+  }
+  if (inodes.size === 0) return [];
+  const ports = new Set<number>();
+  for (const table of ["/proc/net/tcp", "/proc/net/tcp6"]) {
+    let text: string;
+    try {
+      text = readFileSync(table, "utf8");
+    } catch {
+      continue;
+    }
+    for (const line of text.split("\n").slice(1)) {
+      const fields = line.trim().split(/\s+/);
+      if (fields.length < 10 || fields[3] !== "0A") continue; // TCP_LISTEN
+      if (!inodes.has(fields[9]!)) continue;
+      const port = Number.parseInt(fields[1]!.split(":")[1]!, 16);
+      if (Number.isInteger(port)) ports.add(port);
+    }
+  }
+  return [...ports];
 }
 
 /**
@@ -650,6 +701,113 @@ describe("ExportPool", () => {
       expect(again.files).toEqual([path.join(outDir(project, "two"), "welcome.svg")]);
       expect(projectStatus(pool, project)).toMatchObject({ serverStarts: 1, tabStarts: 1 });
       expect(pool.status().browserPid).toBe(pid);
+    },
+  );
+
+  it(
+    "routes a reused warm tab's console errors to the job that owns it",
+    { timeout: TIMEOUT },
+    async () => {
+      const project = createProject({
+        "pages/noisy.tsx": `export default function Noisy() {
+  console.error("T4 marker");
+  return <text x={0} y={0} text="Noisy page" color="black" font="sans" />;
+}
+`,
+      });
+      const pool = makePool();
+      const first = record();
+      await pool.run(jobFor(project, { pages: ["welcome"], output: outDir(project, "one") }), first.sink);
+      const firstAfterJob = [...first.stderr];
+
+      const second = record();
+      await pool.run(jobFor(project, { pages: ["noisy"], output: outDir(project, "two") }), second.sink);
+
+      expect(second.files).toEqual([path.join(outDir(project, "two"), "noisy.svg")]);
+      expect(
+        second.stderr.join(""),
+        "the owning job's sink receives the page console error",
+      ).toContain("solidraw: page noisy (pages/noisy.tsx) console error: T4 marker");
+      expect(firstAfterJob.join("")).not.toContain("T4 marker");
+      expect(first.stderr, "the finished job's sink must not keep receiving lines").toEqual(firstAfterJob);
+      // The tab was reused, not recreated.
+      expect(projectStatus(pool, project)).toMatchObject({ tabStarts: 1, serverStarts: 1, loads: 2 });
+    },
+  );
+
+  it(
+    "relaunches Chromium after a crash and keeps the project usable",
+    { timeout: TIMEOUT },
+    async () => {
+      const project = createProject();
+      const pool = makePool();
+      await pool.run(jobFor(project, { pages: ["welcome"], output: outDir(project, "one") }), record().sink);
+      const crashed = pool.status().browserPid!;
+      process.kill(crashed, "SIGKILL");
+      await waitFor(() => !pidAlive(crashed), 15_000, `the Chromium process ${crashed} did not die`);
+
+      const second = record();
+      await pool.run(jobFor(project, { pages: ["welcome"], output: outDir(project, "two") }), second.sink);
+      expect(second.files).toEqual([path.join(outDir(project, "two"), "welcome.svg")]);
+      const relaunched = pool.status().browserPid;
+      expect(relaunched).toEqual(expect.any(Number));
+      expect(relaunched).not.toBe(crashed);
+      expect(pidAlive(relaunched!)).toBe(true);
+    },
+  );
+
+  it(
+    "reserves an admitted project under a one-project cap and leaks nothing on close",
+    { timeout: TIMEOUT },
+    async () => {
+      const a = createProject();
+      const b = createProject();
+      const pool = makePool({ maxProjects: 1 });
+      const baseline = new Set(listeningPorts(process.pid));
+      const runs = [
+        { root: a, output: outDir(a, "one"), recorder: record() },
+        { root: b, output: outDir(b, "one"), recorder: record() },
+        { root: a, output: outDir(a, "two"), recorder: record() },
+      ];
+      let maxProjects = 0;
+      let maxListeners = 0;
+      const poll = setInterval(() => {
+        maxProjects = Math.max(maxProjects, pool.status().projects.length);
+        maxListeners = Math.max(
+          maxListeners,
+          listeningPorts(process.pid).filter((port) => !baseline.has(port)).length,
+        );
+      }, 10);
+      try {
+        await Promise.all(
+          runs.map((run) =>
+            pool.run(jobFor(run.root, { pages: ["welcome"], output: run.output }), run.recorder.sink),
+          ),
+        );
+      } finally {
+        clearInterval(poll);
+      }
+
+      for (const run of runs) {
+        expect(run.recorder.files).toEqual([path.join(run.output, "welcome.svg")]);
+        expect(existsSync(path.join(run.output, "welcome.svg"))).toBe(true);
+      }
+      expect(maxProjects).toBe(1);
+      // Playwright's launch-server socket plus, at most, one project's server.
+      expect(maxListeners).toBeLessThanOrEqual(2);
+      expect(pool.status().projects).toHaveLength(1);
+      const live = listeningPorts(process.pid).filter((port) => !baseline.has(port));
+      expect(live, "one warm project's server plus Playwright's launch server").toHaveLength(2);
+      const pid = pool.status().browserPid!;
+      expect(pidAlive(pid)).toBe(true);
+
+      await pool.close();
+      await waitFor(() => !pidAlive(pid), 15_000, `the Chromium process ${pid} is still alive`);
+      expect(pool.status()).toEqual({ browserPid: null, projects: [] });
+      expect(
+        listeningPorts(process.pid).filter((port) => !baseline.has(port)),
+        "no export server or launch server may survive close",
+      ).toEqual([]);
     },
   );
 });

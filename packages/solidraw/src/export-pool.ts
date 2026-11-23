@@ -141,6 +141,12 @@ type ProjectEntry = {
   serverStarts: number;
   tabStarts: number;
   busy: boolean;
+  /**
+   * Jobs admitted under the admission lock but not yet placed in the turn
+   * (owner or queue). Eviction must never pick a reserved entry: its job is
+   * about to use it, and removing it would orphan any resources it starts.
+   */
+  reserved: number;
   queue: Waiter[];
   lastUsed: number;
   idleTimer: NodeJS.Timeout | null;
@@ -316,8 +322,12 @@ export class ExportPool {
       const entry = state.entry;
       if (entry) {
         entry.currentSink = null;
+        entry.session?.useSink(null);
         if (state.entered) this.#leave(entry);
-        else await this.#abandon(entry);
+        else {
+          this.#releaseReservation(entry);
+          await this.#abandon(entry);
+        }
       }
     }
   }
@@ -332,18 +342,28 @@ export class ExportPool {
         state.entered = true;
       }
       entry.currentSink = jobSink;
+      // A reused warm tab still points at the sink of the job that opened it;
+      // rebind it for every owner so page console/error lines are never
+      // misattributed to a finished job.
+      entry.session?.useSink(jobSink);
       await this.#prepare(entry, job, signal, state);
       const current = entry;
       return {
         session: new WarmSession(current, state) as ExportSession,
         release: async () => {
           if (current.currentSink === jobSink) current.currentSink = null;
+          current.session?.useSink(null);
         },
       };
     };
   }
 
-  /** Wait for an idle project slot, then create the entry; aborts leave the queue. */
+  /**
+   * Wait for an idle project slot, then create the entry; aborts leave the
+   * queue. The returned entry is *reserved* in the same critical section that
+   * created or found it, so a concurrent admission can never treat it as idle
+   * before its job has taken the turn.
+   */
   async #admit(root: string, signal: AbortSignal): Promise<ProjectEntry> {
     const key = projectKey(root);
     for (;;) {
@@ -352,15 +372,24 @@ export class ExportPool {
         async (): Promise<ProjectEntry | "wait" | "cancel"> => {
           if (this.#closing || signal.aborted) return "cancel";
           const existing = this.#projects.get(key);
-          if (existing) return existing;
-          if (this.#projects.size < this.#maxProjects) return this.#createEntry(key);
+          if (existing) {
+            existing.reserved += 1;
+            return existing;
+          }
+          if (this.#projects.size < this.#maxProjects) {
+            const entry = this.#createEntry(key);
+            entry.reserved += 1;
+            return entry;
+          }
           const idle = this.#leastRecentlyUsedIdle();
           if (!idle) return "wait";
-          // Remove and fully close before admitting: the cap is physical, not
-          // just bookkeeping, so three browsers' worth of servers never run.
-          this.#projects.delete(idle.root);
+          // Dispose while the entry is still in `#projects` (a resource is
+          // never untracked), then admit the replacement before creating it.
           await this.#disposeEntry(idle);
-          return this.#createEntry(key);
+          this.#projects.delete(idle.root);
+          const entry = this.#createEntry(key);
+          entry.reserved += 1;
+          return entry;
         },
       );
       if (outcome === "cancel") throw new ExportAbortedError();
@@ -381,6 +410,7 @@ export class ExportPool {
       serverStarts: 0,
       tabStarts: 0,
       busy: false,
+      reserved: 0,
       queue: [],
       lastUsed: Date.now(),
       idleTimer: null,
@@ -392,15 +422,22 @@ export class ExportPool {
   #leastRecentlyUsedIdle(): ProjectEntry | null {
     let found: ProjectEntry | null = null;
     for (const entry of this.#projects.values()) {
-      if (entry.busy || entry.queue.length > 0) continue;
+      if (entry.busy || entry.reserved > 0 || entry.queue.length > 0) continue;
       if (!found || entry.lastUsed < found.lastUsed) found = entry;
     }
     return found;
   }
 
+  #releaseReservation(entry: ProjectEntry): void {
+    entry.reserved = Math.max(0, entry.reserved - 1);
+  }
+
   /** FIFO per project: the turn stays held across attempts until `#leave`. */
   #enter(entry: ProjectEntry, signal: AbortSignal): Promise<void> {
     if (this.#closing || signal.aborted) return Promise.reject(new ExportAbortedError());
+    // The reservation ends in the same synchronous step that takes the owner
+    // turn or joins the queue, so the entry is never briefly unprotected.
+    this.#releaseReservation(entry);
     if (!entry.busy) {
       entry.busy = true;
       entry.lastUsed = Date.now();
@@ -451,7 +488,8 @@ export class ExportPool {
   async #abandon(entry: ProjectEntry): Promise<void> {
     await this.#withAdmission(async () => {
       if (this.#projects.get(entry.root) !== entry) return;
-      if (entry.busy || entry.queue.length > 0 || entry.server || entry.session) return;
+      if (entry.busy || entry.reserved > 0 || entry.queue.length > 0) return;
+      if (entry.server || entry.session) return;
       this.#projects.delete(entry.root);
     });
   }
@@ -536,18 +574,19 @@ export class ExportPool {
 
   #ensureBrowser(signal: AbortSignal): Promise<ExportBrowser> {
     if (this.#closing || signal.aborted) return Promise.reject(new ExportAbortedError());
-    if (this.#browser) return Promise.resolve(this.#browser);
+    const current = this.#browser;
+    if (current) {
+      // The disconnect event can lag behind a killed browser; never hand a
+      // dead one to a job (a retry must relaunch, not fail twice).
+      if (current.browser.isConnected()) return Promise.resolve(current);
+      this.#forgetBrowser(current);
+    }
     if (!this.#browserPromise) {
       const launching = (async () => {
         const launched = await launchExportBrowser();
         this.#browser = launched;
         this.#browserPid = launched.pid;
-        launched.browser.on("disconnected", () => {
-          if (this.#browser !== launched) return;
-          this.#browser = null;
-          this.#browserPid = null;
-          this.#browserPromise = null;
-        });
+        launched.browser.on("disconnected", () => this.#forgetBrowser(launched));
         return launched;
       })();
       this.#browserPromise = launching.catch((error: unknown) => {
@@ -558,6 +597,13 @@ export class ExportPool {
       });
     }
     return this.#browserPromise;
+  }
+
+  #forgetBrowser(browser: ExportBrowser): void {
+    if (this.#browser !== browser) return;
+    this.#browser = null;
+    this.#browserPid = null;
+    this.#browserPromise = null;
   }
 
   async #discardAfterFailure(entry: ProjectEntry, serverSuspect: boolean): Promise<void> {
@@ -620,13 +666,13 @@ export class ExportPool {
     await this.#withAdmission(async () => {
       if (this.#closing) return;
       if (this.#projects.get(entry.root) !== entry) return;
-      if (entry.busy || entry.queue.length > 0) return;
+      if (entry.busy || entry.reserved > 0 || entry.queue.length > 0) return;
       if (Date.now() - entry.lastUsed < this.#idleTimeoutMs) {
         this.#scheduleIdleTimer(entry);
         return;
       }
-      this.#projects.delete(entry.root);
       await this.#disposeEntry(entry);
+      this.#projects.delete(entry.root);
     });
   }
 
@@ -673,9 +719,10 @@ export class ExportPool {
       await Promise.allSettled([...this.#jobs]);
     }
     await this.#withAdmission(async () => {
-      const entries = [...this.#projects.values()];
+      // Keep every entry tracked until its resources are gone, so a forced
+      // close never misses a server or tab that is still closing.
+      for (const entry of [...this.#projects.values()]) await this.#disposeEntry(entry);
       this.#projects.clear();
-      for (const entry of entries) await this.#disposeEntry(entry);
     });
     const browser = this.#browser;
     this.#browser = null;
