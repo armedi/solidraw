@@ -28,6 +28,7 @@
     "typecheck": "tsc --noEmit -p tsconfig.json"
   },
   "dependencies": {
+    "playwright-core": "1.64.0",
     "vite": "6.3.5",
     "vite-plugin-solidraw": "workspace:*"
   },
