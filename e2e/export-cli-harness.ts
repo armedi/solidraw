@@ -14,6 +14,7 @@ import {
   readFileSync,
   readlinkSync,
   readdirSync,
+  rmSync,
   symlinkSync,
 } from "node:fs";
 import { connect, createServer as createNetServer } from "node:net";
@@ -21,6 +22,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Page } from "@playwright/test";
+import { removeViteCacheDir } from "./tmp-cache.ts";
 
 export const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 export const FIXTURE_PROJECT = path.join(REPO, "e2e/fixtures/export-project");
@@ -38,6 +40,12 @@ export function createFixtureProject(): string {
   mkdirSync(path.join(dir, "node_modules"));
   symlinkSync(EXAMPLE_SOLID, path.join(dir, "node_modules", "solid-js"), "dir");
   return dir;
+}
+
+/** Remove a throwaway project and the Vite dep cache created for it. */
+export function removeFixtureProject(dir: string): void {
+  rmSync(dir, { recursive: true, force: true });
+  removeViteCacheDir(dir);
 }
 
 let markerSeq = 0;

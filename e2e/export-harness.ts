@@ -10,6 +10,7 @@ import { cpSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, syml
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { removeViteCacheDir } from "./tmp-cache.ts";
 
 export const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 export const EXAMPLE = path.join(REPO, "examples/basic");
@@ -64,6 +65,7 @@ export function createExportProject(options: ExportProjectOptions = {}): string 
 
 export function removeExportProject(dir: string): void {
   rmSync(dir, { recursive: true, force: true });
+  removeViteCacheDir(dir);
 }
 
 export type FileSnapshot = Map<string, string>;

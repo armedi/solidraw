@@ -102,8 +102,22 @@ export async function switchTldrawPage(page: Page, pageName: string) {
   );
 }
 
+/** A page file added while the editor is open is an unaccepted module, so Vite
+ * reloads the page. A poll waiting for the new tab must treat the destroyed
+ * context as "not yet" instead of failing outright. */
+function isNavigation(error: unknown): boolean {
+  return /Execution context was destroyed|because of a navigation|Target page, context or browser has been closed/i.test(
+    String(error),
+  );
+}
+
 export async function tldrawPageNames(page: Page): Promise<string[]> {
-  return page.evaluate(() => (window as any).__solidrawEditor.getPages().map((p: { name: string }) => p.name));
+  try {
+    return await page.evaluate(() => (window as any).__solidrawEditor.getPages().map((p: { name: string }) => p.name));
+  } catch (error) {
+    if (isNavigation(error)) return [];
+    throw error;
+  }
 }
 
 export async function openPageMenu(page: Page) {
@@ -117,10 +131,15 @@ export async function openPageMenu(page: Page) {
 }
 
 export async function tldrawPageIdByName(page: Page, pageName: string): Promise<string | undefined> {
-  return page.evaluate((name) => {
-    const ed = (window as any).__solidrawEditor;
-    return ed.getPages().find((p: { name: string }) => p.name === name)?.id;
-  }, pageName);
+  try {
+    return await page.evaluate((name) => {
+      const ed = (window as any).__solidrawEditor;
+      return ed.getPages().find((p: { name: string }) => p.name === name)?.id;
+    }, pageName);
+  } catch (error) {
+    if (isNavigation(error)) return undefined;
+    throw error;
+  }
 }
 
 export async function closePageMenu(page: Page) {

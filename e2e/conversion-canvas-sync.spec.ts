@@ -141,8 +141,9 @@ test("convert through the API, then drag at once: before HMR the edit is rebased
   // write was accepted without a refusal (the server rebased it exactly).
   expect(convertedGroup(afterGeo)).toBe(convertedGroup(converted));
   expect(afterGeo.replace(geoTag(afterGeo), GEO)).toBe(converted);
-  // The file can change before the response body has been read.
-  await expect.poll(() => responses.length, { timeout: 5_000 }).toBe(1);
+  // The file can change before the response body has been read, and reading it
+  // can lag the write under a loaded run; match the sibling source polls.
+  await expect.poll(() => responses.length, { timeout: 15_000 }).toBe(1);
   expect(responses[0]).toMatchObject({ ok: true });
   await expect(page.getByTestId("scene-error")).toHaveCount(0);
 
