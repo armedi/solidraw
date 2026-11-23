@@ -16,7 +16,7 @@ export default defineConfig({
     headless: true,
   },
   webServer: {
-    command: `pnpm build && pnpm --filter @solidraw/example-basic exec solidraw --port ${PORT}`,
+    command: `pnpm build && pnpm --filter @solidraw/example-basic exec solidraw open --port ${PORT} --no-open`,
     url: `http://localhost:${PORT}/`,
     reuseExistingServer: false,
     stdout: "pipe",

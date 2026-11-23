@@ -11,9 +11,17 @@ import {
   readPagesMetaFromDisk,
   writePageOrderToMeta,
 } from "./page-meta.ts";
-import { ensurePageIdOnDisk, mintPageId, readPageIdFromDisk, readPageIdFromSource, withPageIdComment } from "./page-id.ts";
+import { inMemoryPageId, mintPageId, readPageIdFromDisk, readPageIdFromSource, withPageIdComment } from "./page-id.ts";
 
 const posix = (p: string) => p.replace(/\\/g, "/");
+
+/**
+ * How discovery resolves a page's `tldrawIdKey`.
+ * - `ensure` (editor): write a `@solidraw-page-id` comment into files that lack one.
+ * - `read-only` (export): never write; a file without a comment gets a
+ *   deterministic in-memory key so the same discovery ordering still applies.
+ */
+export type PageIdPolicy = "ensure" | "read-only";
 
 export type PageSpec = {
   /** tldraw page tab label (from `export const name` or file/folder slug). */
@@ -55,10 +63,18 @@ function indexInDir(dir: string): string | null {
   return null;
 }
 
-function specForAbsFile(root: string, pagesDir: string, absFile: string, slug: string): PageSpec {
+function specForAbsFile(
+  root: string,
+  pagesDir: string,
+  absFile: string,
+  slug: string,
+  policy: PageIdPolicy = "ensure",
+): PageSpec {
   const modulePath = posix(path.relative(root, absFile));
-  const tldrawIdKey = readPageIdFromDisk(absFile);
   const source = readFileSync(absFile, "utf8");
+  const tldrawIdKey = policy === "read-only"
+    ? readPageIdFromSource(source) ?? inMemoryPageId(modulePath)
+    : readPageIdFromDisk(absFile);
   const displayInfo = readPageDisplayNameFromSource(source);
   const name = resolvePageDisplayName(source, slug);
   return {
@@ -71,10 +87,16 @@ function specForAbsFile(root: string, pagesDir: string, absFile: string, slug: s
 }
 
 /** A page file can disappear between readdir and read (rename/delete). Skip it instead of crashing the dev server. */
-function readPageSpec(root: string, pagesDir: string, absFile: string, slug: string): PageSpec | null {
+function readPageSpec(
+  root: string,
+  pagesDir: string,
+  absFile: string,
+  slug: string,
+  policy: PageIdPolicy = "ensure",
+): PageSpec | null {
   try {
     if (!existsSync(absFile)) return null;
-    return specForAbsFile(root, pagesDir, absFile, slug);
+    return specForAbsFile(root, pagesDir, absFile, slug, policy);
   } catch (e) {
     if ((e as NodeJS.ErrnoException).code === "ENOENT") return null;
     throw e;
@@ -108,9 +130,9 @@ export function discoverPageModulePaths(root: string, pagesDir = "pages"): strin
   return discoverPageEntryFiles(root, pagesDir).map(({ absFile }) => posix(path.relative(root, absFile)));
 }
 
-function discoverPageEntries(root: string, pagesDir: string): PageSpec[] {
+function discoverPageEntries(root: string, pagesDir: string, policy: PageIdPolicy = "ensure"): PageSpec[] {
   return discoverPageEntryFiles(root, pagesDir).flatMap(({ absFile, slug }) => {
-    const spec = readPageSpec(root, pagesDir, absFile, slug);
+    const spec = readPageSpec(root, pagesDir, absFile, slug, policy);
     return spec ? [spec] : [];
   });
 }
@@ -119,10 +141,17 @@ function discoverPageEntries(root: string, pagesDir: string): PageSpec[] {
  * Discover tldraw pages under `pagesDir` (relative to project root).
  * Only .tsx/.jsx entries and folder index pages; `_meta.ts` / `_meta.js` are not pages.
  * Order from `pages/_meta` when present (static string[]), else natural sort by slug.
+ * `policy` controls page-id handling: `ensure` writes missing ids (editor),
+ * `read-only` never touches the disk (export).
  */
-export function discoverPages(root: string, pagesDir = "pages", log?: (msg: string) => void): PageSpec[] {
+export function discoverPages(
+  root: string,
+  pagesDir = "pages",
+  log?: (msg: string) => void,
+  policy: PageIdPolicy = "ensure",
+): PageSpec[] {
   const pagesAbs = path.resolve(root, pagesDir);
-  const entries = discoverPageEntries(root, pagesDir);
+  const entries = discoverPageEntries(root, pagesDir, policy);
   const meta = readPagesMetaFromDisk(pagesAbs, log);
   if (meta.kind === "non-literal") {
     log?.("[solidraw] pages/_meta order is not a static string array; canvas page reorder is locked.");
@@ -318,8 +347,13 @@ export function renamePageModule(
   return { ok: true, spec: out.spec, renamedFile: true, previousModulePath: rel };
 }
 
-export function readPagesManifest(root: string, pagesDir: string, log?: (msg: string) => void) {
-  return discoverPages(root, pagesDir, log);
+export function readPagesManifest(
+  root: string,
+  pagesDir: string,
+  log?: (msg: string) => void,
+  policy: PageIdPolicy = "ensure",
+) {
+  return discoverPages(root, pagesDir, log, policy);
 }
 
 export function seedPageEntries(root: string, pagesDir: string, seed: (abs: string) => void) {

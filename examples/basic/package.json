@@ -4,7 +4,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "solidraw .",
+    "dev": "solidraw open",
     "typecheck": "pnpm --dir ../.. exec tsc --noEmit -p examples/basic/tsconfig.json"
   },
   "dependencies": {

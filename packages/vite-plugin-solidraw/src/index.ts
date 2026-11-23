@@ -22,18 +22,27 @@ import { computeStructuralIds, jsxTagName } from "./server/ids.ts";
 import { layoutSlotFingerprint } from "./server/jsx-structure.ts";
 import { parseModule, tagLayoutElements } from "./server/source-tag.ts";
 import { patchMetaForSlugRename } from "./server/page-meta.ts";
-import { discoverPages, isPagesOrderLocked, seedPageEntries, type PageSpec } from "./server/pages.ts";
+import { discoverPages, isPagesOrderLocked, seedPageEntries, type PageIdPolicy, type PageSpec } from "./server/pages.ts";
 
 export type SolidrawOptions = {
   /** Directory of tldraw pages (root-relative). Default `pages`. */
   pagesDir?: string;
   /** Serve the SoliDraw editor at `/` (default true). */
   serveEditor?: boolean;
+  /**
+   * `editor` (default) serves the editing UI and its mutating API.
+   * `export` serves a read-only export surface and never writes to the project.
+   */
+  mode?: "editor" | "export";
 };
 
 const RENDERER_ID = "vite-plugin-solidraw/renderer";
 const ENTRY_URL = "/@solidraw/entry";
 const ENTRY_ID = "\0solidraw-entry";
+const EXPORT_ENTRY_URL = "/@solidraw/export-entry";
+const EXPORT_ENTRY_ID = "\0solidraw-export-entry";
+const EXPORT_PAGE_PATH = "/__solidraw/export";
+const EXPORT_ROOT_ID = "solidraw-export-root";
 const PAGES_PUBLIC = "@solidraw/pages";
 const PAGES_ID = "\0solidraw-pages";
 const API_PREFIX = "/__solidraw/api/";
@@ -91,6 +100,28 @@ const HTML = `<!doctype html>
 </html>
 `;
 
+const escapeAttribute = (s: string) => s.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;");
+
+/**
+ * Export surface: a bare root with the page module to render. The export entry
+ * reads `data-page` — no editor, no page menu, no write-back bundle.
+ */
+function exportHtml(page: string): string {
+  return `<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>SoliDraw export</title>
+  </head>
+  <body style="margin: 0; overflow: hidden">
+    <div id="${EXPORT_ROOT_ID}" data-page="${escapeAttribute(page)}" style="position: fixed; inset: 0"></div>
+    <script type="module" src="${EXPORT_ENTRY_URL}"></script>
+  </body>
+</html>
+`;
+}
+
 function readBody(req: IncomingMessage): Promise<string> {
   return new Promise((resolve, reject) => {
     let data = "";
@@ -106,9 +137,13 @@ function pagesManifestCode(pages: PageSpec[], revision: number, orderLocked: boo
 }
 
 export default function solidraw(options: SolidrawOptions = {}): Plugin[] {
+  const exportMode = options.mode === "export";
+  /** Export mode must never mint or write page ids: discovery stays read-only. */
+  const pageIdPolicy: PageIdPolicy = exportMode ? "read-only" : "ensure";
   const dist = distDir();
   const rendererFile = path.join(dist, "renderer.js");
   const clientFile = path.join(dist, "client.js");
+  const exportClientFile = path.join(dist, "export-client.js");
   let root = process.cwd();
   let pagesDir = "pages";
   let pagesAbs = "";
@@ -139,7 +174,7 @@ export default function solidraw(options: SolidrawOptions = {}): Plugin[] {
   };
 
   const refreshPageEntries = () => {
-    pageEntries = discoverPages(root, pagesDir).map((p) => posix(path.resolve(root, p.modulePath)));
+    pageEntries = discoverPages(root, pagesDir, undefined, pageIdPolicy).map((p) => posix(path.resolve(root, p.modulePath)));
   };
 
   const bumpPagesManifest = () => {
@@ -190,7 +225,7 @@ export default function solidraw(options: SolidrawOptions = {}): Plugin[] {
           // it is installed. A nested include
           // (`vite-plugin-solidraw > react`) only resolves when the user
           // project itself depends on this package, which the CLI does not.
-          entries: [clientFile, rendererFile],
+          entries: exportMode ? [exportClientFile, rendererFile] : [clientFile, rendererFile],
           exclude: ["vite-plugin-solidraw"],
         },
       };
@@ -208,6 +243,7 @@ export default function solidraw(options: SolidrawOptions = {}): Plugin[] {
     resolveId(id) {
       if (id === RENDERER_ID) return rendererFile;
       if (id === ENTRY_URL || id === "@solidraw/entry") return ENTRY_ID;
+      if (exportMode && id === EXPORT_ENTRY_URL) return EXPORT_ENTRY_ID;
       if (id === PAGES_PUBLIC) return PAGES_ID;
       if (id === UI_FONT_CSS_PATH) return UI_FONT_CSS_ID;
       return null;
@@ -218,10 +254,21 @@ export default function solidraw(options: SolidrawOptions = {}): Plugin[] {
       }
       if (id === PAGES_ID) {
         return pagesManifestCode(
-          discoverPages(root, pagesDir),
+          discoverPages(root, pagesDir, undefined, pageIdPolicy),
           pagesRevision,
           isPagesOrderLocked(root, pagesDir),
         );
+      }
+      if (exportMode && id === EXPORT_ENTRY_ID) {
+        return `
+import { mountSolidrawExport } from ${JSON.stringify(posix(exportClientFile))};
+
+const root = document.getElementById(${JSON.stringify(EXPORT_ROOT_ID)});
+const page = root?.getAttribute("data-page") ?? "";
+if (!root) throw new Error("SoliDraw export: missing #${EXPORT_ROOT_ID}");
+if (!page) throw new Error("SoliDraw export: missing page module path");
+mountSolidrawExport(root, { page });
+`;
       }
       if (id !== ENTRY_ID) return null;
       return `
@@ -265,62 +312,65 @@ if (import.meta.hot) {
     configureServer(s) {
       server = s;
       const log = (msg: string) => s.config.logger.warn(msg);
-      const ctx: ApiContext = { root, log, pagesDir };
+      const ctx: ApiContext = { root, log, pagesDir, pageIdPolicy };
 
       refreshPageEntries();
-      lastKnownPageSlugs = discoverPages(root, pagesDir, log).map((p) => p.slug);
-      seedPageEntries(root, pagesDir, seedFileSnapshot);
 
-      const warmPageModules = () => {
-        for (const p of discoverPages(root, pagesDir)) {
-          const url = `/${p.modulePath}`;
-          void s.transformRequest(url).catch(() => undefined);
-        }
-      };
-      warmPageModules();
+      if (!exportMode) {
+        lastKnownPageSlugs = discoverPages(root, pagesDir, log).map((p) => p.slug);
+        seedPageEntries(root, pagesDir, seedFileSnapshot);
 
-      s.watcher.add(pagesAbs);
-
-      const onPagesFsChange = (file: string) => {
-        const norm = posix(file);
-        if (!norm.startsWith(posix(pagesAbs) + "/") && norm !== posix(pagesAbs)) return;
-        const prevSlugs = lastKnownPageSlugs;
-        let nextSlugs: string[];
-        try {
-          refreshPageEntries();
-          nextSlugs = discoverPages(root, pagesDir, log).map((p) => p.slug);
-        } catch (e) {
-          log(`[solidraw] page scan failed: ${e instanceof Error ? e.message : String(e)}`);
-          return;
-        }
-        const removed = prevSlugs.filter((s) => !nextSlugs.includes(s));
-        const added = nextSlugs.filter((s) => !prevSlugs.includes(s));
-        if (removed.length === 1 && added.length === 1) {
-          patchMetaForSlugRename(root, pagesDir, removed[0]!, added[0]!, log);
-        }
-        lastKnownPageSlugs = nextSlugs;
+        const warmPageModules = () => {
+          for (const p of discoverPages(root, pagesDir)) {
+            const url = `/${p.modulePath}`;
+            void s.transformRequest(url).catch(() => undefined);
+          }
+        };
         warmPageModules();
-        schedulePagesManifestBump();
-      };
-      s.watcher.on("add", onPagesFsChange);
-      s.watcher.on("change", onPagesFsChange);
-      s.watcher.on("unlink", onPagesFsChange);
-      s.watcher.on("addDir", onPagesFsChange);
-      s.watcher.on("unlinkDir", onPagesFsChange);
 
-      ctx.onWrite = (written) => {
-        const norm = posix(written);
-        // Vite's chokidar drops a second change event for the same path within
-        // 50 ms (FSWatcher._throttle, no trailing emit), so of two writes close
-        // together only the first content would reach HMR. We know a commit
-        // happened: feed it through Vite's normal invalidation and HMR hooks.
-        // handleHotUpdate's content hash deduplicates the native event.
-        if (isUserSource(norm)) s.watcher.emit("change", norm);
-        if (norm.startsWith(posix(pagesAbs) + "/") || norm === posix(pagesAbs)) {
-          refreshPageEntries();
-          schedulePagesManifestBump(true);
-        }
-      };
+        s.watcher.add(pagesAbs);
+
+        const onPagesFsChange = (file: string) => {
+          const norm = posix(file);
+          if (!norm.startsWith(posix(pagesAbs) + "/") && norm !== posix(pagesAbs)) return;
+          const prevSlugs = lastKnownPageSlugs;
+          let nextSlugs: string[];
+          try {
+            refreshPageEntries();
+            nextSlugs = discoverPages(root, pagesDir, log).map((p) => p.slug);
+          } catch (e) {
+            log(`[solidraw] page scan failed: ${e instanceof Error ? e.message : String(e)}`);
+            return;
+          }
+          const removed = prevSlugs.filter((s) => !nextSlugs.includes(s));
+          const added = nextSlugs.filter((s) => !prevSlugs.includes(s));
+          if (removed.length === 1 && added.length === 1) {
+            patchMetaForSlugRename(root, pagesDir, removed[0]!, added[0]!, log);
+          }
+          lastKnownPageSlugs = nextSlugs;
+          warmPageModules();
+          schedulePagesManifestBump();
+        };
+        s.watcher.on("add", onPagesFsChange);
+        s.watcher.on("change", onPagesFsChange);
+        s.watcher.on("unlink", onPagesFsChange);
+        s.watcher.on("addDir", onPagesFsChange);
+        s.watcher.on("unlinkDir", onPagesFsChange);
+
+        ctx.onWrite = (written) => {
+          const norm = posix(written);
+          // Vite's chokidar drops a second change event for the same path within
+          // 50 ms (FSWatcher._throttle, no trailing emit), so of two writes close
+          // together only the first content would reach HMR. We know a commit
+          // happened: feed it through Vite's normal invalidation and HMR hooks.
+          // handleHotUpdate's content hash deduplicates the native event.
+          if (isUserSource(norm)) s.watcher.emit("change", norm);
+          if (norm.startsWith(posix(pagesAbs) + "/") || norm === posix(pagesAbs)) {
+            refreshPageEntries();
+            schedulePagesManifestBump(true);
+          }
+        };
+      }
 
       const uiFontCssFile = path.join(dist, "ui-font.css");
       const uiFontDir = path.join(dist, "ui-font");
@@ -346,8 +396,28 @@ if (import.meta.hot) {
           res.end(readFileSync(path.join(uiFontDir, name)));
           return;
         }
+        if (exportMode && req.method === "GET" && pathname === EXPORT_PAGE_PATH) {
+          const page = new URL(url, "http://solidraw.local").searchParams.get("page") ?? "";
+          const known = discoverPages(root, pagesDir, undefined, "read-only").some((p) => p.modulePath === page);
+          if (!known) {
+            res.statusCode = 404;
+            res.setHeader("content-type", "text/plain; charset=utf-8");
+            res.end("Unknown page module");
+            return;
+          }
+          const html = await s.transformIndexHtml(url, exportHtml(page), req.originalUrl);
+          res.setHeader("content-type", "text/html; charset=utf-8");
+          res.end(html);
+          return;
+        }
         if (url.startsWith(API_PREFIX) && req.method === "POST") {
           const method = url.slice(API_PREFIX.length).split("?")[0] as ApiMethod | "sceneImportReachable";
+          if (exportMode && method !== "listPages") {
+            res.setHeader("content-type", "application/json");
+            res.statusCode = 404;
+            res.end(JSON.stringify({ ok: false, error: `${method} is not available in export mode` }));
+            return;
+          }
           if (method === "sceneImportReachable") {
             res.setHeader("content-type", "application/json");
             try {
@@ -381,7 +451,7 @@ if (import.meta.hot) {
           }
           return;
         }
-        if (options.serveEditor !== false && req.method === "GET" && (pathname === "/" || pathname === "/index.html")) {
+        if (!exportMode && options.serveEditor !== false && req.method === "GET" && (pathname === "/" || pathname === "/index.html")) {
           const html = await s.transformIndexHtml(url, HTML, req.originalUrl);
           res.setHeader("content-type", "text/html");
           res.end(html);
@@ -391,6 +461,7 @@ if (import.meta.hot) {
       });
     },
     async handleHotUpdate(hmr) {
+      if (exportMode) return;
       const file = posix(hmr.file);
       if (!server || !isUserSource(file)) return;
       refreshPageEntries();
@@ -445,7 +516,9 @@ if (import.meta.hot) {
   };
 
   const solidPlugin = solid({
-    hot: true,
+    // Export mode may run with HMR disabled (`import.meta.hot` undefined), so
+    // it must not emit solid-refresh update handlers.
+    hot: !exportMode,
     dev: true,
     include: [/\.[jt]sx$/],
     exclude: [/node_modules/, new RegExp(posix(dist).replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))],

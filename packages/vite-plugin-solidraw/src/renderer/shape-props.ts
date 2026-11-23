@@ -46,11 +46,11 @@ function jsonMeta(raw: unknown): Record<string, string | number | boolean> {
   return out;
 }
 
-export function metaFor(entry: PlanEntry, sig: string) {
+export function metaFor(entry: PlanEntry, sig: string, prevMeta?: Record<string, unknown>) {
   const n = entry.node;
   const [line, column] = String(n.props["data-solidraw-loc"] ?? "0:0").split(":").map(Number);
   const refName = n.props["data-solidraw-ref"];
-  const meta: Record<string, string | number | boolean> = {
+  const meta: Record<string, string | number | boolean | null> = {
     solidrawKey: entry.key,
     solidrawStableId: entry.sourceId,
     solidrawFile: entry.file,
@@ -62,6 +62,12 @@ export function metaFor(entry: PlanEntry, sig: string) {
     ...jsonMeta(n.props.meta),
   };
   if (typeof refName === "string" && refName) meta.solidrawRef = refName;
+  // The public id is the runtime value of `id`, so component-forwarded ids work.
+  // It is SoliDraw's own key: a user `meta` entry cannot set it. tldraw merges
+  // meta on update, so a shape that had one must be cleared explicitly.
+  if (typeof n.props.id === "string" && n.props.id !== "") meta.solidrawElementId = n.props.id;
+  else if (prevMeta && "solidrawElementId" in prevMeta) meta.solidrawElementId = null;
+  else delete meta.solidrawElementId;
   return meta;
 }
 
@@ -156,7 +162,7 @@ export function shapeRecord(entry: PlanEntry, parentId: string, existing?: TLSha
     rotation: num(p.rotation, 0) * (Math.PI / 180),
     opacity: Math.max(0, Math.min(1, num(p.opacity, 1))),
     isLocked: Boolean(p.isLocked ?? false),
-    meta: metaFor(entry, sig),
+    meta: metaFor(entry, sig, existing?.meta as Record<string, unknown> | undefined),
   };
 
   let props: Record<string, unknown>;

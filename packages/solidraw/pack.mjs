@@ -23,6 +23,7 @@ mkdirSync(outDir, { recursive: true });
 for (const file of [
   path.join(pluginDir, "dist/index.js"),
   path.join(pluginDir, "dist/client.js"),
+  path.join(pluginDir, "dist/export-client.js"),
   path.join(pluginDir, "dist/renderer.js"),
   path.join(here, "dist/cli.js"),
   path.join(here, "jsx.d.ts"),
