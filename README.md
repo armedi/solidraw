@@ -1,6 +1,6 @@
 # SoliDraw
 
-SoliDraw is an editor for **SolidJS** UI code. Your `.tsx` files on disk are the single source of truth. `npx solidraw` renders your Solid scene onto a **tldraw** (^3.15) canvas (through a custom `solid-js/universal` renderer), using **tldraw's own default UI** (toolbar, style panel, menus, shortcuts). Edits flow both ways:
+SoliDraw is an editor for **SolidJS** UI code. Your `.tsx` files on disk are the single source of truth. `npx solidraw open` renders your Solid scene onto a **tldraw** (^3.15) canvas (through a custom `solid-js/universal` renderer), using **tldraw's own default UI** (toolbar, style panel, menus, shortcuts). Edits flow both ways:
 
 - **canvas → code**: move, resize, rotate, style panel, text editing, z-order, toolbar creation, grouping, arrow bindings, duplicate/paste (new elements), delete;
 - **code → canvas**: save in your editor and the canvas reconciles **in place** over Vite HMR (same shapes, selection and camera kept).
@@ -129,14 +129,17 @@ The only dependency your project needs is `solid-js`. The `solidraw` CLI bundles
 
 ```bash
 npm install solid-js
-npx solidraw
+npx solidraw open
 ```
 
-`solidraw` with no path uses the current directory. Pass a path to open another project:
+`solidraw open` uses the current directory and opens the editor in a browser. Pass a path to open another project, and `--no-open` to start the server only:
 
 ```bash
-npx solidraw path/to/project
+npx solidraw open path/to/project
+npx solidraw open path/to/project --no-open
 ```
+
+`solidraw export` renders pages or elements to image files without opening an editor window; see [Export](#export).
 
 ### Flags
 
@@ -145,9 +148,11 @@ npx solidraw path/to/project
 | `[dir]` | Project directory (default: current working directory) |
 | `-p, --port <port>` | Port (default `5173`). When you pass a port, SoliDraw binds that port only and exits if it is taken. |
 | `--host [host]` | Bind address. `--host` with no value listens on all interfaces, same as Vite. |
-| `--open` | Open the editor in a browser |
+| `--open` / `--no-open` | Open the editor in a browser (default) / start the server only |
 | `-h, --help` | Help |
 | `-v, --version` | Print the CLI version |
+
+A bare `solidraw` prints help. `open` is an explicit command; `solidraw path/to/project` is not supported.
 
 On startup the CLI prints the local URL the same way Vite does:
 
@@ -180,7 +185,7 @@ my-app/
 | `components/` | Shared components. Any other folder outside `pages/` works the same way |
 | anything else | Normal modules. There is no `src/` directory and no `vite.config` |
 
-`examples/basic` is a reference project: its `package.json` lists `solid-js` and, inside this monorepo, the `solidraw` CLI as a devDependency so `pnpm dev` is `solidraw .`.
+`examples/basic` is a reference project: its `package.json` lists `solid-js` and, inside this monorepo, the `solidraw` CLI as a devDependency so `pnpm dev` is `solidraw open`.
 
 ### Types
 
@@ -219,7 +224,7 @@ export default {
 
 `compilerOptions.types` can list `"solidraw/jsx"` instead of the triple-slash reference. That option is an allowlist, so naming it turns off every other automatic `@types` package. The reference does not, which is why `examples/basic` uses `solidraw-env.d.ts` and leaves `"types": []` in place.
 
-This is a devDependency rather than types shipped from `solid-js` because the tags belong to SoliDraw. A project that only runs `npx solidraw` stays limited to `solid-js`; typecheck is opt-in and cannot pull Vite into the runtime graph.
+This is a devDependency rather than types shipped from `solid-js` because the tags belong to SoliDraw. A project that only runs `npx solidraw open` stays limited to `solid-js`; typecheck is opt-in and cannot pull Vite into the runtime graph.
 
 ### Pages (`pages/`)
 
@@ -248,13 +253,17 @@ Each page module carries a stable **`@solidraw-page-id`** in a source comment (w
 
 See `examples/basic/pages/canvas.tsx`, `examples/basic/solidraw-env.d.ts`, `examples/basic/components/`, and `e2e/pages.spec.ts`.
 
+## Export
+
+See `solidraw --help`.
+
 ## This repository
 
 | Path | What |
 |------|------|
-| `packages/solidraw/` | CLI (`npx solidraw`). Depends on Vite and the plugin; user projects do not |
+| `packages/solidraw/` | CLI (`npx solidraw open`, `npx solidraw export`). Depends on Vite and the plugin; user projects do not |
 | `packages/vite-plugin-solidraw/` | Plugin, renderer, client, server AST tools |
-| `examples/basic/` | Reference user project (`solid-js` + the CLI). `pnpm dev` runs `solidraw .` |
+| `examples/basic/` | Reference user project (`solid-js` + the CLI). `pnpm dev` runs `solidraw open` |
 | `e2e/` | Playwright tests, including a packed-CLI consumer project outside the workspace |
 
 ```bash

@@ -5,7 +5,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { createServer, type InlineConfig, type ViteDevServer } from "vite";
 import solidraw from "vite-plugin-solidraw";
-import { HELP, parseCliArgs, type CliArgs } from "./args.js";
+import { HELP, parseCliArgs } from "./args.js";
 import { projectSolidPlugin, resolveProjectSolid } from "./project-solid.js";
 
 const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")) as { version: string };
@@ -56,15 +56,19 @@ export async function startServer(options: StartOptions): Promise<ViteDevServer>
 }
 
 export async function runCli(argv: string[]): Promise<void> {
-  const args: CliArgs = parseCliArgs(argv);
-  if (args.help) {
+  const args = parseCliArgs(argv);
+  if (args.command === "help") {
     console.log(HELP);
     return;
   }
-  if (args.version) {
+  if (args.command === "version") {
     console.log(cliVersion());
     return;
   }
+  if (args.command === "export") {
+    throw new Error("solidraw: export is not implemented yet");
+  }
+
   const server = await startServer({
     dir: args.dir,
     port: args.port,

@@ -159,7 +159,7 @@ export default function About() {
 
     child = spawn(
       "npx",
-      ["--yes", "--package", tgz, "solidraw", ".", "--port", String(PORT), "--host", "127.0.0.1"],
+      ["--yes", "--package", tgz, "solidraw", "open", ".", "--port", String(PORT), "--host", "127.0.0.1", "--no-open"],
       {
         cwd: project,
         detached: true,
