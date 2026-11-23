@@ -1,9 +1,10 @@
 import { expect, test, type Page } from "@playwright/test";
 import { execSync, spawn, type ChildProcess } from "node:child_process";
-import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { stripVTControlCharacters } from "node:util";
+import { probePng, probeSvg, type Rgba } from "./export-cli-harness.ts";
 import {
   dragOnCanvas,
   expectEditorSyncIdle,
@@ -19,8 +20,13 @@ const REPO = process.cwd();
 
 let project = "";
 let packDir = "";
+let tgz = "";
 let child: ChildProcess | null = null;
 let log = "";
+
+function luminance([r, g, b]: Rgba): number {
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+}
 
 function freePort(port: number) {
   try {
@@ -43,8 +49,17 @@ function topLevelModules(dir: string): string[] {
   return readdirSync(nm).filter((name) => name !== ".bin").sort();
 }
 
-/** Directory names equal to `vite` anywhere under node_modules (the package, not a cache folder). */
-function vitePackageDirs(dir: string): string[] {
+/** Packages the editor/export runtime bundles; none may appear in a consumer install. */
+const EDITOR_ONLY_PACKAGES = new Set([
+  "vite",
+  "vite-plugin-solid",
+  "vite-plugin-solidraw",
+  "playwright",
+  "playwright-core",
+]);
+
+/** Editor/export package directories anywhere under node_modules (not a cache folder). */
+function editorPackageDirs(dir: string): string[] {
   const hits: string[] = [];
   const stack = [path.join(dir, "node_modules")];
   while (stack.length) {
@@ -57,7 +72,7 @@ function vitePackageDirs(dir: string): string[] {
     }
     for (const entry of entries) {
       if (!entry.isDirectory()) continue;
-      if (entry.name === "vite" || entry.name === "vite-plugin-solid" || entry.name === "vite-plugin-solidraw") {
+      if (EDITOR_ONLY_PACKAGES.has(entry.name)) {
         hits.push(path.join(current, entry.name));
       }
       if (entry.name !== ".bin" && entry.name !== ".vite") stack.push(path.join(current, entry.name));
@@ -74,7 +89,10 @@ function assertProjectHasNoVite(dir: string, label: string) {
   expect(listed, label).not.toContain("react");
   expect(listed, label).not.toContain("tldraw");
   expect(listed, label).not.toContain("pele");
-  expect(vitePackageDirs(dir), label).toEqual([]);
+  expect(listed, label).not.toContain("playwright");
+  expect(listed, label).not.toContain("playwright-core");
+  expect(listed, label).not.toContain("@playwright");
+  expect(editorPackageDirs(dir), label).toEqual([]);
 }
 
 async function waitForEditor(page: Page) {
@@ -101,7 +119,7 @@ test.describe("packed CLI consumer", () => {
     });
     const tgzLine = packed.split("\n").find((line) => line.startsWith("SOLIDRAW_TGZ="));
     if (!tgzLine) throw new Error(`pack did not print SOLIDRAW_TGZ\n${packed}`);
-    const tgz = tgzLine.slice("SOLIDRAW_TGZ=".length).trim();
+    tgz = tgzLine.slice("SOLIDRAW_TGZ=".length).trim();
 
     project = path.join(tmpdir(), `solidraw-consumer-${process.pid}`);
     rmSync(project, { recursive: true, force: true });
@@ -292,5 +310,95 @@ export default function About() {
       if (decoded.includes("/@fs/")) expect(decoded).toContain(project);
     }
     console.log("consumer solid-js urls:\n" + solidUrls.join("\n"));
+  });
+
+  test("packed CLI exports the Mermaid About page as PNG and SVG and honours appearance flags", async ({ page }) => {
+    const exportsDir = path.join(project, "exports");
+
+    const runPackedExport = (args: string[]) =>
+      new Promise<{ code: number | null; stdout: string; stderr: string }>((resolve, reject) => {
+        const proc = spawn(
+          "npx",
+          ["--yes", "--package", tgz, "solidraw", "export", ".", "-o", exportsDir, ...args],
+          {
+            cwd: project,
+            env: { ...process.env, npm_config_update_notifier: "false", BROWSER: "none" },
+            stdio: ["ignore", "pipe", "pipe"],
+          },
+        );
+        let stdout = "";
+        let stderr = "";
+        proc.stdout?.on("data", (buf) => {
+          stdout += buf.toString();
+        });
+        proc.stderr?.on("data", (buf) => {
+          stderr += buf.toString();
+        });
+        const timer = setTimeout(() => {
+          proc.kill("SIGKILL");
+          reject(new Error(`packed solidraw export did not exit\n${stdout}\n${stderr}`));
+        }, 180_000);
+        proc.once("error", (error) => {
+          clearTimeout(timer);
+          reject(error);
+        });
+        proc.once("exit", (code) => {
+          clearTimeout(timer);
+          resolve({ code, stdout, stderr });
+        });
+      });
+
+    const resultPaths = (
+      result: { code: number | null; stdout: string; stderr: string },
+      expected: string[],
+    ): string[] => {
+      expect(result.code, result.stderr).toBe(0);
+      const lines = result.stdout.split("\n");
+      expect(lines.pop(), `stdout must end with a newline: ${JSON.stringify(result.stdout)}`).toBe("");
+      expect(lines.map((line) => path.basename(line))).toEqual(expected);
+      for (const line of lines) {
+        expect(path.isAbsolute(line), line).toBe(true);
+        expect(existsSync(line), line).toBe(true);
+      }
+      return lines;
+    };
+
+    const pngFiles = resultPaths(await runPackedExport(["--page", "About", "-n", "about"]), ["about.png"]);
+    const png = await probePng(page, pngFiles[0]!);
+    expect([png.width, png.height], "a lone frame keeps its bounds").toEqual([420, 280]);
+    expect(png.gridNonBackground, "the exported page is not blank").toBeGreaterThan(5);
+
+    const svgFiles = resultPaths(await runPackedExport(["--page", "About", "-n", "about", "-f", "svg"]), [
+      "about.svg",
+    ]);
+    const svg = await probeSvg(page, svgFiles[0]!, {
+      present: ["Local Pele"],
+      absent: ["Loading diagram font"],
+    });
+    expect(svg.parserError).toBeNull();
+    expect(svg.tag).toBe("svg");
+    expect([Math.round(svg.width), Math.round(svg.height)]).toEqual([420, 280]);
+    expect(svg.present["Local Pele"], "the Mermaid layout was awaited").toBe(true);
+    expect(svg.absent["Loading diagram font"]).toBe(false);
+
+    const darkFiles = resultPaths(
+      await runPackedExport(["--page", "About", "-n", "dark", "--dark", "--scale", "2"]),
+      ["dark.png"],
+    );
+    const dark = await probePng(page, darkFiles[0]!);
+    expect([dark.width, dark.height], "exactly double the scale-1 PNG").toEqual([840, 560]);
+    expect(dark.corner[3]).toBe(255);
+    expect(luminance(dark.corner), `dark corner ${JSON.stringify(dark.corner)}`).toBeLessThan(64);
+    expect(luminance(png.corner), "the default background is light").toBeGreaterThan(200);
+
+    const clearFiles = resultPaths(await runPackedExport(["--page", "About", "-n", "clear", "--transparent"]), [
+      "clear.png",
+    ]);
+    const clear = await probePng(page, clearFiles[0]!);
+    expect([clear.width, clear.height]).toEqual([420, 280]);
+    expect(clear.corner[3], "transparent background corner").toBe(0);
+    expect(clear.gridOpaque, "content is still drawn").toBeGreaterThan(0);
+
+    assertProjectHasNoVite(project, "after packed export");
   });
 });
