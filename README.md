@@ -267,7 +267,109 @@ See `examples/basic/pages/canvas.tsx`, `examples/basic/solidraw-env.d.ts`, `exam
 
 ## Export
 
-See `solidraw --help`.
+`solidraw export` renders pages, or selected elements on them, to PNG or SVG through tldraw's image pipeline. It starts a private Vite server on `127.0.0.1`, renders each page in a headless Chromium tab, writes the files, and exits. The project directory is never modified.
+
+```bash
+npx solidraw export [dir] [options]
+```
+
+`dir` defaults to the current directory and is resolved to an absolute path, so the export does not depend on the cwd. Output paths are absolute.
+
+### Selection
+
+**`--page <selector>`** (repeatable) selects a page by exact slug, exact display name (`export const name`), or zero-based index in project order. The resolution order is slug, then name, then index: a page whose slug or name is literally `"1"` wins over index `1`. Two pages sharing a display name are an error that lists their slugs; a missing page lists every slug.
+
+**`--element <selector>`** (repeatable) selects one element. Only elements with a public `id` can be named individually (see [Element ids](#element-ids)). Two forms:
+
+- `<id>` — unqualified. Searched on the `--page` pages, or on the first page in project order when no `--page` was given. Found on more than one search page, or more than once on one page, is an error; the message suggests qualified choices.
+- `<page-slug>#<id>` — qualified. It selects its page implicitly, without `--page`.
+- `<page-slug>#*` — every top-level element of that page. Quote the wildcard so the shell does not expand it:
+
+```bash
+npx solidraw export --element 'home#*'
+```
+
+There is no general glob matching, and a bare `*` is rejected. A page slug containing `#` cannot be used as a qualifier (select the page with `--page` instead); element ids may contain `#`, because the qualifier splits at the first `#`.
+
+A `--page` page exports **in full** (all its top-level elements) unless element selectors resolved onto that page; such a page is **narrowed** to the union of those elements. Qualified selectors therefore never render unrelated pages just to establish uniqueness. Overlapping selectors are deduplicated, and a selected frame carries its descendants. A page with nothing left to export fails with `empty-page`.
+
+### Splitting
+
+**`--split page`** (default) writes one image per output page, combining that page's selected content.
+
+**`--split element`** writes one image per selected element. A full page contributes each of its top-level elements; a narrowed page contributes each distinct selected element, including an element explicitly selected inside another selected one.
+
+| Command | Result |
+|---------|--------|
+| `solidraw export --page home --page about` | One complete image per page (2 images) |
+| `solidraw export --page home --page about --element home#header` | 2 images: home contains only `header`; about is complete |
+| `solidraw export --page home --page about --element home#header --split element` | home's `header` alone, plus each of about's top-level elements |
+| `solidraw export --element home#header --element about#footer` | 2 images, one per page; no `--page` needed for qualified selectors |
+| `solidraw export --element 'home#*' --element about#footer --split element` | Every top-level element of home, plus about's footer |
+| `solidraw export --page home --element header --element footer` | 1 image with both elements; add `--split element` for 2 images |
+
+With no selectors at all, the first page in project order is exported in full.
+
+### Options
+
+| Option | Default | Meaning |
+|--------|---------|---------|
+| `--page <selector>` | — | Page slug, display name, or index. Repeatable |
+| `--element <selector>` | — | `<id>` or `<page-slug>#<id>`; `'<page-slug>#*'` for all top-level elements. Repeatable |
+| `--split <page\|element>` | `page` | One image per page, or one per selected element |
+| `-f, --format <png\|svg>` | `png` | Output format |
+| `-o, --output <dir>` | `<os.tmpdir()>/solidraw-export/run-XXXXXX/` | Output directory, created recursively |
+| `-n, --name <basename>` | — | Output basename override |
+| `-t, --transparent` | off | Transparent background |
+| `--padding <px>` | `32` | Content padding in pixels (finite, `>= 0`) |
+| `--scale <n>` | `1` | PNG resolution multiplier (finite, `> 0`); rejected with `--format svg` |
+| `-d, --dark` | off | Dark-theme export |
+
+The default output directory is unique per invocation and retained after exit. `-o` is resolved against the process cwd and may point inside the project (you asked for it); the export never writes to the project otherwise. Existing files of the same name are overwritten.
+
+### Filenames
+
+Each file is `<basename>.<format>` in the output directory.
+
+- Page unit: `<slug>`.
+- Element unit: `<slug>.<elementId>`, or `<slug>.element-<n>` when the element has no public id (`n` is its zero-based position among the page's top-level elements).
+- Each `.`-separated segment is sanitized: characters outside `[A-Za-z0-9_-]` become `-`; an empty segment becomes `_`.
+- `--name`: exactly one unit uses the name as its basename; several units use `<name>-<default basename>`.
+- Collisions are case-insensitive against every name already assigned in the run: a later duplicate gets the first free `-2`, `-3`, … in output order. Slugs `a`, `A`, `a-2` produce `a`, `A-2`, `a-2-2`.
+
+The selection is fully resolved (every page in the load set loaded and inventoried) before the first file is written, so a selection error leaves stdout and the output directory empty. Files already written are never deleted, even when a later unit fails or the run is interrupted.
+
+### Element ids
+
+An element's public id is the runtime value of its `id` prop when that value is a non-empty string (literal or computed). Ids are page-local and must be unique on a page when selected. `id="*"` is reserved for the wildcard and cannot be selected on its own. Elements without an id are still exported as part of a page or of another element; top-level elements without an id can also be exported individually with `--split element`.
+
+### Output contract
+
+- **stdout**: only absolute output file paths, one per line, each printed right after its file is written.
+- **stderr**: the CLI's progress, browser console errors, warnings and failures, each prefixed `solidraw:`; Vite's own log lines keep Vite's format. Nothing but result paths reaches stdout.
+- **Exit codes**: `0` success; `1` any error; `130` on SIGINT; `143` on SIGTERM.
+
+The headless browser and the Vite server are closed on every path. SIGINT and SIGTERM are handled by the CLI itself, which gives the browser a graceful close and then kills its process if needed.
+
+### Browser runtime
+
+Export needs a Chromium; `solidraw open` does not. The download is not bundled with the CLI. The browser is found in this order:
+
+1. `SOLIDRAW_CHROMIUM` — path to a Chrome/Chromium executable. A missing file is an error, not a fallback.
+2. Playwright's own Chromium or headless shell, when installed.
+3. A system Chrome, Chromium, or Edge.
+
+The package pins `playwright-core` to the Playwright version this repository tests with. Install the matching compiled browser:
+
+```bash
+npx playwright@1.64.0 install chromium
+```
+
+If no browser is found, the CLI exits `1` and prints the exact install command for its pinned version. Running as root adds `--no-sandbox` automatically. `SOLIDRAW_EXPORT_TIMEOUT_MS` overrides the readiness and per-image export cap (default 60 s), mainly for tests and very large pages.
+
+### tldraw behaviour kept
+
+Exporting a single frame alone clips to the frame's bounds with no padding and no frame label; padding applies to every other selection. PNG pixel size is `(content bounds + 2 × padding) × scale`, as tldraw clamps it. An invalid Mermaid source exports the same error text the canvas shows (a stderr warning, not a failure). Fonts that never load make the page time out with an error naming the page.
 
 ## This repository
 
