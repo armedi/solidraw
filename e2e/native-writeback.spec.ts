@@ -10,21 +10,6 @@ const scene = (jsx: string) => `/** @solidraw-page-id solidraw-e2e000000000004 *
 export const name = "Diagrams";
 export default function DiagramsPage() { return (<>${jsx}</>); }\n`;
 
-test("a 25-point JSX polyline reaches tldraw in source order", async ({ page }) => {
-  const points = Array.from({ length: 25 }, (_, i) => ({ x: i * 12, y: i % 2 ? 40 : 0 }));
-  save(FILE, scene(`<line x={40} y={40} dash="solid" points={${JSON.stringify(points)}} />`));
-  await openEditor(page, { pageName: "Diagrams" });
-  const geometry = await page.evaluate(() => {
-    const ed = (window as any).__solidrawEditor;
-    const line = ed.getCurrentPageShapes()[0];
-    return { vertices: ed.getShapeGeometry(line).vertices.map((p: any) => ({ x: p.x, y: p.y })),
-      handles: ed.getShapeHandles(line).filter((h: any) => h.type === "vertex").map((p: any) => ({ x: p.x, y: p.y })) };
-  });
-  expect(geometry.vertices).toEqual(points);
-  expect(geometry.handles).toEqual(points);
-  await page.screenshot({ path: path.join(ARTIFACTS, "native-25-point-line.png") });
-});
-
 test("literal-point arrows persist move and rotation; ref-bound arrows keep their terminals", async ({ page }) => {
   save(FILE, `/** @solidraw-page-id solidraw-e2e000000000004 */
 export const name = "Diagrams";

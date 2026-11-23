@@ -122,7 +122,9 @@ function conflictResponse(page: Page) {
   return page.waitForResponse(async (r) => r.url().endsWith("/applySourceBatch") && (await r.json()).conflict === true, { timeout: 8000 });
 }
 
-for (const [rotation, opacity] of [[0, 1], [30, 0.6]]) {
+// The 30°/0.6 row subsumes the 0°/1 row: the same attach/detach code path under a
+// non-trivial transform and opacity, so a single row proves the contract.
+for (const [rotation, opacity] of [[30, 0.6]]) {
   test(`nested attachment and detachment survive reload (${rotation}°, opacity ${opacity})`, async ({ page }) => {
     const before = fixture(rotation, opacity); save(FILE, before);
     await openEditor(page, { pageName: "Diagrams" });
@@ -155,7 +157,7 @@ for (const [rotation, opacity] of [[0, 1], [30, 0.6]]) {
     expect(await arrows(page)).toMatchObject([{ bindings: [] }]); expect(await count(page)).toBe(9);
   });
 
-  test(`both ends and two arrows retry stale locators without reload (${rotation}°)`, async ({ page }) => {
+  test(`both ends and two arrows retry stale locators without reload (${rotation}° opacity ${opacity})`, async ({ page }) => {
     const hmr = await delayHmr(page);
     const before = fixture(rotation, opacity, true); save(FILE, before);
     const loads = await openEditor(page, { pageName: "Diagrams" }); await idle(page);
@@ -280,7 +282,10 @@ test("HMR timeout surfaces refusal and reloads the same page from source", async
   await page.screenshot({ path: path.join(ARTIFACTS, "t5-refused-hmr-timeout.png") });
 });
 
-test("a late computed-prop refusal rolls back all shapes in the file and restores the canvas", async ({ page }) => {
+// A computed prop anywhere in the flushed file refuses the whole batch and
+// restores the canvas: the multi-select drag below spans the computed `<geo x>`
+// and an ordinary sibling, so this is the stronger keeper for the refusal.
+test("a computed-prop refusal rolls back all shapes in the file and restores the canvas", async ({ page }) => {
   const original = fixture().replace('  return <>', '  const fixed = 20;\n  return <>').replace('x={20} y={0}', 'x={fixed} y={0}'); save(FILE, original);
   await openEditor(page, { pageName: "Diagrams" }); await idle(page);
   const a = await shapeId(page, K("0.0.0")), b = await shapeId(page, K("0.1.0"));
@@ -292,20 +297,25 @@ test("a late computed-prop refusal rolls back all shapes in the file and restore
   expect(read(FILE)).toBe(original); expect(await positions()).toEqual(before);
 });
 
-test("Undo after attach and detach: record actual source and canvas agreement", async ({ page }) => {
+// Undo must reverse the binding edit in both source and canvas. Asserting only
+// that the two agree would pass a no-op undo that left the binding in place.
+test("Undo after attach removes the binding, and undo after detach restores it", async ({ page }) => {
   save(FILE, fixture()); await openEditor(page, { pageName: "Diagrams" });
   await bind(page, "A", "end", K("0.1.0")); await expect.poll(() => read(FILE)).toContain("end={geo0_1_0}"); await idle(page);
   await focusTldrawApplication(page); await page.keyboard.press("Control+z"); await page.waitForTimeout(2000);
   await expect.poll(() => page.evaluate(() => !(window as any).__solidrawCanvasSyncFlushing?.() && (window as any).__solidrawEditor?.getCurrentPage().name === "Diagrams").catch(() => false), { timeout: 20_000 }).toBe(true); await idle(page);
-  console.log("UNDO ATTACH SOURCE", read(FILE)); console.log("UNDO ATTACH CANVAS", JSON.stringify(await arrows(page)));
+  expect(read(FILE)).toMatch(/<arrow[^>]*end=\{\{ x:/);
+  expect(sourceBoundTerminals(read(FILE))).toBe(0);
+  expect(boundTerminals(await arrows(page))).toBe(0);
   expect((await arrows(page)).length).toBe((read(FILE).match(/<arrow\b/g) ?? []).length);
-  expect(boundTerminals(await arrows(page))).toBe(sourceBoundTerminals(read(FILE)));
+
   save(FILE, fixture()); await reloadEditor(page, { pageName: "Diagrams" });
   await bind(page, "A", "end", K("0.1.0")); await expect.poll(() => read(FILE)).toContain("end={geo0_1_0}"); await idle(page);
   await detach(page, "A"); await expect.poll(() => read(FILE)).toMatch(/<arrow[^>]*end=\{\{ x:/); await idle(page);
   await focusTldrawApplication(page); await page.keyboard.press("Control+z"); await page.waitForTimeout(2000);
   await expect.poll(() => page.evaluate(() => !(window as any).__solidrawCanvasSyncFlushing?.() && (window as any).__solidrawEditor?.getCurrentPage().name === "Diagrams").catch(() => false), { timeout: 20_000 }).toBe(true); await idle(page);
-  console.log("UNDO DETACH SOURCE", read(FILE)); console.log("UNDO DETACH CANVAS", JSON.stringify(await arrows(page)));
+  expect(read(FILE)).toMatch(/<arrow[^>]*end=\{geo0_1_0\}/);
+  expect(sourceBoundTerminals(read(FILE))).toBe(1);
+  expect(boundTerminals(await arrows(page))).toBe(1);
   expect((await arrows(page)).length).toBe((read(FILE).match(/<arrow\b/g) ?? []).length);
-  expect(boundTerminals(await arrows(page))).toBe(sourceBoundTerminals(read(FILE)));
 });

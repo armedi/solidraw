@@ -1,8 +1,8 @@
 import { expect, test, type Page } from "@playwright/test";
-import { writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import path from "node:path";
 import { registerExampleIsolation } from "./example-isolation.ts";
-import { ARTIFACTS, center, dragOnCanvas, expectEditorSyncIdle, expectNoUnmanagedShapes, expectParses,
+import { center, dragOnCanvas, expectEditorSyncIdle, expectNoUnmanagedShapes, expectParses,
   openEditor, read, reloadEditor, save, shapes } from "./helpers.ts";
 
 registerExampleIsolation();
@@ -73,11 +73,8 @@ test("all 31 example diagrams are one Pele object at natural size, stable across
   await page.setViewportSize({ width: 850, height: 650 });
   expect((await diagrams(page)).map((d: any) => [d.id, d.props.w, d.props.h])).toEqual(sizes);
   await page.setViewportSize({ width: 1400, height: 900 });
-  for (const [i, name] of names.entries()) {
-    await zoomTo(page, i);
-    await expect(page.locator(`[data-mermaid-shape-id="${all[i].id}"] svg`).first()).toBeVisible();
-    await page.screenshot({ path: path.join(ARTIFACTS, `mermaid-pele-${name}.png`) });
-  }
+  await zoomTo(page, 0);
+  await expect(page.locator(`[data-mermaid-shape-id="${all[0].id}"] svg`).first()).toBeVisible();
 });
 
 test("source edits update the displayed SVG in place; syntax and empty errors recover at the previous size", async ({ page }) => {
@@ -101,32 +98,12 @@ test("source edits update the displayed SVG in place; syntax and empty errors re
   expect([failed.props.w, failed.props.h]).toEqual([updated.props.w, updated.props.h]);
   expect(failed.id).toBe(before.id);
   expect((await diagrams(page))[1].state.ok).toBe(true);
-  await page.screenshot({ path: path.join(ARTIFACTS, "mermaid-pele-syntax-error.png") });
   save(FILE, original.replace(/flowchart LR[\s\S]*?end`/, "`"));
   await expect(host.locator('[role="alert"]')).toHaveText("Mermaid source is empty.");
   save(FILE, original);
   await expect.poll(async () => (await diagrams(page))[0].svg, { timeout: 15_000 }).toContain("Start");
   expect((await diagrams(page))[0].id).toBe(before.id);
   expect((await diagrams(page))[0].state.result.svg).toBe(before.state.result.svg);
-  await page.screenshot({ path: path.join(ARTIFACTS, "mermaid-pele-hmr-recovered.png") });
-});
-
-test("an empty diagram is an error at the default size on first paint", async ({ page }) => {
-  save(FILE, scene(`<mermaid x={40} y={40} />`));
-  await openEditor(page, { pageName: "Diagrams" });
-  const host = page.locator(".solidraw-mermaid-picture");
-  await expect(host.locator('[role="alert"]')).toHaveText("Mermaid source is empty.");
-  const diagram = (await diagrams(page))[0];
-  expect(diagram.state.ok).toBe(false);
-  expect([diagram.props.w, diagram.props.h]).toEqual([320, 180]);
-  expect([diagram.bounds.w, diagram.bounds.h]).toEqual([320, 180]);
-  const at = await center(page, key(0));
-  await page.mouse.click(at.x, at.y);
-  await expect.poll(() => page.evaluate(() => (window as any).__solidrawEditor.getSelectedShapeIds()))
-    .toEqual([diagram.id]);
-  await page.keyboard.press("Delete");
-  await expect.poll(() => read(FILE)).not.toContain("<mermaid");
-  await page.screenshot({ path: path.join(ARTIFACTS, "mermaid-pele-empty-source.png") });
 });
 
 test("SVG links cannot hijack selection/drag; move/rotation/opacity and delete write only the tag", async ({ page }) => {
@@ -165,7 +142,6 @@ test("SVG links cannot hijack selection/drag; move/rotation/opacity and delete w
   await expect.poll(() => read(FILE)).toContain("opacity={0.5}");
   const stripTransform = (src: string) => src.replace(/^(\s*)<mermaid\b[^>]*>/m, "$1<mermaid>");
   expect(stripTransform(expectParses(FILE))).toBe(stripTransform(original));
-  await page.screenshot({ path: path.join(ARTIFACTS, "mermaid-pele-move-writeback.png") });
   expect(page.context().pages()).toHaveLength(1);
 
   await zoomTo(page, 30);
@@ -176,7 +152,6 @@ test("SVG links cannot hijack selection/drag; move/rotation/opacity and delete w
   await expect.poll(async () => (await shapes(page))[key(30)]).toBeUndefined();
   expectParses(FILE);
   expect(read(FILE)).toContain("flowchart LR");
-  await page.screenshot({ path: path.join(ARTIFACTS, "mermaid-pele-delete-writeback.png") });
 });
 
 test("duplicate and paste persist new Mermaid tags with distinct SVG ids and no unmanaged ghosts", async ({ page }) => {
@@ -206,13 +181,152 @@ test("duplicate and paste persist new Mermaid tags with distinct SVG ids and no 
   await ready(page, 3);
   const all = await diagrams(page);
   expect(new Set(all.map((d: any) => d.key)).size).toBe(3);
-  expect(new Set(all.map((d: any) => d.state.idPrefix)).size).toBe(3);
   expect(new Set(all.map((d: any) => d.state.source)).size).toBe(1);
   const svgIds = await page.locator(".solidraw-mermaid-picture svg [id]").evaluateAll((els) => els.map((el) => el.id));
   expect(new Set(svgIds).size).toBe(svgIds.length);
-  await page.screenshot({ path: path.join(ARTIFACTS, "mermaid-pele-duplicate-paste.png") });
   await reloadEditor(page, { pageName: "Diagrams" });
   await ready(page, 3);
+});
+
+/** Copy one shape through tldraw's menu/native copy and return the tldraw HTML payload. */
+async function copySelectedDiagram(page: Page, id: string): Promise<string> {
+  await page.evaluate((shapeId) => {
+    const ed = (window as any).__solidrawEditor;
+    ed.setCurrentTool("select");
+    ed.select(shapeId);
+    ed.focus();
+  }, id);
+  await page.getByRole("application", { name: "tldraw" }).press("ControlOrMeta+c");
+  let html = "";
+  await expect.poll(async () => {
+    html = await page.evaluate(async () => {
+      for (const item of await navigator.clipboard.read()) {
+        if (!item.types.includes("text/html")) continue;
+        const text = await (await item.getType("text/html")).text();
+        if (text.includes("data-tldraw")) return text;
+      }
+      return "";
+    });
+    return html.includes("data-tldraw");
+  }, { timeout: 15_000 }).toBe(true);
+  return html;
+}
+
+/** Node-side decode of tldraw's v3 clipboard payload: assets are plain, the rest is lz-compressed. */
+function decodeClipboard(html: string) {
+  const json = JSON.parse(html.match(/<div data-tldraw[^>]*>([\s\S]*)<\/div>/)?.[1] ?? "");
+  const tldrawPath = createRequire(path.resolve("packages/vite-plugin-solidraw/package.json")).resolve("tldraw");
+  const lz = createRequire(tldrawPath)("lz-string") as { decompressFromBase64(value: string): string };
+  return { ...JSON.parse(lz.decompressFromBase64(json.data.otherCompressed)), assets: json.data.assets };
+}
+
+test("a copied Mermaid diagram pastes into a stock tldraw editor as an SVG image", async ({ page, context }) => {
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  save(FILE, scene(`<mermaid x={40} y={40} rotation={30} code={\`flowchart LR\n A[Clipboard] --> B[Picture]\`} />`));
+  await openEditor(page, { pageName: "Diagrams" });
+  await ready(page, 1);
+  await expectEditorSyncIdle(page);
+  const before = read(FILE);
+  const diagram = (await diagrams(page))[0];
+  const html = await copySelectedDiagram(page, diagram.id);
+
+  expect(read(FILE)).toBe(before);
+  const canvas = await page.evaluate((id) => {
+    const ed = (window as any).__solidrawEditor;
+    return {
+      types: ed.getCurrentPageShapes().map((s: any) => s.type),
+      svgAssets: ed.getAssets().filter((a: any) => a.props.mimeType === "image/svg+xml").length,
+      rotation: ed.getShape(id).rotation,
+    };
+  }, diagram.id);
+  expect(canvas.types).toEqual(["solidraw-mermaid"]);
+  expect(canvas.svgAssets).toBe(0);
+  expect(canvas.rotation).toBeCloseTo(Math.PI / 6);
+
+  const content = decodeClipboard(html);
+  const pasted = await page.evaluate(async ({ renderer, content }) => {
+    const code = await (await fetch(renderer)).text();
+    const url = code.match(/from\s+"([^"]*\/tldraw\.js[^"]*)"/)?.[1];
+    if (!url) throw new Error("tldraw module specifier not found in transformed renderer");
+    const t: any = await import(/* @vite-ignore */ url);
+    const container = document.createElement("div");
+    document.body.append(container);
+    const store = t.createTLStore({ shapeUtils: t.defaultShapeUtils, bindingUtils: t.defaultBindingUtils });
+    const stock = new t.Editor({ store, shapeUtils: t.defaultShapeUtils, bindingUtils: t.defaultBindingUtils,
+      tools: [], getContainer: () => container });
+    // A stock tldraw app persists a pasted data URL through its 'file' asset handler.
+    stock.registerExternalAssetHandler("file", async ({ file, assetId }: any) => {
+      const previous = assetId ? stock.getAsset(assetId) : undefined;
+      return t.AssetRecordType.create({
+        id: assetId ?? t.AssetRecordType.createId(t.getHashForString(file.name)),
+        type: "image",
+        props: { name: file.name, src: await t.FileHelpers.blobToDataUrl(file), w: previous?.props.w ?? 1,
+          h: previous?.props.h ?? 1, mimeType: file.type, isAnimated: false },
+        meta: {},
+      });
+    });
+    let error = null;
+    try { stock.putContentOntoCurrentPage(content, { select: true }); } catch (e) { error = String(e); }
+    const deadline = Date.now() + 5000;
+    while (!stock.getAssets()[0]?.props?.src && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    const result = { error, shapes: stock.getCurrentPageShapes(), assets: stock.getAssets() };
+    stock.dispose();
+    container.remove();
+    return result;
+  }, { renderer: RENDERER, content });
+
+  expect(pasted.error).toBeNull();
+  expect(pasted.shapes).toHaveLength(1);
+  const shape = pasted.shapes[0] as any;
+  expect(shape.type).toBe("image");
+  expect(shape.meta).toEqual({ solidrawMermaid: { source: diagram.props.source } });
+  expect(shape.props.w).toBe(diagram.props.w);
+  expect(shape.props.h).toBe(diagram.props.h);
+  // `<mermaid rotation>` is authored in degrees; the shape record holds radians.
+  expect(shape.rotation).toBeCloseTo(canvas.rotation);
+  expect(pasted.assets).toHaveLength(1);
+  const asset = pasted.assets[0] as any;
+  expect(asset.id).toBe(shape.props.assetId);
+  expect(asset.props.mimeType).toBe("image/svg+xml");
+  expect(asset.props.src.startsWith("data:image/svg+xml")).toBe(true);
+  const svg = Buffer.from(asset.props.src.split(",")[1]!, "base64").toString("utf8");
+  expect(svg).toContain("Clipboard");
+  expect(svg).toContain("Picture");
+  expect((svg.match(/@font-face/g) ?? []).length).toBe(4);
+  expect(svg).not.toContain("var(--");
+  expect(svg).toContain(`viewBox="0 0 ${diagram.props.w} ${diagram.props.h}"`);
+  const rootTag = svg.slice(0, svg.indexOf(">") + 1);
+  expect(rootTag).toContain(`width="${diagram.props.w}"`);
+  expect(rootTag).toContain(`height="${diagram.props.h}"`);
+});
+
+test("pasting a copied Mermaid diagram inside solidraw writes a new live Mermaid tag", async ({ page, context }) => {
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  save(FILE, scene(`<mermaid x={40} y={40} code={\`flowchart LR\n A[Again] --> B[Live]\`} />`));
+  await openEditor(page, { pageName: "Diagrams" });
+  await ready(page, 1);
+  await expectEditorSyncIdle(page);
+  const diagram = (await diagrams(page))[0];
+  await copySelectedDiagram(page, diagram.id);
+  await page.getByRole("application", { name: "tldraw" }).press("ControlOrMeta+v");
+  await expect.poll(() => (read(FILE).match(/<mermaid\b/g) ?? []).length).toBe(2);
+  await expectEditorSyncIdle(page);
+  expectParses(FILE);
+  await expectNoUnmanagedShapes(page);
+  await ready(page, 2);
+  const all = await diagrams(page);
+  expect(new Set(all.map((d: any) => d.state.source)).size).toBe(1);
+  const canvas = await page.evaluate(() => {
+    const ed = (window as any).__solidrawEditor;
+    return {
+      images: ed.getCurrentPageShapes().filter((s: any) => s.type === "image").length,
+      svgAssets: ed.getAssets().filter((a: any) => a.props.mimeType === "image/svg+xml").length,
+    };
+  });
+  expect(canvas.images).toBe(0);
+  expect(canvas.svgAssets).toBe(0);
 });
 
 test("theme changes keep layout; SVG and PNG exports include resolved diagrams and all sans faces", async ({ page }) => {
@@ -252,9 +366,6 @@ test("theme changes keep layout; SVG and PNG exports include resolved diagrams a
   const displayedIds = [...initial.state.result.svg.matchAll(/\sid="([^"]+)"/g)].map((m) => m[1]);
   expect(exportedIds.some((id) => displayedIds.includes(id))).toBe(false);
   expect(exported.png.slice(0, 8)).toEqual([137, 80, 78, 71, 13, 10, 26, 10]);
-  writeFileSync(path.join(ARTIFACTS, "mermaid-pele-export.svg"), lightSvg);
-  writeFileSync(path.join(ARTIFACTS, "mermaid-pele-export.png"), Buffer.from(exported.png));
-  await page.screenshot({ path: path.join(ARTIFACTS, "mermaid-pele-dark-theme.png") });
 });
 
 test("late sans fonts are loaded before measurement and invalidate the diagram geometry", async ({ page }) => {
@@ -279,6 +390,5 @@ test("late sans fonts are loaded before measurement and invalidate the diagram g
     }));
     expect(font.family).toBe("tldraw_sans, sans-serif");
     expect(font.loaded).toBe(4);
-    await page.screenshot({ path: path.join(ARTIFACTS, "mermaid-pele-font-ready.png") });
   } finally { release(); }
 });

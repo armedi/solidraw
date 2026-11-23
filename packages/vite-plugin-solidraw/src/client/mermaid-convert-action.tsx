@@ -56,9 +56,6 @@ import {
 import { flushCanvasSyncAndIdle, sourceOf } from "./canvas-sync.ts";
 import { plainReportMessage, plainReportNote } from "./mermaid-convert-wording.ts";
 
-export { MERMAID_REPORT_KINDS, MERMAID_REPORT_NOTE_WORDING, MERMAID_REPORT_WORDING } from "./mermaid-convert-wording.ts";
-export type { MermaidReportKind } from "./mermaid-convert-wording.ts";
-
 /** Exact user-facing label in every discovery surface. */
 export const MERMAID_CONVERT_LABEL = "Convert to editable shapes";
 export const MERMAID_CONVERT_ACTION_ID = "mermaid-convert";
@@ -160,10 +157,6 @@ function subscribePhase(listener: () => void) {
   return () => {
     phaseListeners.delete(listener);
   };
-}
-
-export function isMermaidConversionInFlight() {
-  return phase !== "idle";
 }
 
 function useMermaidConvertPhase(): ConvertPhase {

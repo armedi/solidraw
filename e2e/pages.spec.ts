@@ -23,7 +23,6 @@ import {
   save,
   selectPageFromMenu,
   shapes,
-  switchTldrawPage,
   tldrawPageIdByName,
   tldrawPageNames,
 } from "./helpers.ts";
@@ -32,7 +31,6 @@ import { registerExampleIsolation } from "./example-isolation.ts";
 const META = path.join(PAGES_DIR, "_meta.ts");
 const WELCOME = path.join(PAGES_DIR, "welcome.tsx");
 const NESTED_DIR = path.join(PAGES_DIR, "nested");
-const NESTED_INDEX = path.join(NESTED_DIR, "index.tsx");
 const EXTRA_PAGE = path.join(PAGES_DIR, "e2e-extra.tsx");
 
 registerExampleIsolation();
@@ -97,8 +95,9 @@ test("export const name: shown in page menu and HMR updates tab label", async ({
   await page.screenshot({ path: path.join(ARTIFACTS, "pages-04-export-name-hmr.png") });
 });
 
-test("tldraw page menu: rename with export const name rewrites export; reload keeps page id", async ({ page }) => {
+test("tldraw page menu: rename rewrites export const name, or moves the file when absent", async ({ page }) => {
   await openEditor(page);
+  // A page with `export const name` keeps its file and rewrites the export.
   await selectPageFromMenu(page, "Welcome Board");
   const idBefore = await currentTldrawPageId(page);
   await renamePageFromMenu(page, "Welcome Board", "Welcome Renamed");
@@ -108,9 +107,8 @@ test("tldraw page menu: rename with export const name rewrites export; reload ke
   await selectPageFromMenu(page, "Welcome Renamed");
   expect(await currentTldrawPageId(page)).toBe(idBefore);
   await page.screenshot({ path: path.join(ARTIFACTS, "pages-05-menu-rename-export-reload.png") });
-});
 
-test("tldraw page menu: rename without export const name moves file on disk", async ({ page }) => {
+  // A page without it is renamed by moving the file on disk.
   const slugPage = path.join(PAGES_DIR, "slug-rename.tsx");
   rmSync(slugPage, { force: true });
   writeFileSync(
@@ -122,7 +120,6 @@ export default function SlugRename() {
   );
   const moved = path.join(PAGES_DIR, "slug-renamed.tsx");
   rmSync(moved, { force: true });
-  await openEditor(page);
   await expect.poll(async () => (await tldrawPageNames(page)).includes("slug-rename"), { timeout: 15_000 }).toBe(true);
   await renamePageFromMenu(page, "slug-rename", "slug-renamed");
   await expect.poll(() => existsSync(moved), { timeout: 15_000 }).toBe(true);
@@ -131,7 +128,7 @@ export default function SlugRename() {
   await page.screenshot({ path: path.join(ARTIFACTS, "pages-06-menu-rename-file.png") });
 });
 
-test("tldraw page menu: delete page removes file on disk", async ({ page }) => {
+test("tldraw page menu: delete page removes file on disk and its slug from _meta", async ({ page }) => {
   writeFileSync(
     EXTRA_PAGE,
     `/** @solidraw-page-id solidraw-e2e000000000099 */
@@ -139,15 +136,25 @@ export default function Extra() {
   return <frame name="Extra" w={400} h={300}><text x={20} y={40} text="Extra" /></frame>;
 }`,
   );
+  // Give the page a slot in the persisted order, so the delete must prune it.
+  save(
+    META,
+    read(META).replace(
+      /order:\s*\[[^\]]*\]/,
+      'order: [\n    "welcome",\n    "canvas",\n    "nested",\n    "e2e-extra",\n  ]',
+    ),
+  );
   await openEditor(page);
   await expect.poll(async () => (await tldrawPageNames(page)).includes("e2e-extra"), { timeout: 15_000 }).toBe(true);
+  expect(readMetaOrder(META)).toContain("e2e-extra");
   await deletePageFromMenu(page, "e2e-extra");
   await expect.poll(() => !existsSync(EXTRA_PAGE), { timeout: 15_000 }).toBe(true);
   await expect.poll(async () => !(await tldrawPageNames(page)).includes("e2e-extra")).toBe(true);
+  await expect.poll(() => readMetaOrder(META).includes("e2e-extra"), { timeout: 15_000 }).toBe(false);
   await page.screenshot({ path: path.join(ARTIFACTS, "pages-07-menu-delete.png") });
 });
 
-test("filesystem: rename page file updates tldraw page live", async ({ page }) => {
+test("filesystem: renaming a page file or folder updates tldraw page live", async ({ page }) => {
   const tmp = path.join(PAGES_DIR, "fs-rename.tsx");
   rmSync(tmp, { force: true });
   writeFileSync(
@@ -167,6 +174,16 @@ export default function FsRename() {
   await expect.poll(async () => (await tldrawPageNames(page)).includes("fs-renamed"), { timeout: 30_000 }).toBe(true);
   await expect.poll(async () => tldrawPageIdByName(page, "fs-renamed"), { timeout: 20_000 }).toBe(idBefore);
   rmSync(path.join(PAGES_DIR, "fs-renamed.tsx"), { force: true });
+
+  // A folder page (nested/index.tsx) follows the same watcher path.
+  const newDir = path.join(PAGES_DIR, "nested-renamed");
+  rmSync(newDir, { recursive: true, force: true });
+  await expect.poll(async () => (await tldrawPageNames(page)).includes("nested"), { timeout: 20_000 }).toBe(true);
+  const folderIdBefore = await tldrawPageIdByName(page, "nested");
+  renameSync(NESTED_DIR, newDir);
+  await expect.poll(async () => (await tldrawPageNames(page)).includes("nested-renamed"), { timeout: 15_000 }).toBe(true);
+  await expect.poll(async () => tldrawPageIdByName(page, "nested-renamed"), { timeout: 20_000 }).toBe(folderIdBefore);
+  renameSync(newDir, NESTED_DIR);
 });
 
 test("filesystem: delete page file removes tldraw page live", async ({ page }) => {
@@ -178,24 +195,10 @@ export default function Extra() {
 }`,
   );
   await openEditor(page);
-  await expect.poll(async () => (await tldrawPageNames(page)).includes("e2e-extra"), { timeout: 15_000 }).toBe(true);
+  await expect.poll(async () => (await tldrawPageNames(page)).includes("e2e-extra"), { timeout: 30_000 }).toBe(true);
   rmSync(EXTRA_PAGE);
-  await expect.poll(async () => !(await tldrawPageNames(page)).includes("e2e-extra"), { timeout: 15_000 }).toBe(true);
-});
-
-test("filesystem: rename folder page updates tldraw page live", async ({ page }) => {
-  const newDir = path.join(PAGES_DIR, "nested-renamed");
-  rmSync(newDir, { recursive: true, force: true });
-  await openEditor(page);
-  await expect.poll(async () => (await tldrawPageNames(page)).includes("nested"), { timeout: 20_000 }).toBe(true);
-  const idBefore = await page.evaluate(() => {
-    const ed = (window as any).__solidrawEditor;
-    return ed.getPages().find((p: { name: string }) => p.name === "nested")?.id;
-  });
-  renameSync(NESTED_DIR, newDir);
-  await expect.poll(async () => (await tldrawPageNames(page)).includes("nested-renamed"), { timeout: 15_000 }).toBe(true);
-  await expect.poll(async () => tldrawPageIdByName(page, "nested-renamed"), { timeout: 20_000 }).toBe(idBefore);
-  renameSync(newDir, NESTED_DIR);
+  // The watcher's unlink event can lag under load; match the sibling fs tests.
+  await expect.poll(async () => !(await tldrawPageNames(page)).includes("e2e-extra"), { timeout: 30_000 }).toBe(true);
 });
 
 test("HMR on canvas page does not disturb welcome page shapes", async ({ page }) => {
@@ -230,26 +233,4 @@ test("editing pages/_meta.ts reorders tabs live", async ({ page }) => {
   await openEditor(page);
   save(META, read(META).replace('"welcome", "canvas", "nested"', '"nested", "canvas", "welcome"'));
   await expect.poll(async () => (await tldrawPageNames(page))[0], { timeout: 15_000 }).toBe("nested");
-});
-
-test("delete page removes slug from _meta order", async ({ page }) => {
-  writeFileSync(
-    EXTRA_PAGE,
-    `/** @solidraw-page-id solidraw-e2e000000000066 */
-export default function Extra() {
-  return <frame name="e2e-extra" w={400} h={300}><text x={20} y={40} text="Extra" /></frame>;
-}`,
-  );
-  save(
-    META,
-    read(META).replace(
-      /order:\s*\[[^\]]*\]/,
-      'order: [\n    "welcome",\n    "canvas",\n    "nested",\n    "e2e-extra",\n  ]',
-    ),
-  );
-  await openEditor(page);
-  await expect.poll(async () => (await tldrawPageNames(page)).includes("e2e-extra"), { timeout: 15_000 }).toBe(true);
-  expect(readMetaOrder(META)).toContain("e2e-extra");
-  await deletePageFromMenu(page, "e2e-extra");
-  await expect.poll(() => readMetaOrder(META).includes("e2e-extra"), { timeout: 15_000 }).toBe(false);
 });

@@ -81,16 +81,39 @@ test("sequential on-disk edits (with an invalid intermediate save) reconcile in 
   expect(after[BADGE_KEY]).toBe(initialIds[BADGE_KEY]);
   await page.screenshot({ path: path.join(ARTIFACTS, "ui-04-after-sequential-edits.png") });
 
+  // Edit 6: remove the element on disk — one source-driven delete, other ids kept.
+  const beforeDelete = await metrics(page);
+  src = src.replace('<rect x={40} y={380} w={80} h={40} color="red" />\n      ', "");
+  save(APP, src);
+  await expect.poll(async () => Object.keys(await shapes(page)).length).toBe(Object.keys(initialIds).length);
+  m = await expectSettled(page);
+  expect(m.shapesDeleted - beforeDelete.shapesDeleted).toBeGreaterThanOrEqual(1);
+  expect(m.fallbackRemountCount).toBe(0);
+  const afterDelete = ids(await shapes(page));
+  expect(afterDelete[RECT_A]).toBe(initialIds[RECT_A]);
+  expect(afterDelete[BADGE_KEY]).toBe(initialIds[BADGE_KEY]);
+
   await expectNoReload(page, loads);
 });
 
 test("editing an imported child component file updates the canvas in place", async ({ page }) => {
   const loads = await openEditor(page);
   const initialIds = ids(await shapes(page));
+  // Counter's signal state lives in a different module; an edit to Badge.tsx
+  // must not remount it and reset the running interval.
+  const counterKey = "components/Counter.tsx#0";
+  await expect.poll(async () => {
+    const t = (await shapes(page))[counterKey]?.text ?? "";
+    return t.startsWith("Tick ") && Number(t.replace("Tick ", "")) >= 2;
+  }, { timeout: 30_000 }).toBe(true);
+  const tickBefore = (await shapes(page))[counterKey].text!;
   const next = pristineBadge().replace(/x=\{[^}]+\}/, "x={470}").replace('color="green"', 'color="orange"');
   save(BADGE, next);
   await expect.poll(async () => (await shapes(page))[BADGE_KEY].x).toBe(470);
   expect((await shapes(page))[BADGE_KEY].color).toBe("orange");
+  await page.waitForTimeout(800);
+  const tickAfter = (await shapes(page))[counterKey].text!;
+  expect(Number(tickAfter.replace("Tick ", ""))).toBeGreaterThan(Number(tickBefore.replace("Tick ", "")));
   const m = await expectSettled(page);
   expect(m.hmrBatchCount).toBeGreaterThanOrEqual(1);
   expect(m.fallbackRemountCount).toBe(0);
@@ -210,40 +233,27 @@ test("editing text on the canvas rewrites the text prop", async ({ page }) => {
 });
 
 test("deleting a shape right after HMR still removes JSX and survives reload", async ({ page }) => {
-  await openEditor(page);
+  const loads = await openEditor(page);
+  const before = await shapes(page);
   save(APP, pristineApp().replace("x={80} y={100}", "x={88} y={100}"));
   await expect.poll(async () => (await shapes(page))[RECT_A].x).toBe(88);
   const c = await center(page, TEXT);
   await page.mouse.click(c.x, c.y);
   await page.keyboard.press("Delete");
   await expect.poll(() => read(APP), { timeout: 10_000 }).not.toContain('text="Hello SoliDraw"');
-  await reloadEditor(page);
-  expect(read(APP)).not.toContain('text="Hello SoliDraw"');
-  expect(expectParses(APP)).not.toContain('text="Hello SoliDraw"');
-  const after = await shapes(page);
-  expect(after[TEXT]).toBeUndefined();
-});
-
-test("deleting a shape with the keyboard removes its JSX element", async ({ page }) => {
-  const loads = await openEditor(page);
-  const before = await shapes(page);
-  await page.evaluate((key) => {
-    const ed = (window as any).__solidrawEditor;
-    const s = ed.getCurrentPageShapes().find((s: any) => s.meta?.solidrawKey === key);
-    ed.select(s.id);
-  }, RECT_B);
-  await page.keyboard.press("Delete");
-  await expect.poll(() => read(APP), { timeout: 10_000 }).not.toContain("x={360}");
-  expect(expectParses(APP)).not.toContain("x={360}");
-  expect(expectParses(APP)).not.toMatch(/w=\{160\} h=\{120\}/);
   const m = await expectSettled(page);
   expect(m.hmrBatchCount).toBeGreaterThanOrEqual(1);
   expect(m.fallbackRemountCount).toBe(0);
+  // Only that element left; its siblings keep their ids.
   const after = await shapes(page);
   expect(Object.keys(after).length).toBe(Object.keys(before).length - 1);
+  expect(after[TEXT]).toBeUndefined();
   expect(after[RECT_A].id).toBe(before[RECT_A].id);
-  expect(after["pages/canvas.tsx#0.1"].id).toBe(before[TEXT].id);
+  expect(after["pages/canvas.tsx#0.1"].id).toBe(before[RECT_B].id);
   await expectNoReload(page, loads);
+  await reloadEditor(page);
+  expect(read(APP)).not.toContain('text="Hello SoliDraw"');
+  expect(expectParses(APP)).not.toContain('text="Hello SoliDraw"');
 });
 
 test("z-order via the default context menu and shortcut reorders JSX siblings", async ({ page }) => {
@@ -344,25 +354,30 @@ test("default toolbar tools create shapes that become JSX elements", async ({ pa
   m = await expectSettled(page);
   expect(m.hmrBatchCount).toBeGreaterThanOrEqual(2);
   expect(await unmanaged()).toBe(0);
-  await page.screenshot({ path: path.join(ARTIFACTS, "ui-08-after-toolbar-create.png") });
-  await expectNoReload(page, loads);
-});
 
-test("computed props cannot be changed from the canvas: the edit is refused and the canvas snaps back", async ({ page }) => {
-  const computed = pristineApp().replace("export default function CanvasPage() {", "const left = 40;\nexport default function CanvasPage() {")
-    .replace("<rect x={80} y={100}", "<rect x={left * 2} y={100}");
-  save(APP, computed);
-  const loads = await openEditor(page);
-  await expect.poll(async () => (await shapes(page))[RECT_A]?.x).toBe(80);
-  const before = await shapes(page);
-  const c = await center(page, RECT_A);
-  await drag(page, c, { x: c.x + 100, y: c.y + 50 });
-  await expect.poll(async () => (await shapes(page))[RECT_A].x, { timeout: 10_000 }).toBe(80);
-  expect((await shapes(page))[RECT_A].y).toBe(100);
-  expect(read(APP)).toBe(computed);
-  await expectSettled(page);
-  expect((await shapes(page))[RECT_A].id).toBe(before[RECT_A].id);
-  await page.screenshot({ path: path.join(ARTIFACTS, "ui-09-computed-prop-snapped-back.png") });
+  // Other create tools map their own tldraw type to a JSX tag. Draw them inside
+  // the Canvas frame (0..640 × 0..480) so they belong to this page. Use the
+  // editor's tool API so the tool is deterministically active.
+  await page.evaluate(() => { (window as any).__solidrawEditor.setCurrentTool("note"); });
+  const noteAt = await page.evaluate(() => (window as any).__solidrawEditor.pageToScreen({ x: 520, y: 120 }));
+  await page.mouse.click(noteAt.x, noteAt.y);
+  // The note tool opens the text editor on the new note; Escape commits it.
+  await page.waitForTimeout(300);
+  await page.keyboard.press("Escape");
+  await expect.poll(() => read(APP), { timeout: 20_000 }).toMatch(/<note /);
+
+  await page.evaluate(() => { (window as any).__solidrawEditor.setCurrentTool("draw"); });
+  const [drawFrom, drawTo] = await page.evaluate(() => {
+    const ed = (window as any).__solidrawEditor;
+    return [ed.pageToScreen({ x: 470, y: 420 }), ed.pageToScreen({ x: 560, y: 455 })];
+  });
+  await drag(page, drawFrom, drawTo);
+  await expect.poll(() => read(APP), { timeout: 20_000 }).toMatch(/<draw\b/);
+  expect(read(APP)).toContain("segments=");
+  // The draw's provisional tldraw shape is replaced by the JSX-rendered one.
+  await expect.poll(unmanaged, { timeout: 20_000 }).toBe(0);
+
+  await page.screenshot({ path: path.join(ARTIFACTS, "ui-08-after-toolbar-create.png") });
   await expectNoReload(page, loads);
 });
 

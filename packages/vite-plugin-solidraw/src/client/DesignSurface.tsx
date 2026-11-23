@@ -25,6 +25,7 @@ import {
 import { clearCanvasOrderSnapshot, setCanvasSyncEntryFile, SOURCE_EDIT_REFUSED_KEY, wireCanvasToCode } from "./canvas-sync.ts";
 import { MermaidShapeUtil } from "./MermaidShapeUtil.tsx";
 import { MermaidConvertToolbar, solidrawUiComponents } from "./mermaid-convert-action.tsx";
+import { installMermaidClipboard } from "./mermaid-clipboard.ts";
 import {
   exposeSolidrawSyncMetricsOnWindow,
   metrics,
@@ -552,6 +553,7 @@ export function DesignSurface({ options }: { options: SolidrawClientOptions }) {
             partial.props.src = json.src;
             return AssetRecordType.create(partial);
           });
+          installMermaidClipboard(ed);
           ed.focus();
           setEd(ed);
         }}

@@ -15,7 +15,12 @@ import {
   shapes,
 } from "./helpers.ts";
 
-const PORT = 5199;
+// The shared Playwright dev server owns this port (playwright.config.ts). The
+// consumer CLI must never claim it: freePort() would SIGTERM the shared server
+// and every later spec would fail to connect.
+const SHARED_PORT = Number(process.env.SOLIDRAW_E2E_PORT ?? 5173);
+// A distinct port for the consumer CLI, picked so it cannot equal the shared one.
+const PORT = SHARED_PORT === 5199 ? 5198 : 5199;
 const REPO = process.cwd();
 
 let project = "";
@@ -203,7 +208,7 @@ export default function About() {
         // Vite colours its URL, and the CLI's dependency path can arrive in a
         // separate stdout chunk. Both announcements are part of readiness here.
         const plainLog = stripVTControlCharacters(log);
-        if (/Local:\s+http:\/\/(localhost|127\.0\.0\.1):5199\//.test(plainLog) && plainLog.includes("solid-js")) {
+        if (new RegExp(`Local:\\s+http://(localhost|127\\.0\\.0\\.1):${PORT}/`).test(plainLog) && plainLog.includes("solid-js")) {
           clearTimeout(timer);
           resolve();
         }

@@ -1,6 +1,5 @@
 import { expect, test } from "@playwright/test";
-import path from "node:path";
-import { ARTIFACTS, openEditor } from "./helpers.ts";
+import { openEditor } from "./helpers.ts";
 
 const BUNDLED_WOFF = [
   "/__solidraw/ui-font/inter-latin-400-normal.woff2",
@@ -49,6 +48,12 @@ test("tldraw UI text uses bundled Inter webfonts (not system fallback)", async (
     const layoutFamily = getComputedStyle(uiLayout).fontFamily;
 
     await document.fonts.ready;
+    // Edge uses weight 400 only, so `font-display: swap` never fetches the 500
+    // and 700 faces on its own. Request each bundled face by weight: that proves
+    // every @font-face src resolves (a missing/broken asset rejects here).
+    const requested = await Promise.all(
+      [400, 500, 700].map((w) => document.fonts.load(`${w} 12px "Inter"`)),
+    );
 
     const interFaces = [...document.fonts].filter((f) => f.family.replace(/"/g, "") === "Inter");
     const loadedBundled = interFaces.filter((f) => f.status === "loaded");
@@ -61,6 +66,7 @@ test("tldraw UI text uses bundled Inter webfonts (not system fallback)", async (
       interLoaded400: document.fonts.check('400 12px "Inter"'),
       interLoaded500: document.fonts.check('500 12px "Inter"'),
       interLoaded700: document.fonts.check('700 12px "Inter"'),
+      requestedCounts: requested.map((faces) => faces.length),
       loadedBundledCount: loadedBundled.length,
       loadedBundledWeights: loadedBundled.map((f) => f.weight).sort(),
     };
@@ -70,10 +76,12 @@ test("tldraw UI text uses bundled Inter webfonts (not system fallback)", async (
   expect(fontInfo.frameFamily.toLowerCase()).toContain("inter");
   expect(fontInfo.layoutFamily.toLowerCase()).toContain("inter");
   expect(fontInfo.frameWeight).toBe("400");
+  // Each bundled weight resolves to at least one loaded face.
+  for (const count of fontInfo.requestedCounts) expect(count).toBeGreaterThanOrEqual(1);
   expect(fontInfo.interLoaded400).toBe(true);
   expect(fontInfo.interLoaded500).toBe(true);
   expect(fontInfo.interLoaded700).toBe(true);
-  expect(fontInfo.loadedBundledCount).toBeGreaterThanOrEqual(2);
+  expect(fontInfo.loadedBundledCount).toBeGreaterThanOrEqual(3);
 
   expect(
     fontResponses.some(
@@ -81,6 +89,4 @@ test("tldraw UI text uses bundled Inter webfonts (not system fallback)", async (
     ),
     "expected at least one bundled Inter .woff2 request during editor load (owner bug: zero Inter in Network)",
   ).toBe(true);
-
-  await page.screenshot({ path: path.join(ARTIFACTS, "fonts-after-frame-ui.png"), fullPage: true });
 });
