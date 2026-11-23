@@ -864,6 +864,18 @@ function renderRoot(getScene: () => () => unknown, target: SolidrawNode): () => 
   return dispose;
 }
 
+/**
+ * Drop queued incremental work without touching the live scene, its root, or
+ * the shape/source maps. Used when a render fails after queueing batch state.
+ */
+function resetPendingBatch() {
+  pending.removed = [];
+  pending.inserted = [];
+  pending.props.clear();
+  pending.parents.clear();
+  batchScheduled = false;
+}
+
 /** Mount the scene once; solid-refresh keeps this root alive across saves. */
 export function mountScene(getScene: () => () => unknown, reason = "mount"): ReconcileStats | null {
   if (disposeRoot && reason !== "fallback") return null;
@@ -874,8 +886,11 @@ export function mountScene(getScene: () => () => unknown, reason = "mount"): Rec
     // Read the scene export on each root render so live ESM bindings + solid-refresh apply.
     dispose = renderRoot(getScene, next);
   } catch (error) {
-    // A failed mount leaves no scene: dispose any previous root and queued work.
-    unmountScene();
+    // The failed root is already disposed by renderRoot. Keep whatever scene
+    // was live before the attempt (the editor's fallback remount must not blank
+    // the canvas); only drop batch state the failed render queued, so no later
+    // flush can touch the previous scene.
+    resetPendingBatch();
     throw error;
   } finally {
     building = false;
@@ -935,11 +950,7 @@ export function unmountScene(): void {
   disposeRoot = null;
   container = null;
   removalHold.clear();
-  pending.removed = [];
-  pending.inserted = [];
-  pending.props.clear();
-  pending.parents.clear();
-  batchScheduled = false;
+  resetPendingBatch();
   sourceReceipts.clear();
   appliedRevisions.clear();
   shapeSources.clear();
