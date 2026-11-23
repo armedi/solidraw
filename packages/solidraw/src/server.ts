@@ -5,10 +5,16 @@ import { createServer, type InlineConfig, type ViteDevServer } from "vite";
 import solidraw from "vite-plugin-solidraw";
 import { projectSolidPlugin, resolveProjectSolid } from "./project-solid.js";
 
-/** Vite's dep cache stays out of the project so `node_modules` is not filled with editor packages. */
-export function viteCacheDir(projectRoot: string): string {
+/**
+ * Vite's dep cache stays out of the project so `node_modules` is not filled with editor packages.
+ * A `cacheVariant` gets its own directory: several servers for the same root
+ * (editor, one-shot export, export daemon) then never run optimizer writers on
+ * one cache. The editor's unnamed directory is unchanged.
+ */
+export function viteCacheDir(projectRoot: string, cacheVariant?: string): string {
   const id = createHash("sha1").update(path.resolve(projectRoot)).digest("hex").slice(0, 16);
-  return path.join(tmpdir(), "solidraw-vite", id);
+  const suffix = cacheVariant === undefined ? "" : `-${cacheVariant.replace(/[^a-zA-Z0-9._-]/g, "-")}`;
+  return path.join(tmpdir(), "solidraw-vite", `${id}${suffix}`);
 }
 
 export type ProjectServerBase = {
@@ -22,9 +28,9 @@ export type ProjectServerBase = {
  * project root, its solid-js install, a private dep cache, and an fs guard
  * that admits all three.
  */
-export function projectServerBase(root: string): ProjectServerBase {
+export function projectServerBase(root: string, cacheVariant?: string): ProjectServerBase {
   const solidDir = resolveProjectSolid(root);
-  const cacheDir = viteCacheDir(root);
+  const cacheDir = viteCacheDir(root, cacheVariant);
   return {
     inline: {
       configFile: false,
