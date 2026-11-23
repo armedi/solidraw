@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { execSync, spawn, type ChildProcess } from "node:child_process";
+import { execFileSync, execSync, spawn, type ChildProcess } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -109,6 +109,25 @@ async function waitForEditor(page: Page) {
     },
     { timeout: 60_000 },
   );
+}
+
+/**
+ * The packed export command reuses a shared daemon; it must be stopped through
+ * the same packed CLI (same install key, same temp env) before the npx install
+ * and the tarball are removed.
+ */
+function stopPackedDaemon(): void {
+  if (!tgz || !project || !existsSync(project)) return;
+  try {
+    execFileSync("npx", ["--yes", "--package", tgz, "solidraw", "export", "--stop"], {
+      cwd: project,
+      env: { ...process.env, npm_config_update_notifier: "false", BROWSER: "none" },
+      stdio: "ignore",
+      timeout: 120_000,
+    });
+  } catch {
+    /* no packed export ran, or the daemon was already gone */
+  }
 }
 
 test.describe("packed CLI consumer", () => {
@@ -231,6 +250,7 @@ export default function About() {
   }, 300_000);
 
   test.afterAll(async () => {
+    stopPackedDaemon();
     if (child?.pid) {
       try {
         process.kill(-child.pid, "SIGTERM");

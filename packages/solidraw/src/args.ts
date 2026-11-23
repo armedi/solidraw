@@ -25,9 +25,19 @@ export type ExportArgs = {
   padding: number;
   scale: number;
   dark: boolean;
+  /** False with `--no-daemon`: run the export in this process. */
+  daemon: boolean;
 };
 
-export type CliArgs = { command: "help" } | { command: "version" } | OpenArgs | ExportArgs;
+/** `solidraw export --stop`: stop the shared daemon, no job involved. */
+export type ExportStopArgs = { command: "export-stop" };
+
+export type CliArgs =
+  | { command: "help" }
+  | { command: "version" }
+  | OpenArgs
+  | ExportArgs
+  | ExportStopArgs;
 
 export const HELP = `solidraw — SoliDraw editor and image export for a Solid project
 
@@ -63,12 +73,17 @@ export options:
       --padding <px>        Content padding in pixels (default: 32)
       --scale <factor>      PNG resolution multiplier (default: 1); PNG output only
   -d, --dark                Dark theme export
+      --no-daemon           Run the export in this process instead of the shared daemon
+      --stop                Stop the shared export daemon for this install and exit
   -h, --help                Show this help
   -v, --version             Print the version
 
 The project needs solid-js installed. SoliDraw bundles Vite and the editor;
 the project does not install them.
 
+Export reuses one warm background daemon per install; --no-daemon (or
+SOLIDRAW_EXPORT_DAEMON=0) runs it in-process. SOLIDRAW_EXPORT_IDLE_MS sets the
+daemon's idle lifetime in milliseconds (default 1800000; 0 = until --stop).
 Export prints absolute output file paths to stdout, one per line. Progress,
 warnings, and errors go to stderr.
 
@@ -188,7 +203,22 @@ function parseOpen(argv: string[]): OpenArgs {
   return { command: "open", dir: positionals[0] ?? ".", port, host, open };
 }
 
-function parseExport(argv: string[]): ExportArgs {
+function parseExport(argv: string[]): ExportArgs | ExportStopArgs {
+  // `--stop` is a lifecycle command, not a job: it is resolved before any
+  // export validation and refuses to be combined with a job's options.
+  const separator = argv.indexOf("--");
+  const flagPart = separator === -1 ? argv : argv.slice(0, separator);
+  if (flagPart.includes("--stop")) {
+    const others = flagPart.filter((token) => token !== "--stop");
+    if (separator !== -1) others.push(...argv.slice(separator));
+    if (others.length > 0) {
+      throw new Error(
+        `solidraw: --stop cannot be combined with other export options (got ${JSON.stringify(others[0])})\n\n${HELP}`,
+      );
+    }
+    return { command: "export-stop" };
+  }
+
   const pages: string[] = [];
   const elements: string[] = [];
   let split: "page" | "element" = "page";
@@ -200,6 +230,7 @@ function parseExport(argv: string[]): ExportArgs {
   let padding: number | undefined;
   let scale: number | undefined;
   let dark = false;
+  let daemon = true;
   const positionals: string[] = [];
 
   const setSplit = (value: string) => {
@@ -262,6 +293,8 @@ function parseExport(argv: string[]): ExportArgs {
       scale = parseScale(a.slice("--scale=".length));
     } else if (a === "--dark" || a === "-d") {
       dark = true;
+    } else if (a === "--no-daemon") {
+      daemon = false;
     } else if (a === "--") {
       positionals.push(...argv.slice(i + 1));
       break;
@@ -292,6 +325,7 @@ function parseExport(argv: string[]): ExportArgs {
     padding: padding ?? 32,
     scale: scale ?? 1,
     dark,
+    daemon,
   };
 }
 

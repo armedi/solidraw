@@ -267,13 +267,29 @@ See `examples/basic/pages/canvas.tsx`, `examples/basic/solidraw-env.d.ts`, `exam
 
 ## Export
 
-`solidraw export` renders pages, or selected elements on them, to PNG or SVG through tldraw's image pipeline. It starts a private Vite server on `127.0.0.1`, renders each page in a headless Chromium tab, writes the files, and exits. The project directory is never modified.
+`solidraw export` renders pages, or selected elements on them, to PNG or SVG through tldraw's image pipeline. It renders through a private Vite server on `127.0.0.1` in a headless Chromium tab, writes the files, and exits. The project directory is never modified.
 
 ```bash
 npx solidraw export [dir] [options]
 ```
 
 `dir` defaults to the current directory and is resolved to an absolute path, so the export does not depend on the cwd. Output paths are absolute.
+
+### Shared daemon
+
+By default a call talks to one warm background daemon per install — the same CLI build, chosen browser, Node runtime and OS user. Every export for any project or git worktree on that install reuses the daemon's Chromium and its warm export servers, so repeated edit → export → inspect cycles stay fast. A cold call spawns the daemon detached and waits for it to become healthy; several concurrent cold calls still create exactly one daemon.
+
+`--no-daemon`, or `SOLIDRAW_EXPORT_DAEMON=0`, runs the export in the calling process (the one-shot path). If no daemon can be reached, the CLI prints one warning on stderr and falls back to that path, so the command always works.
+
+```bash
+npx solidraw export --stop
+```
+
+`--stop` stops this install's daemon and returns only after the daemon process and its Chromium are gone; it prints one line on stderr, nothing on stdout, and exits `0` (also when no daemon runs). Other export options cannot be combined with it.
+
+The daemon exits after `SOLIDRAW_EXPORT_IDLE_MS` milliseconds with no request in flight (default `1800000`; `0` keeps it until `--stop`; a non-integer or negative value is an error). Its state lives in `<os.tmpdir()>/solidraw-export-daemon/`: a state file and a lock, both `0600`, in a sticky `01777` directory shared by OS users. The state records the daemon pid, its `127.0.0.1` port, a bearer token, the shared browser's pid and that pid's start time and executable; the token authenticates every request. SIGINT/SIGTERM abort the in-flight request (exit `130`/`143`) without stopping the daemon. If the daemon dies mid-request, an export that had not printed any file is retried once on a fresh daemon; after a file it fails with a clear message instead of duplicating stdout.
+
+A recorded browser pid is only force-killed while its start time and executable still match what the daemon wrote down. Once a daemon is gone, its Chromium may have exited and the pid been reused by an unrelated program; a mismatch means the process is not ours and is left alone. `--stop` therefore also skips the forced browser kill on Windows, where that identity cannot be read cheaply: the graceful path already has the daemon close its own browser.
 
 ### Selection
 
@@ -324,6 +340,8 @@ With no selectors at all, the first page in project order is exported in full.
 | `--padding <px>` | `32` | Content padding in pixels (finite, `>= 0`) |
 | `--scale <n>` | `1` | PNG resolution multiplier (finite, `> 0`); rejected with `--format svg` |
 | `-d, --dark` | off | Dark-theme export |
+| `--no-daemon` | off | Run in this process instead of the shared daemon (same as `SOLIDRAW_EXPORT_DAEMON=0`) |
+| `--stop` | — | Stop the shared export daemon for this install and exit; not a job |
 
 The default output directory is unique per invocation and retained after exit. `-o` is resolved against the process cwd and may point inside the project (you asked for it); the export never writes to the project otherwise. Existing files of the same name are overwritten.
 
@@ -349,7 +367,7 @@ An element's public id is the runtime value of its `id` prop when that value is 
 - **stderr**: the CLI's progress, browser console errors, warnings and failures, each prefixed `solidraw:`; Vite's own log lines keep Vite's format. Nothing but result paths reaches stdout.
 - **Exit codes**: `0` success; `1` any error; `130` on SIGINT; `143` on SIGTERM.
 
-The headless browser and the Vite server are closed on every path. SIGINT and SIGTERM are handled by the CLI itself, which gives the browser a graceful close and then kills its process if needed.
+The headless browser and the Vite server are closed on every one-shot path. SIGINT and SIGTERM are handled by the CLI itself, which gives the browser a graceful close and then kills its process if needed. With the shared daemon they stay warm between calls and are closed with it: idle timeout, `--stop`, or a signal.
 
 ### Browser runtime
 

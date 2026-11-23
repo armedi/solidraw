@@ -15,6 +15,7 @@ const exportDefaults = {
   padding: 32,
   scale: 1,
   dark: false,
+  daemon: true,
 };
 
 function open(argv: string[]): OpenArgs {
@@ -66,6 +67,8 @@ describe("help and version", () => {
       "--padding",
       "--scale",
       "-d, --dark",
+      "--no-daemon",
+      "--stop",
       "-h, --help",
       "-v, --version",
     ]) {
@@ -77,6 +80,9 @@ describe("help and version", () => {
     expect(HELP).toContain("multiplier (default: 1)");
     expect(HELP).toContain("<tmp>/solidraw-export/<unique>/");
     expect(HELP).toContain("absolute output file paths to stdout, one per line");
+    expect(HELP).toContain("background daemon");
+    expect(HELP).toContain("SOLIDRAW_EXPORT_DAEMON=0");
+    expect(HELP).toContain("SOLIDRAW_EXPORT_IDLE_MS");
   });
 
   it("contains the documented examples", () => {
@@ -161,6 +167,28 @@ describe("open", () => {
 describe("export", () => {
   it("defaults to png, page split, padding 32, and scale 1", () => {
     expect(parseCliArgs(["export"])).toEqual(exportDefaults);
+  });
+
+  it("uses the shared daemon unless --no-daemon opts out", () => {
+    expect(exportArgs(["export"]).daemon).toBe(true);
+    expect(exportArgs(["export", "--no-daemon"]).daemon).toBe(false);
+    expect(exportArgs(["export", "--no-daemon", "--page", "home"]).daemon).toBe(false);
+    expect(exportArgs(["export", "--page", "home", "--no-daemon"]).daemon).toBe(false);
+  });
+
+  it("treats --stop as a lifecycle command that refuses a job's options", () => {
+    expect(parseCliArgs(["export", "--stop"])).toEqual({ command: "export-stop" });
+    for (const argv of [
+      ["export", "--stop", "--page", "home"],
+      ["export", "--page", "home", "--stop"],
+      ["export", "--stop", "."],
+      ["export", "--stop", "--no-daemon"],
+      ["export", "--stop", "--", "dir"],
+    ]) {
+      expect(() => parseCliArgs(argv)).toThrow(/--stop cannot be combined/);
+    }
+    // After `--` it is a directory, not the flag.
+    expect(exportArgs(["export", "--", "--stop"]).dir).toBe("--stop");
   });
 
   it("takes the directory before or after flags", () => {

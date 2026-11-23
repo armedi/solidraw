@@ -127,6 +127,19 @@ export type ExportBrowser = {
   browser: Browser;
   /** One shared context; every export page is a tab in it. */
   context: BrowserContext;
+  /**
+   * PID of the launched browser process, or null when Playwright did not
+   * expose it. A long-lived daemon records this so a forced stop can kill the
+   * process tree even if the pool cannot close gracefully.
+   */
+  pid: number | null;
+  /**
+   * True once the launched browser process has exited, by `ChildProcess`
+   * `exitCode`/`signalCode`. This is the process-level evidence a pool uses to
+   * decide a browser must be replaced even while the CDP transport still
+   * answers `isConnected()`.
+   */
+  hasExited(): boolean;
   /** Idempotent; closes tabs, the browser, then kills its process if close hangs. */
   close(): Promise<void>;
 };
@@ -204,6 +217,11 @@ export async function launchExportBrowser(): Promise<ExportBrowser> {
     throw new Error(`solidraw: could not open an export browser window: ${messageOf(error)}`);
   }
 
+  const child = server.process();
+  const pid = child?.pid ?? null;
+  const hasExited = (): boolean =>
+    child === null || child.exitCode !== null || child.signalCode !== null;
+
   let closing: Promise<void> | null = null;
   const close = (): Promise<void> =>
     (closing ??= (async () => {
@@ -222,5 +240,5 @@ export async function launchExportBrowser(): Promise<ExportBrowser> {
       }
     })());
 
-  return { browser, context, close };
+  return { browser, context, pid, hasExited, close };
 }
