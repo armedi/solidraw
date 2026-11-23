@@ -45,9 +45,7 @@ function runExportPids(): number[] {
  * daemon, or the build may be missing.
  */
 function stopExportDaemon(): void {
-  const dir = process.env.SOLIDRAW_E2E_RUN_TMP;
   for (let attempt = 0; attempt < 2; attempt += 1) {
-    if (dir && runExportPids().length === 0) return;
     try {
       execFileSync(process.execPath, [CLI, "export", "--stop"], {
         env: runEnv(),
@@ -57,7 +55,8 @@ function stopExportDaemon(): void {
     } catch {
       /* no daemon, no dist, an early failure, or a transient spawn error */
     }
-    if (!dir) return;
+    // A second attempt only when something from the run is still alive.
+    if (runExportPids().length === 0) return;
   }
 }
 
