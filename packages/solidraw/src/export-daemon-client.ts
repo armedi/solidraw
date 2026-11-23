@@ -74,10 +74,7 @@ function writeErr(text: string): void {
 /** `--no-daemon` or `SOLIDRAW_EXPORT_DAEMON=0` force the in-process path. */
 function daemonEnabled(args: ExportArgs, env: NodeJS.ProcessEnv = process.env): boolean {
   if (!args.daemon) return false;
-  if (env.SOLIDRAW_EXPORT_DAEMON === "0") return false;
-  // Gate 1: keep the CLI default one-shot until the daemon itself is proven.
-  // Gate 2 removes this switch and the default becomes the shared daemon.
-  return env.SOLIDRAW_EXPORT_DAEMON_INTERNAL === "1";
+  return env.SOLIDRAW_EXPORT_DAEMON !== "0";
 }
 
 async function runOneShot(args: ExportArgs): Promise<void> {

@@ -662,11 +662,13 @@ test.describe("solidraw export", () => {
   });
 
   test("every run releases its processes and ports and leaves the project untouched", async () => {
+    // This is the one contract test that owns its processes end to end, so it
+    // runs the in-process path: a shared daemon outlives any single run.
     const original = snapshotProject(FIXTURE_PROJECT);
     expect(diffProject(original, snapshotProject(project)), "the copy starts identical").toEqual([]);
 
     // Success: record marker PIDs and the CLI's listening port while it runs.
-    const success = spawnCli(["export", project, "--page", "home"]);
+    const success = spawnCli(["export", project, "--page", "home", "--no-daemon"]);
     const successTrack = trackProcess(success);
     const successExit = await success.exit;
     await successTrack.stop();
@@ -677,7 +679,9 @@ test.describe("solidraw export", () => {
     await expectNoLeftovers(success, successTrack);
 
     // The broken-page failure also exits through the one lifecycle owner.
-    const broken = spawnCli(["export", project, "--page", "broken"]);
+    const broken = spawnCli(["export", project, "--page", "broken"], {
+      env: { SOLIDRAW_EXPORT_DAEMON: "0" },
+    });
     const brokenTrack = trackProcess(broken);
     const brokenExit = await broken.exit;
     await brokenTrack.stop();
@@ -688,7 +692,7 @@ test.describe("solidraw export", () => {
     await expectNoLeftovers(broken, brokenTrack);
 
     // SIGINT during startup (observable once the server is listening).
-    const sigint = spawnCli(["export", project, "--page", "home"]);
+    const sigint = spawnCli(["export", project, "--page", "home", "--no-daemon"]);
     const sigintTrack = trackProcess(sigint);
     await waitFor(
       () => sigintTrack.ports.size > 0 || sigint.child.exitCode !== null,
@@ -703,7 +707,9 @@ test.describe("solidraw export", () => {
     await expectNoLeftovers(sigint, sigintTrack);
 
     // SIGTERM while the second page is rendering (before any file is written).
-    const sigterm = spawnCli(["export", project, "--page", "home", "--page", "diagram"]);
+    const sigterm = spawnCli(["export", project, "--page", "home", "--page", "diagram"], {
+      env: { SOLIDRAW_EXPORT_DAEMON: "0" },
+    });
     const sigtermTrack = trackProcess(sigterm);
     await waitFor(
       () => sigterm.stderr().includes("page home (pages/home.tsx) ready") || sigterm.child.exitCode !== null,

@@ -30,14 +30,11 @@ const SUITE = `solidraw-daemon-${process.pid}-${Date.now().toString(36)}`;
 const STATE_DIR = path.join(RUN_TMP, "solidraw-export-daemon");
 const OUT = path.join(RUN_TMP, "out");
 
-// Gate 1: the daemon is reachable through an internal switch while the CLI
-// default stays one-shot. Gate 2 removes both the switch and this entry.
 const BASE_ENV: Record<string, string> = {
   TMPDIR: RUN_TMP,
   TMP: RUN_TMP,
   TEMP: RUN_TMP,
   SOLIDRAW_DAEMON_E2E_SUITE: SUITE,
-  SOLIDRAW_EXPORT_DAEMON_INTERNAL: "1",
 };
 
 const DETERMINISTIC_PAGE = `export default function Deterministic() {
