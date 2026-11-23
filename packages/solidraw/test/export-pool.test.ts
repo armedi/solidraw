@@ -29,7 +29,7 @@ import { inflateSync } from "node:zlib";
 import { afterEach, describe, expect, it } from "vitest";
 import { ExportInfraError, ExportPageError, type ExportSink } from "../src/export-engine.ts";
 import type { ExportJob } from "../src/export-job.ts";
-import { ExportPool, type ExportPoolOptions } from "../src/export-pool.ts";
+import { ExportPool, readableBrowserError, type ExportPoolOptions } from "../src/export-pool.ts";
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
 const EXAMPLE = path.join(REPO, "examples/basic");
@@ -596,10 +596,12 @@ describe("ExportPool", () => {
     { timeout: TIMEOUT },
     async () => {
       const opened: string[] = [];
+      const browserPids: Array<number | null> = [];
       let first = true;
       const pool = makePool({
         onTabOpened: async (page) => {
           opened.push(page.url());
+          browserPids.push(pool.status().browserPid);
           if (first) {
             first = false;
             await page.close();
@@ -617,8 +619,17 @@ describe("ExportPool", () => {
       expect(readFileSync(path.join(out, "stable.svg"), "utf8")).toContain("Stable heading");
       // Two tab attempts, one server: the failure came from the tab.
       expect(projectStatus(pool, project)).toMatchObject({ serverStarts: 1, tabStarts: 2, loads: 1 });
+      // A closed tab is tab-level evidence: the shared Chromium survives.
+      expect(browserPids[1]).toBe(browserPids[0]);
+      expect(pool.status().browserPid).toBe(browserPids[0]);
     },
   );
+
+  it("reports a browser-level failure without Playwright's operation chain", () => {
+    const chained = new Error("browserContext.newPage: page.close: page.evaluate: Browser closed");
+    expect(readableBrowserError(chained)).toBe("Browser closed");
+    expect(readableBrowserError(new Error("something else"))).toBe("something else");
+  });
 
   it(
     "closes while a job runs: the job ends and no browser or server process remains",
@@ -753,6 +764,8 @@ describe("ExportPool", () => {
       expect(relaunched).toEqual(expect.any(Number));
       expect(relaunched).not.toBe(crashed);
       expect(pidAlive(relaunched!)).toBe(true);
+      // The export server survived; only the dead browser and its tab were replaced.
+      expect(projectStatus(pool, project)).toMatchObject({ serverStarts: 1, tabStarts: 2, loads: 1 });
     },
   );
 

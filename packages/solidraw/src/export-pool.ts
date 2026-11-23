@@ -40,6 +40,7 @@ import {
 import type { ExportJob } from "./export-job.js";
 import type { ExportElement, PageInfo } from "./export-plan.js";
 import { startExportServer, type ExportRefreshResult, type ExportServerHandle } from "./export-server.js";
+import { withTimeout } from "./timeout.js";
 
 export type ExportPoolOptions = {
   /** Warm projects kept at once. Default 2. */
@@ -102,6 +103,36 @@ function isOutdatedDepsError(message: string): boolean {
   return /outdated optimi[sz]ed dep/i.test(message) || /\b504\b/.test(message);
 }
 
+/**
+ * When the browser dies, Playwright prefixes the reason with the cleanup
+ * operations that were pending, e.g.
+ * `browserContext.newPage: page.close: page.evaluate: Browser closed`.
+ * Users should see the reason, not the call chain.
+ */
+export function readableBrowserError(error: unknown): string {
+  const operation =
+    /^(?:browserContext\.(?:newPage|newContext)|browser\.(?:newContext|newPage)|context\.(?:newPage|close)|page\.(?:close|evaluate|goto|waitForFunction|reload)):\s*/;
+  let message = messageOf(error);
+  for (;;) {
+    const stripped = message.replace(operation, "");
+    if (stripped === message) break;
+    message = stripped;
+  }
+  const cleaned = message.trim();
+  return cleaned === "" ? "the browser is closed" : cleaned;
+}
+
+/**
+ * Browser-level closure evidence. A page/tab close reports "Target page,
+ * context or browser has been closed"; Playwright's reason for the browser
+ * itself being gone is the shorter "Browser closed". A tab crash must never
+ * recycle the shared browser, so only the specific form counts here (process
+ * exit and `isConnected()` add the remaining evidence).
+ */
+function isBrowserClosedError(message: string): boolean {
+  return /\bBrowser closed\b/.test(message) || /\bbrowser process (?:has )?exited\b/i.test(message);
+}
+
 /** Abort `signal` when either input aborts; `dispose()` removes the listeners. */
 function linkSignals(a: AbortSignal, b: AbortSignal): { signal: AbortSignal; dispose(): void } {
   const controller = new AbortController();
@@ -137,6 +168,8 @@ type ProjectEntry = {
   currentSink: ExportSink | null;
   tabOpenedAt: number;
   tabDepsHash: string | null;
+  /** Browser generation the current tab was opened under. */
+  tabGeneration: number;
   loads: number;
   serverStarts: number;
   tabStarts: number;
@@ -158,6 +191,10 @@ type RunState = {
   entered: boolean;
   /** The last infra failure implicated the export server (optimizer, start). */
   serverSuspect: boolean;
+  /** The last infra failure came from the shared browser, not just a tab. */
+  browserSuspect: boolean;
+  /** Browser generation this attempt used; a newer one must not be discarded. */
+  browserGeneration: number;
 };
 
 /**
@@ -224,6 +261,10 @@ export class ExportPool {
   #browser: ExportBrowser | null = null;
   #browserPromise: Promise<ExportBrowser> | null = null;
   #browserPid: number | null = null;
+  /** Bumped whenever the shared browser is forgotten; retires every open tab. */
+  #browserGeneration = 0;
+  /** Browser wrappers still closing; drained before a relaunch and on close. */
+  readonly #browserCloses = new Set<Promise<void>>();
   #closing = false;
   #closePromise: Promise<void> | null = null;
 
@@ -289,7 +330,13 @@ export class ExportPool {
     const controller = new AbortController();
     this.#controllers.add(controller);
     const linked = linkSignals(sink.signal, controller.signal);
-    const state: RunState = { entry: null, entered: false, serverSuspect: false };
+    const state: RunState = {
+      entry: null,
+      entered: false,
+      serverSuspect: false,
+      browserSuspect: false,
+      browserGeneration: 0,
+    };
     let filesWritten = 0;
     let retried = false;
     try {
@@ -307,6 +354,28 @@ export class ExportPool {
           return;
         } catch (error) {
           if (linked.signal.aborted || error instanceof ExportAbortedError) return;
+          if (error instanceof ExportInfraError) {
+            // Process exit and the browser's own close reason are browser-level
+            // evidence; a tab-only failure leaves the shared browser alone.
+            // Evidence about a generation that was already replaced must not
+            // take down the healthy successor another project just launched.
+            const sameBrowser = state.browserGeneration === this.#browserGeneration;
+            const candidate = this.#browser;
+            let browserLevel =
+              (state.browserSuspect && sameBrowser) ||
+              this.#browserIsDead() ||
+              (sameBrowser && isBrowserClosedError(error.message));
+            // `isConnected()` and the exit code can lag a killed process; an
+            // ambiguous "target/context closed" reason is settled by asking
+            // the browser itself. A tab-only crash answers normally.
+            if (!browserLevel && sameBrowser && candidate) {
+              browserLevel = !(await this.#browserResponds(candidate));
+            }
+            state.browserSuspect = false;
+            // Forget and close it before the retry: the next attempt must
+            // launch a fresh browser, even if `isConnected()` still answers.
+            if (browserLevel) await this.#discardBrowser();
+          }
           if (!(error instanceof ExportInfraError) || retried || filesWritten > 0) throw error;
           retried = true;
           if (state.entry) await this.#discardAfterFailure(state.entry, state.serverSuspect);
@@ -406,6 +475,7 @@ export class ExportPool {
       currentSink: null,
       tabOpenedAt: 0,
       tabDepsHash: null,
+      tabGeneration: 0,
       loads: 0,
       serverStarts: 0,
       tabStarts: 0,
@@ -498,6 +568,12 @@ export class ExportPool {
   async #prepare(entry: ProjectEntry, job: ExportJob, signal: AbortSignal, state: RunState): Promise<void> {
     if (this.#closing || signal.aborted) throw new ExportAbortedError();
 
+    // A warm tab on a dead browser is unusable before its close event lands;
+    // recycle the browser now so the tab-replacement check sees the new
+    // generation.
+    if (entry.session && this.#browserIsDead()) await this.#discardBrowser();
+    state.browserGeneration = this.#browserGeneration;
+
     if (entry.server) {
       let refreshed: ExportRefreshResult;
       try {
@@ -520,8 +596,17 @@ export class ExportPool {
     if (entry.session) return;
 
     const browser = await this.#ensureBrowser(signal);
+    state.browserGeneration = this.#browserGeneration;
     if (this.#closing || signal.aborted) throw new ExportAbortedError();
-    const page = await browser.context.newPage();
+    let page: Page;
+    try {
+      page = await browser.context.newPage();
+    } catch (error) {
+      // A shared-context failure is browser-level evidence: a dead/dying
+      // browser must never be handed to the retry.
+      state.browserSuspect = true;
+      throw new ExportInfraError(`the export tab did not open: ${readableBrowserError(error)}`);
+    }
     const session = new TabSession(page, server, {
       query: (candidate) => {
         const current = entry.server;
@@ -533,6 +618,7 @@ export class ExportPool {
     session.useSink(entry.currentSink);
     entry.session = session;
     entry.tabStarts += 1;
+    entry.tabGeneration = this.#browserGeneration;
     entry.loads = 0;
     try {
       await this.#options.onTabOpened?.(page);
@@ -549,6 +635,7 @@ export class ExportPool {
   #tabNeedsReplacement(entry: ProjectEntry, server: ExportServerHandle): boolean {
     const session = entry.session;
     if (!session) return false;
+    if (entry.tabGeneration !== this.#browserGeneration) return true;
     if (session.poisoned) return true;
     if ((server.depsHash() ?? null) !== entry.tabDepsHash) return true;
     if (entry.loads > MAX_TAB_LOADS) return true;
@@ -575,28 +662,53 @@ export class ExportPool {
   #ensureBrowser(signal: AbortSignal): Promise<ExportBrowser> {
     if (this.#closing || signal.aborted) return Promise.reject(new ExportAbortedError());
     const current = this.#browser;
-    if (current) {
-      // The disconnect event can lag behind a killed browser; never hand a
-      // dead one to a job (a retry must relaunch, not fail twice).
-      if (current.browser.isConnected()) return Promise.resolve(current);
-      this.#forgetBrowser(current);
-    }
-    if (!this.#browserPromise) {
-      const launching = (async () => {
-        const launched = await launchExportBrowser();
-        this.#browser = launched;
-        this.#browserPid = launched.pid;
-        launched.browser.on("disconnected", () => this.#forgetBrowser(launched));
-        return launched;
-      })();
-      this.#browserPromise = launching.catch((error: unknown) => {
-        this.#browserPromise = null;
-        this.#browser = null;
-        this.#browserPid = null;
-        throw new ExportInfraError(`could not start the export browser: ${messageOf(error)}`);
-      });
-    }
-    return this.#browserPromise;
+    if (current && this.#browserUsable(current)) return Promise.resolve(current);
+    if (this.#browserPromise) return this.#browserPromise;
+
+    // A browser whose process exited (or whose transport is gone) is replaced,
+    // and its wrapper is closed before a fresh one launches. This is the
+    // same evidence the retry path uses; `isConnected()` alone can lag.
+    const stale = current;
+    if (stale) this.#forgetBrowser(stale);
+    const launching = (async () => {
+      if (stale) await this.#closeBrowserWrapper(stale);
+      await this.#awaitBrowserCloses();
+      return await this.#launchBrowser();
+    })();
+    const tracked = launching.catch((error: unknown) => {
+      this.#browserPromise = null;
+      this.#browser = null;
+      this.#browserPid = null;
+      throw new ExportInfraError(`could not start the export browser: ${messageOf(error)}`);
+    });
+    this.#browserPromise = tracked;
+    // A resolved launch is rediscovered through `#browser`; do not let a stale
+    // resolved promise outlive a later process death.
+    void tracked.then(
+      () => {
+        if (this.#browserPromise === tracked) this.#browserPromise = null;
+      },
+      () => {
+        if (this.#browserPromise === tracked) this.#browserPromise = null;
+      },
+    );
+    return tracked;
+  }
+
+  #browserUsable(browser: ExportBrowser): boolean {
+    return browser.browser.isConnected() && !browser.hasExited();
+  }
+
+  async #launchBrowser(): Promise<ExportBrowser> {
+    const launched = await launchExportBrowser();
+    this.#browser = launched;
+    this.#browserPid = launched.pid;
+    launched.browser.on("disconnected", () => {
+      if (this.#browser !== launched) return;
+      this.#forgetBrowser(launched);
+      void this.#closeBrowserWrapper(launched);
+    });
+    return launched;
   }
 
   #forgetBrowser(browser: ExportBrowser): void {
@@ -604,6 +716,59 @@ export class ExportPool {
     this.#browser = null;
     this.#browserPid = null;
     this.#browserPromise = null;
+    // Every tab opened on it is dead; retire them even before Playwright
+    // delivers their close/crash events.
+    this.#browserGeneration += 1;
+  }
+
+  async #discardBrowser(): Promise<void> {
+    const browser = this.#browser;
+    if (browser) {
+      this.#forgetBrowser(browser);
+      await this.#closeBrowserWrapper(browser);
+    }
+    // A disconnect event may already have forgotten it and started closing.
+    await this.#awaitBrowserCloses();
+  }
+
+  #browserIsDead(): boolean {
+    const browser = this.#browser;
+    if (!browser) return false;
+    return browser.hasExited() || !browser.browser.isConnected();
+  }
+
+  /** A real round-trip on the shared context: the definitive liveness check. */
+  async #browserResponds(browser: ExportBrowser): Promise<boolean> {
+    let page: Page | null = null;
+    try {
+      page = await withTimeout(
+        browser.context.newPage(),
+        5_000,
+        "the export browser did not respond",
+      );
+      await withTimeout(page.evaluate(() => 1), 5_000, "the export browser did not respond");
+      return true;
+    } catch {
+      return false;
+    } finally {
+      if (page) await page.close().catch(() => undefined);
+    }
+  }
+
+  #closeBrowserWrapper(browser: ExportBrowser): Promise<void> {
+    const closing = browser.close().catch((error: unknown) => {
+      console.error(`solidraw: warning: ${messageOf(error)}`);
+    });
+    this.#browserCloses.add(closing);
+    void closing.then(
+      () => this.#browserCloses.delete(closing),
+      () => this.#browserCloses.delete(closing),
+    );
+    return closing;
+  }
+
+  async #awaitBrowserCloses(): Promise<void> {
+    while (this.#browserCloses.size > 0) await Promise.allSettled([...this.#browserCloses]);
   }
 
   async #discardAfterFailure(entry: ProjectEntry, serverSuspect: boolean): Promise<void> {
@@ -725,15 +890,10 @@ export class ExportPool {
       this.#projects.clear();
     });
     const browser = this.#browser;
-    this.#browser = null;
+    if (browser) this.#forgetBrowser(browser);
     this.#browserPromise = null;
     this.#browserPid = null;
-    if (browser) {
-      try {
-        await browser.close();
-      } catch (error) {
-        console.error(`solidraw: warning: ${messageOf(error)}`);
-      }
-    }
+    if (browser) await this.#closeBrowserWrapper(browser);
+    await this.#awaitBrowserCloses();
   }
 }
