@@ -187,6 +187,7 @@ export default function FsRename() {
 });
 
 test("filesystem: delete page file removes tldraw page live", async ({ page }) => {
+  await openEditor(page);
   writeFileSync(
     EXTRA_PAGE,
     `/** @solidraw-page-id solidraw-e2e000000000077 */
@@ -194,7 +195,6 @@ export default function Extra() {
   return <frame name="Extra" w={400} h={300}><text x={20} y={40} text="Extra" /></frame>;
 }`,
   );
-  await openEditor(page);
   await expect.poll(async () => (await tldrawPageNames(page)).includes("e2e-extra"), { timeout: 30_000 }).toBe(true);
   rmSync(EXTRA_PAGE);
   // The watcher's unlink event can lag under load; match the sibling fs tests.

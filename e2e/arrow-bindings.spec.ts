@@ -119,7 +119,9 @@ async function dragShape(page: Page, key: string, dx: number) {
   const from = await center(page, id); await dragOnCanvas(page, from, { x: from.x + dx, y: from.y });
 }
 function conflictResponse(page: Page) {
-  return page.waitForResponse(async (r) => r.url().endsWith("/applySourceBatch") && (await r.json()).conflict === true, { timeout: 8000 });
+  // The write is flushed after a debounce and, under a loaded serial run, the
+  // conflict answer can take longer than the sibling 15 s source polls allow.
+  return page.waitForResponse(async (r) => r.url().endsWith("/applySourceBatch") && (await r.json()).conflict === true, { timeout: 20_000 });
 }
 
 // The 30°/0.6 row subsumes the 0°/1 row: the same attach/detach code path under a

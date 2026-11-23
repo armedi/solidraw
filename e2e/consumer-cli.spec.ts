@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { stripVTControlCharacters } from "node:util";
 import { probePng, probeSvg, type Rgba } from "./export-cli-harness.ts";
+import { removeViteCacheDir } from "./tmp-cache.ts";
 import {
   dragOnCanvas,
   expectEditorSyncIdle,
@@ -113,6 +114,9 @@ async function waitForEditor(page: Page) {
 test.describe("packed CLI consumer", () => {
   test.describe.configure({ mode: "serial", timeout: 300_000 });
 
+  // Packing plus the consumer's npx install of the tarball's dependency tree can
+  // exceed the config's 120s hook timeout on a cold cache. The test budget below
+  // is 300s, so give setup the same room; the readiness timer inside caps it.
   test.beforeAll(async () => {
     freePort(PORT);
     packDir = path.join(tmpdir(), `solidraw-pack-${process.pid}`);
@@ -224,7 +228,7 @@ export default function About() {
     expect(solidLine, log).toBeTruthy();
     expect(solidLine).toContain(path.join(project, "node_modules", "solid-js"));
     console.log(solidLine);
-  });
+  }, 300_000);
 
   test.afterAll(async () => {
     if (child?.pid) {
@@ -240,6 +244,7 @@ export default function About() {
     }
     freePort(PORT);
     rmSync(project, { recursive: true, force: true });
+    removeViteCacheDir(project);
     rmSync(packDir, { recursive: true, force: true });
   });
 

@@ -18,6 +18,7 @@ import {
   pidAlive,
   probePng,
   probeSvg,
+  removeFixtureProject,
   reserveFreePort,
   runCli,
   spawnCli,
@@ -87,7 +88,7 @@ test.describe("solidraw export", () => {
   });
 
   test.afterEach(() => {
-    if (project) rmSync(project, { recursive: true, force: true });
+    if (project) removeFixtureProject(project);
     project = "";
   });
 
