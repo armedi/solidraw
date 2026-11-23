@@ -12,6 +12,7 @@
  */
 import { PeleError, render, type RenderResult } from "pele";
 import { DefaultFontFaces, getDefaultColorTheme, type Editor, type TLBaseShape } from "tldraw";
+import { LruMap } from "../shared/lru.ts";
 
 export type MermaidShape = TLBaseShape<"solidraw-mermaid", {
   source: string;
@@ -81,7 +82,14 @@ export type DisplayedMermaidDiagram = MermaidRenderState & { theme: MermaidTheme
 // Pin Gantt's clock for the editor session. Keep successful/error results for
 // source undo/redo as well as incidental React renders, independent of viewport.
 const now = Date.now();
-const renders = new Map<string, MermaidRenderState>();
+/**
+ * Pele's render results are pure in (shape id, source, fontReady) but heavy to
+ * recompute. The editor keeps this for its whole lifetime, so bound it: a hit
+ * refreshes recency and the oldest of 128 entries is evicted. `displayed` is
+ * pruned by the after-delete handler instead.
+ */
+const RENDER_CACHE_CAPACITY = 128;
+const renders = new LruMap<string, MermaidRenderState>(RENDER_CACHE_CAPACITY);
 const displayed = new Map<string, DisplayedMermaidDiagram>();
 const readyEditors = new WeakSet<Editor>();
 

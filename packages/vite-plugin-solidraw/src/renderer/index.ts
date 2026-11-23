@@ -7,6 +7,7 @@
  * with id reuse from the same batch. Full `reconcile()` is a counted fallback
  * when HMR invalidates a module.
  */
+import { createRoot } from "solid-js";
 import { createRenderer } from "solid-js/universal";
 import { getIndicesBetween, type Editor, type IndexKey, type TLShape, type TLShapeId } from "tldraw";
 import { initializeMermaidFonts } from "../mermaid/diagram.ts";
@@ -323,6 +324,20 @@ function scheduleBatch(reason: string) {
     batchScheduled = false;
     flushBatch(lastFlushReason);
   });
+}
+
+/**
+ * True while a renderer batch is scheduled or its changes are still queued.
+ * Settle logic flushes microtasks until this is false before counting a turn.
+ */
+export function hasPendingRendererBatch(): boolean {
+  return (
+    batchScheduled ||
+    pending.removed.length > 0 ||
+    pending.inserted.length > 0 ||
+    pending.props.size > 0 ||
+    pending.parents.size > 0
+  );
 }
 
 /** After Vite/solid-refresh finishes a hot update, drop shapes that were removed without a replacement insert. */
@@ -827,6 +842,28 @@ export const {
   use,
 } = runtime;
 
+/**
+ * Render a new Solid root and return its disposer.
+ *
+ * `render()` hands back the disposer only after the component has rendered, so
+ * a component that registers cleanup (`onCleanup`) and then throws would leave
+ * a live root behind. Capture the disposer first and dispose the whole root
+ * when rendering throws; the caller can then clear the canvas.
+ */
+function renderRoot(getScene: () => () => unknown, target: SolidrawNode): () => void {
+  let dispose!: () => void;
+  try {
+    createRoot((disposer) => {
+      dispose = disposer;
+      insert(target, createComponent(getScene() as () => SolidrawNode, {}));
+    });
+  } catch (error) {
+    dispose?.();
+    throw error;
+  }
+  return dispose;
+}
+
 /** Mount the scene once; solid-refresh keeps this root alive across saves. */
 export function mountScene(getScene: () => () => unknown, reason = "mount"): ReconcileStats | null {
   if (disposeRoot && reason !== "fallback") return null;
@@ -835,7 +872,11 @@ export function mountScene(getScene: () => () => unknown, reason = "mount"): Rec
   let dispose: () => void;
   try {
     // Read the scene export on each root render so live ESM bindings + solid-refresh apply.
-    dispose = render(() => createComponent(getScene() as () => SolidrawNode, {}), next);
+    dispose = renderRoot(getScene, next);
+  } catch (error) {
+    // A failed mount leaves no scene: dispose any previous root and queued work.
+    unmountScene();
+    throw error;
   } finally {
     building = false;
   }
