@@ -181,6 +181,11 @@ type LayoutCommon = ShapeEventProps & {
   meta?: Record<string, unknown>;
   ref?: unknown;
   "data-solidraw-id"?: string;
+  /**
+   * Public, page-local element id used by `solidraw export --element`.
+   * Must be unique within a page. It does not change the element's canvas identity.
+   */
+  id?: string;
 };
 
 type BoxProps = LayoutCommon & {
