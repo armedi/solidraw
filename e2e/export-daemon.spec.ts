@@ -97,6 +97,8 @@ type DaemonState = {
   key: string;
   installId: string;
   browserPid: number | null;
+  /** Proof the browser pid is still the launched Chromium; see the key module. */
+  browserIdentity?: { start: string | null; exe: string | null } | null;
 };
 
 function currentState(): DaemonState {
@@ -487,6 +489,10 @@ test.describe("shared export daemon", () => {
     );
     const state = currentState();
     expect(state.browserPid, "the shared browser is published").toBeGreaterThan(0);
+    // A forced stop must be able to prove the pid is still this browser: a
+    // recorded pid alone could be reused by an unrelated process later.
+    expect(state.browserIdentity, "the published browser identity").not.toBeNull();
+    expect(state.browserIdentity!.start ?? state.browserIdentity!.exe).toBeTruthy();
 
     const stopped = await cli(["export", "--stop"]);
     expect(stopped.code, stopped.stderr).toBe(0);

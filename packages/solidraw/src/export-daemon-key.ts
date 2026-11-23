@@ -19,6 +19,7 @@ import {
   mkdirSync,
   openSync,
   readFileSync,
+  readlinkSync,
   realpathSync,
   renameSync,
   rmSync,
@@ -26,7 +27,7 @@ import {
   unlinkSync,
   writeSync,
 } from "node:fs";
-import { execFile } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import { createRequire } from "node:module";
 import { tmpdir, userInfo } from "node:os";
 import path from "node:path";
@@ -57,6 +58,18 @@ export function createDaemonToken(): string {
   return randomBytes(32).toString("base64url");
 }
 
+/**
+ * Proof that a recorded pid still names the browser this daemon launched.
+ *
+ * A pid alone is not enough: after the daemon dies its Chromium may exit and
+ * the number can be reused by an unrelated process. `start` is the process
+ * start time (kernel ticks since boot on Linux, `ps lstart` on macOS/BSD; null
+ * on Windows, so no forced browser kill happens there); `exe` is the
+ * kernel-resolved executable path (Linux). A forced kill requires every
+ * recorded field to still match, and refuses when nothing was recorded.
+ */
+export type BrowserIdentity = { start: string | null; exe: string | null };
+
 export type DaemonState = {
   pid: number;
   port: number;
@@ -64,6 +77,8 @@ export type DaemonState = {
   key: string;
   installId: string;
   browserPid: number | null;
+  /** Identity of `browserPid` at publish time; null when it could not be read. */
+  browserIdentity?: BrowserIdentity | null;
 };
 
 export type DaemonLock = { pid: number; nonce: string };
@@ -196,6 +211,15 @@ export function createDaemonStateDir(dir: string): void {
   if (created && process.platform !== "win32") chmodSync(dir, 0o1777);
 }
 
+function parseBrowserIdentity(value: unknown): BrowserIdentity | null {
+  if (value === null || typeof value !== "object") return null;
+  const candidate = value as { start?: unknown; exe?: unknown };
+  const start = typeof candidate.start === "string" && candidate.start !== "" ? candidate.start : null;
+  const exe = typeof candidate.exe === "string" && candidate.exe !== "" ? candidate.exe : null;
+  if (start === null && exe === null) return null;
+  return { start, exe };
+}
+
 export function parseState(raw: string): DaemonState | null {
   try {
     const value = JSON.parse(raw) as Partial<DaemonState> | null;
@@ -221,6 +245,7 @@ export function parseState(raw: string): DaemonState | null {
       key: value.key,
       installId: value.installId,
       browserPid: (value.browserPid as number | null | undefined) ?? null,
+      browserIdentity: parseBrowserIdentity(value.browserIdentity),
     };
   } catch {
     return null;
@@ -336,6 +361,98 @@ export async function waitForExit(pid: number, timeoutMs: number): Promise<boole
     await sleep(25);
   }
   return !pidAlive(pid);
+}
+
+/**
+ * Start time of `pid`, or null when it cannot be read cheaply.
+ *
+ * Linux: field 22 of `/proc/<pid>/stat` (clock ticks since boot). macOS/BSD:
+ * `ps -o lstart=`. Windows is deliberately unsupported: the only cheap source
+ * is a PowerShell/WMIC spawn, and this runs inside the daemon's synchronous
+ * publish path where blocking the event loop would delay in-flight exports.
+ * A null there means no forced browser kill (the graceful `/stop` path still
+ * has the daemon close its own browser), which is safer than killing a reused
+ * pid tree.
+ */
+export function processStartTime(pid: number): string | null {
+  if (!Number.isInteger(pid) || pid <= 0) return null;
+  if (process.platform === "linux") {
+    try {
+      const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
+      // `comm` may contain spaces and parentheses; fields resume after the last `)`.
+      const close = stat.lastIndexOf(")");
+      if (close === -1) return null;
+      // Field 22 overall is index 19 after the state field that follows `)`.
+      const fields = stat.slice(close + 1).trim().split(/\s+/);
+      const start = fields[19];
+      return start !== undefined && /^\d+$/.test(start) ? start : null;
+    } catch {
+      return null;
+    }
+  }
+  if (process.platform === "win32") return null;
+  try {
+    const out = execFileSync("ps", ["-o", "lstart=", "-p", String(pid)], {
+      encoding: "utf8",
+      timeout: 5_000,
+    }).trim();
+    return out === "" ? null : out;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Executable of `pid` as resolved by the kernel (`/proc/<pid>/exe`), or null
+ * when it cannot be read. Deliberately not the command line: a process may
+ * rewrite its own argv, and a false mismatch would leave one of ours behind.
+ */
+export function processExecutable(pid: number): string | null {
+  if (!Number.isInteger(pid) || pid <= 0) return null;
+  if (process.platform !== "linux") return null;
+  try {
+    return readlinkSync(`/proc/${pid}/exe`);
+  } catch {
+    return null;
+  }
+}
+
+/** Capture what a later forced kill can re-verify about a live browser. */
+export function browserIdentity(pid: number | null): BrowserIdentity | null {
+  if (pid === null) return null;
+  const start = processStartTime(pid);
+  const exe = processExecutable(pid);
+  if (start === null && exe === null) return null;
+  return { start, exe };
+}
+
+/**
+ * True only when `pid` is still the process recorded in `identity`.
+ *
+ * Anything unknown is a refusal: a missing identity, a missing pid, or any
+ * field that changed means the pid may belong to something else, and killing
+ * an unrelated process tree is far worse than leaving a stale Chromium.
+ */
+export function browserIdentityMatches(pid: number | null, identity: BrowserIdentity | null | undefined): boolean {
+  if (pid === null || !Number.isInteger(pid) || pid <= 0) return false;
+  if (!identity || (identity.start === null && identity.exe === null)) return false;
+  if (!pidAlive(pid)) return false;
+  if (identity.start !== null && processStartTime(pid) !== identity.start) return false;
+  if (identity.exe !== null && processExecutable(pid) !== identity.exe) return false;
+  return true;
+}
+
+/**
+ * Kill a recorded browser tree only while it is provably still that browser.
+ * Never touches a pid whose identity does not match the recorded one.
+ */
+export async function killVerifiedBrowserTree(
+  pid: number | null,
+  identity: BrowserIdentity | null | undefined,
+): Promise<boolean> {
+  if (!browserIdentityMatches(pid, identity)) return false;
+  await killBrowserTree(pid!);
+  return true;
 }
 
 /**

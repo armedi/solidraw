@@ -22,10 +22,12 @@ import { ExportPageError, type ExportSink } from "./export-engine.js";
 import type { ExportJob } from "./export-job.js";
 import { ExportPool } from "./export-pool.js";
 import {
+  browserIdentity,
   messageOf,
   readLockFile,
   readState,
   removeFileIfUnchanged,
+  type BrowserIdentity,
   type DaemonIdentity,
   type DaemonState,
   writeStateAtomic,
@@ -106,6 +108,7 @@ export async function runExportDaemon(options: ExportDaemonOptions): Promise<voi
   const server: Server = createServer((req, res) => handleRequest(req, res));
 
   let publishedBrowserPid: number | null = null;
+  let publishedBrowserIdentity: BrowserIdentity | null = null;
   let port = 0;
   let idleTimer: NodeJS.Timeout | null = null;
   let inactivityTimer: NodeJS.Timeout | null = null;
@@ -116,6 +119,9 @@ export async function runExportDaemon(options: ExportDaemonOptions): Promise<voi
 
   function publish(): void {
     publishedBrowserPid = pool.status().browserPid;
+    // Capture identity the moment the pid is published: once this daemon is
+    // gone, a client can no longer tell that pid from a reused one without it.
+    publishedBrowserIdentity = browserIdentity(publishedBrowserPid);
     const state: DaemonState = {
       pid: process.pid,
       port,
@@ -123,6 +129,7 @@ export async function runExportDaemon(options: ExportDaemonOptions): Promise<voi
       key: identity.key,
       installId: identity.installId,
       browserPid: publishedBrowserPid,
+      browserIdentity: publishedBrowserIdentity,
     };
     writeStateAtomic(identity.statePath, state);
   }

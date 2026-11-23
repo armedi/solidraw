@@ -24,8 +24,8 @@ import {
   createDaemonStateDir,
   daemonIdentity,
   exportIdleMs,
-  killBrowserTree,
   killPid,
+  killVerifiedBrowserTree,
   pidAlive,
   readLockFile,
   readState,
@@ -195,11 +195,20 @@ async function readHealthy(identity: DaemonIdentity): Promise<DaemonState | null
   return (await healthy(identity, snapshot.state)) ? snapshot.state : null;
 }
 
-/** A stale state's recorded browser must not outlive it. */
+/**
+ * A stale state's recorded browser must not outlive it.
+ *
+ * Only called once the state's daemon pid is known dead, so the recorded
+ * browser pid may already have been reused by an unrelated process. The kill
+ * is therefore conditional on the identity published by the daemon while that
+ * browser was alive; a mismatch leaves the pid alone.
+ */
 async function cleanStaleState(identity: DaemonIdentity, snapshot: StateSnapshot): Promise<void> {
-  if (snapshot.state?.browserPid) {
-    await killBrowserTree(snapshot.state.browserPid);
-    await waitForExit(snapshot.state.browserPid, 3_000);
+  const state = snapshot.state;
+  if (state?.browserPid) {
+    if (await killVerifiedBrowserTree(state.browserPid, state.browserIdentity)) {
+      await waitForExit(state.browserPid, 3_000);
+    }
   }
   removeFileIfUnchanged(identity.statePath, snapshot.raw);
 }
@@ -318,7 +327,11 @@ async function stopOtherInstallDaemons(identity: DaemonIdentity): Promise<void> 
     if (state.key === identity.key) continue;
     if (state.installId !== identity.installId) continue;
     if (!pidAlive(state.pid)) {
-      if (state.browserPid) await killBrowserTree(state.browserPid);
+      // The daemon is gone, so the pid in this state may now name anything;
+      // only a verified browser identity is killed.
+      if (state.browserPid && (await killVerifiedBrowserTree(state.browserPid, state.browserIdentity))) {
+        await waitForExit(state.browserPid, 3_000);
+      }
       removeFileIfUnchanged(file, snapshot.raw);
       continue;
     }
@@ -357,8 +370,8 @@ export async function stopExportDaemon(): Promise<void> {
     if (state.installId !== identity.installId) continue;
 
     if (!pidAlive(state.pid)) {
-      if (state.browserPid) {
-        await killBrowserTree(state.browserPid);
+      // A dead daemon cannot vouch for its browser pid any more.
+      if (state.browserPid && (await killVerifiedBrowserTree(state.browserPid, state.browserIdentity))) {
         await waitForExit(state.browserPid, 3_000);
       }
       removeFileIfUnchanged(file, snapshot.raw);
@@ -374,8 +387,12 @@ export async function stopExportDaemon(): Promise<void> {
       await waitForExit(state.pid, STOP_FORCE_WAIT_MS);
     }
     if (state.browserPid) {
-      if (pidAlive(state.browserPid)) await killBrowserTree(state.browserPid);
-      await waitForExit(state.browserPid, 3_000);
+      // A graceful stop already closed the browser; after a forced daemon kill
+      // the browser may be gone and its pid reused, so the recorded identity
+      // decides whether the tree is still ours to kill.
+      if (await killVerifiedBrowserTree(state.browserPid, state.browserIdentity)) {
+        await waitForExit(state.browserPid, 3_000);
+      }
     }
     stopped.push(state.pid);
     removeFileIfUnchanged(file, snapshot.raw);
