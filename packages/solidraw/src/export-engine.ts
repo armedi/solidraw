@@ -235,6 +235,10 @@ function isBridgePageError(message: string): boolean {
 
 /** Resolve/reject with `promise`, or poison and abort when `signal` fires. */
 function raceAbort<T>(promise: Promise<T>, signal: AbortSignal, onAbort: () => void): Promise<T> {
+  // The caller may already have aborted, in which case no handler below is
+  // attached; still observe the operation so its later rejection (a closed page
+  // is the common case) is not unhandled.
+  void promise.catch(() => undefined);
   return new Promise<T>((resolve, reject) => {
     const abort = () => {
       onAbort();
