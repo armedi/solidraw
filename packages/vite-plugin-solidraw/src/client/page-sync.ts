@@ -80,14 +80,6 @@ export function slugOrderFromEditorPages(editor: Editor): string[] {
   return slugs;
 }
 
-function manifestSlugOrder(manifest: SolidrawPageSpec[]): string[] {
-  return manifest.map((p) => p.slug);
-}
-
-function slugOrdersEqual(a: string[], b: string[]): boolean {
-  return a.length === b.length && a.every((s, i) => s === b[i]);
-}
-
 /** Align tldraw document pages with the filesystem manifest (stable ids from `@solidraw-page-id`). */
 export function syncTldrawPagesFromManifest(editor: Editor, manifest: SolidrawPageSpec[], opts?: { selectModulePath?: string }) {
   const wantByPath = new Map(manifest.map((p) => [p.modulePath, p]));
@@ -249,7 +241,6 @@ export function runRemotePageSync(editor: Editor, fn: () => void) {
   }
 }
 
-export { slugOrdersEqual, manifestSlugOrder };
 
 export async function apiPost<T>(apiBase: string, method: string, body: Record<string, unknown>): Promise<T> {
   const res = await fetch(`${apiBase}/${method}`, {

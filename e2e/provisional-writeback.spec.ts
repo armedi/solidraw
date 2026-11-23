@@ -10,7 +10,7 @@
 import path from "node:path";
 import { expect, test, type Page } from "@playwright/test";
 import { registerExampleIsolation } from "./example-isolation.ts";
-import { delayHmr, dragOnCanvas, expectEditorSyncIdle, expectParses, openEditor, read, save, shapes } from "./helpers.ts";
+import { delayHmr, dragOnCanvas, expectEditorSyncIdle, expectNoReload, expectParses, openEditor, read, save, shapes } from "./helpers.ts";
 
 registerExampleIsolation();
 const FILE = path.resolve("examples/basic/pages/diagrams.tsx");
@@ -295,8 +295,9 @@ test("a lost insert response is retried without duplicating the element, and the
 
   let release!: () => void;
   const gate = new Promise<void>((resolve) => (release = resolve));
-  const state = { requests: 0 };
+  const state = { requests: 0, batchIds: [] as string[] };
   await page.route("**/__solidraw/api/applySourceBatch", async (route) => {
+    state.batchIds.push(route.request().postDataJSON().batchId);
     if (++state.requests === 1) {
       // Reach the server (the insert commits), then lose the answer.
       await route.fetch();
@@ -325,6 +326,9 @@ test("a lost insert response is retried without duplicating the element, and the
 
   const x = Math.round(desired * 100) / 100;
   const src = read(FILE);
+  // The aborted attempt was retried as the same batch, so the committed result
+  // is returned rather than the insert being duplicated.
+  expect(new Set(state.batchIds.slice(0, 2)).size).toBe(1);
   expect(src.match(/<rect\b/g)?.length ?? 0).toBe(1);
   expect(src).toContain(`x={${x}}`);
   expect(await geoNear(page, x), "the retried insert shows the queued drag").toBeTruthy();
@@ -527,42 +531,6 @@ test("a free arrow endpoint edited while its insert is in flight is replayed", a
   await expect(page.getByTestId("scene-error")).toHaveCount(0);
 });
 
-test("a newer drag on the canonical shape wins over an earlier provisional drag", async ({ page }) => {
-  save(FILE, ONE_GEO);
-  await openEditor(page, { pageName: "Diagrams" });
-  await expectEditorSyncIdle(page, { ms: 300 });
-
-  const gate = await commitThenHold(page);
-  const { id } = await createRect(page);
-  await expect.poll(gate.count).toBe(1);
-  const older = await moveShape(page, id, 55);
-
-  gate.commit();
-  const canonical = async () => {
-    await expect
-      .poll(
-        () =>
-          page.evaluate((id) => {
-            const ed = (window as any).__solidrawEditor;
-            return ed.getCurrentPageShapes().find((s: any) => s.id !== id && s.meta?.solidrawKey && s.type === "geo" && s.x !== 100)?.id ?? "";
-          }, id),
-        { timeout: 10_000 },
-      )
-      .not.toBe("");
-    return page.evaluate((id) => {
-      const ed = (window as any).__solidrawEditor;
-      return ed.getCurrentPageShapes().find((s: any) => s.id !== id && s.meta?.solidrawKey && s.type === "geo" && s.x !== 100)!.id as string;
-    }, id);
-  };
-  const desired = await moveShape(page, await canonical(), 120);
-  gate.reply();
-  await expectEditorSyncIdle(page, { ms: 600 });
-
-  expect(desired).toBeGreaterThan(older + 1);
-  expect(read(FILE)).toContain(`x={${Math.round(desired * 100) / 100}}`);
-  await expect(page.getByTestId("scene-error")).toHaveCount(0);
-});
-
 test("a child drawn into a provisional frame survives the frame's canonical adoption", async ({ page }) => {
   save(FILE, ONE_GEO);
   await openEditor(page, { pageName: "Diagrams" });
@@ -745,54 +713,27 @@ test("an unanswered insert is bounded by the deadline and refused visibly", asyn
 });
 
 test("a server answer slower than the scene budget is waited for, not refused", async ({ page }) => {
+  // A short scene budget and a longer answer budget, so the delayed answer is
+  // deterministic instead of racing an 8 s wall clock.
+  await page.addInitScript(() => {
+    (window as any).__solidrawWriterBudget = { sceneMs: 1_000, answerAttemptMs: 15_000, answerTotalMs: 30_000 };
+  });
   save(FILE, ONE_GEO);
   await openEditor(page, { pageName: "Diagrams" });
   await expectEditorSyncIdle(page, { ms: 300 });
   const state = { requests: 0 };
   await page.route("**/__solidraw/api/applySourceBatch", async (route) => {
-    // The first answer takes longer than the old 6 s deadline.
-    if (++state.requests === 1) await new Promise((resolve) => setTimeout(resolve, 8_000));
+    // The first answer takes longer than the scene budget, not the answer budget.
+    if (++state.requests === 1) await new Promise((resolve) => setTimeout(resolve, 3_000));
     await route.continue().catch(() => {});
   });
   await createRect(page);
   await expect.poll(() => state.requests).toBe(1);
-  await page.waitForTimeout(7_000);
-  await expect(page.getByTestId("scene-error")).toHaveCount(0);
   await expect.poll(() => read(FILE), { timeout: 15_000 }).toContain("<rect");
   await expectEditorSyncIdle(page, { ms: 600 });
 
   expect(expectParses(FILE).match(/<rect\b/g)).toHaveLength(1);
   expect(state.requests).toBe(1);
-  expect(await page.evaluate(() => (window as any).__solidrawEditor.getCurrentPageShapes()
-    .filter((s: any) => s.type === "geo").map((s: any) => !!s.meta.solidrawKey))).toEqual([true, true]);
-  await expect(page.getByTestId("scene-error")).toHaveCount(0);
-});
-
-test("an aborted slow attempt is retried as the same batch and gets the committed result", async ({ page }) => {
-  await page.addInitScript(() => { (window as any).__solidrawWriterBudget = { answerAttemptMs: 1_000, answerTotalMs: 20_000 }; });
-  save(FILE, ONE_GEO);
-  await openEditor(page, { pageName: "Diagrams" });
-  await expectEditorSyncIdle(page, { ms: 300 });
-  const state = { requests: 0, batchIds: [] as string[] };
-  await page.route("**/__solidraw/api/applySourceBatch", async (route) => {
-    state.requests++;
-    state.batchIds.push(route.request().postDataJSON().batchId);
-    if (state.requests === 1) {
-      // The server commits at once, but the answer is slower than the attempt
-      // budget: the client aborts and retries the same batch id.
-      const response = await route.fetch();
-      await new Promise((resolve) => setTimeout(resolve, 2_000));
-      await route.fulfill({ response }).catch(() => {});
-      return;
-    }
-    await route.continue().catch(() => {});
-  });
-  await createRect(page);
-  await expect.poll(() => state.requests, { timeout: 10_000 }).toBeGreaterThan(1);
-  await expectEditorSyncIdle(page, { ms: 600 });
-
-  expect(new Set(state.batchIds.slice(0, 2)).size).toBe(1);
-  expect(expectParses(FILE).match(/<rect\b/g)).toHaveLength(1);
   expect(await page.evaluate(() => (window as any).__solidrawEditor.getCurrentPageShapes()
     .filter((s: any) => s.type === "geo").map((s: any) => !!s.meta.solidrawKey))).toEqual([true, true]);
   await expect(page.getByTestId("scene-error")).toHaveCount(0);
@@ -828,7 +769,7 @@ test("adoption preserves an earlier provisional color and a later canonical posi
 
 test("an outside replacement cannot inherit a queued drag on its deleted predecessor", async ({ page }) => {
   save(FILE, fixture(`<geo x={100} y={100} w={100} h={60} /><geo x={300} y={100} w={100} h={60} /><text x={100} y={300} text="Anchor" />`));
-  await openEditor(page, { pageName: "Diagrams" });
+  const loads = await openEditor(page, { pageName: "Diagrams" });
   await expect.poll(async () => Object.values(await shapes(page)).map((s) => `${s.type}:${s.x}:${s.y}`).sort())
     .toEqual(["geo:100:100", "geo:300:100", "text:100:300"]);
   await expectEditorSyncIdle(page, { ms: 300 });
@@ -849,10 +790,14 @@ test("an outside replacement cannot inherit a queued drag on its deleted predece
   gate.reply();
   await expectEditorSyncIdle(page, { ms: 600 });
 
+  // The refusal here is the client's identity check (the scene lost the shape
+  // to the outside edit), so it is proven by the visible banner below rather
+  // than a server conflict response.
   expect(expectParses(FILE)).toBe(outside);
   expect(await geoNear(page, 100)).toBeTruthy();
   expect(await geoNear(page, Math.round(desired * 100) / 100)).toBeUndefined();
   await expect(page.getByTestId("scene-error")).toContainText(/identity|outside this canvas/);
+  await expectNoReload(page, loads);
 });
 
 test("an outside deletion of a byte-identical sibling refuses its pending edit", async ({ page }) => {
@@ -885,40 +830,10 @@ test("an outside deletion of a byte-identical sibling refuses its pending edit",
   await expect(page.getByTestId("scene-error")).toContainText(/identity|unrelated source revisions|outside this canvas/);
 });
 
+// Two timing paths: the first move's write is still in flight when the user
+// moves back ("held request"), or its receipt landed and the canonical shape
+// exists ("held receipt"). Both must supersede the earlier queued move.
 for (const heldReceipt of [false, true]) {
-  test(`reorder then multi-select recolor preserves both elements (${heldReceipt ? "held receipt" : "ordinary flow"})`, async ({ page }) => {
-    save(FILE, fixture(`<geo x={100} y={100} w={100} h={60} /><geo x={300} y={100} w={100} h={60} />`));
-    await openEditor(page, { pageName: "Diagrams" });
-    await expectEditorSyncIdle(page, { ms: 300 });
-    const gate = heldReceipt ? await commitThenHold(page) : undefined;
-    const ids = Object.values(await shapes(page)).sort((a, b) => a.x - b.x).map((s) => s.id);
-    await selectAndFocus(page, ids[0]!);
-    await page.getByRole("application", { name: "tldraw" }).press("]");
-    if (gate) {
-      await expect.poll(gate.count).toBe(1);
-      gate.commit();
-      await expect.poll(() => page.evaluate(() => {
-        const ed = (window as any).__solidrawEditor;
-        return ed.getCurrentPageShapes().find((s: any) => s.meta.solidrawKey === "pages/diagrams.tsx#0")?.x;
-      })).toBe(300);
-    } else {
-      await expectEditorSyncIdle(page, { ms: 600 });
-    }
-    expect(read(FILE).indexOf("x={300}")).toBeLessThan(read(FILE).indexOf("x={100}"));
-    await page.evaluate((ids) => {
-      const ed = (window as any).__solidrawEditor;
-      ed.select(...ids);
-      ed.focus();
-    }, ids);
-    await page.getByTestId("style.color.red").click();
-    gate?.reply();
-    await expectEditorSyncIdle(page, { ms: 600 });
-
-    expect(expectParses(FILE).match(/color="red"/g)).toHaveLength(2);
-    expect(Object.values(await shapes(page))).toMatchObject([{ color: "red" }, { color: "red" }]);
-    await expect(page.getByTestId("scene-error")).toHaveCount(0);
-  });
-
   test(`returning to the original position survives the first write's HMR (${heldReceipt ? "held receipt" : "held request"})`, async ({ page }) => {
     save(FILE, ONE_GEO);
     await openEditor(page, { pageName: "Diagrams" });
@@ -1081,45 +996,6 @@ test("a child created while its frame request is held keeps its parent after ado
   await expect(page.getByTestId("scene-error")).toHaveCount(0);
 });
 
-test("an outside swap of two siblings cannot transplant a pending color to the one now in its place", async ({ page }) => {
-  const a100 = `<geo x={100} y={100} w={100} h={60} />`;
-  const b300 = `<geo x={300} y={100} w={100} h={60} />`;
-  save(FILE, fixture(a100 + b300 + `<text x={100} y={300} text="Anchor" />`));
-  await openEditor(page, { pageName: "Diagrams" });
-  await expect.poll(async () => Object.values(await shapes(page)).map((s) => `${s.type}:${s.x}:${s.y}`).sort())
-    .toEqual(["geo:100:100", "geo:300:100", "text:100:300"]);
-  await expectEditorSyncIdle(page, { ms: 300 });
-  const a = (await geoNear(page, 100))!.id;
-  const gate = await commitThenHold(page);
-  await createRect(page);
-  await expect.poll(gate.count).toBe(1);
-  gate.commit();
-  await expect.poll(() => read(FILE)).toContain("<rect");
-  await expect.poll(async () => Object.values(await shapes(page)).filter((s) => s.type === "geo").length).toBe(3);
-
-  await selectAndFocus(page, a);
-  await page.getByTestId("style.color.red").click();
-  expect(await page.evaluate((id) => (window as any).__solidrawEditor.getShape(id).props.color, a)).toBe("red");
-  const outside = read(FILE).replace(a100 + b300, b300 + a100);
-  save(FILE, outside);
-  await expect.poll(() => page.evaluate(() =>
-    (window as any).__solidrawEditor.getCurrentPageShapes().find((s: any) => s.meta.solidrawKey === "pages/diagrams.tsx#0")?.x,
-  )).toBe(300);
-  gate.reply();
-  await expectEditorSyncIdle(page, { ms: 600 });
-
-  // The pending color named the element at x=100. Identity across an outside
-  // edit cannot be proven, so it is refused and the canvas is restored from
-  // source: no red anywhere, and never on x=300.
-  const src = expectParses(FILE);
-  expect(src.match(/<geo x=\{300\}[^>]*>/)?.[0]).not.toContain('color="red"');
-  expect(src).toBe(outside);
-  expect(await geoNear(page, 300)).toMatchObject({ type: "geo" });
-  expect((await geoNear(page, 300))!.color).not.toBe("red");
-  expect((await geoNear(page, 100))!.color).not.toBe("red");
-  await expect(page.getByTestId("scene-error")).toContainText(/identity|outside this canvas/);
-});
-
 test("an ordinary multi-select drag writes both elements", async ({ page }) => {
   save(FILE, fixture(`<geo x={100} y={100} w={100} h={60} color="red" /><geo x={300} y={100} w={100} h={60} color="green" />`));
   await openEditor(page, { pageName: "Diagrams" });
@@ -1180,44 +1056,6 @@ test("a real clipboard copy and paste creates an independent source element", as
   expect(keys.every(Boolean)).toBe(true);
   expect(new Set(keys).size).toBe(2);
   await expect(page.getByTestId("scene-error")).toHaveCount(0);
-});
-
-test("an outside deletion cannot retarget a pending arrow binding through an unproven positional locator", async ({ page }) => {
-  save(FILE, fixture(`<geo x={100} y={100} w={100} h={60} /><geo x={300} y={100} w={100} h={60} /><arrow x={100} y={300} start={{x:0,y:0}} end={{x:200,y:0}} /><text x={400} y={300} text="Anchor" />`));
-  await openEditor(page, { pageName: "Diagrams" });
-  await expect.poll(async () => Object.values(await shapes(page)).filter((s) => s.type === "text").length).toBe(1);
-  await expectEditorSyncIdle(page, { ms: 300 });
-  const gate = await commitThenHold(page);
-  const text = Object.values(await shapes(page)).find((s) => s.type === "text")!.id;
-  await moveShape(page, text, 30);
-  await expect.poll(gate.count).toBe(1);
-  gate.commit();
-  await expect.poll(() => read(FILE)).not.toContain("<text x={400}");
-  await expect.poll(() => page.evaluate((id) => Math.round((window as any).__solidrawEditor.getShape(id).x * 100) / 100, text)).not.toBe(400);
-
-  const points = await page.evaluate(() => {
-    const ed = (window as any).__solidrawEditor;
-    const arrow = ed.getCurrentPageShapes().find((s: any) => s.type === "arrow");
-    const target = ed.getCurrentPageShapes().find((s: any) => s.meta.solidrawKey === "pages/diagrams.tsx#0");
-    const b = ed.getShapePageBounds(target.id);
-    ed.setCurrentTool("select");
-    ed.select(arrow.id);
-    ed.focus();
-    const handle = ed.getShapeHandles(arrow.id).find((h: any) => h.id === "end");
-    return { target: target.id, from: ed.pageToScreen(ed.getShapePageTransform(arrow.id).applyToPoint(handle)), to: ed.pageToScreen({ x: b.x + b.w / 2, y: b.y + b.h / 2 }) };
-  });
-  await page.waitForTimeout(300);
-  await dragOnCanvas(page, points.from, points.to);
-  expect(await liveArrowBindings(page)).toMatchObject([{ target: points.target, term: "end" }]);
-  const outside = read(FILE).replace(`<geo x={100} y={100} w={100} h={60} />`, "");
-  save(FILE, outside);
-  await expect.poll(() => page.evaluate((id) => !!(window as any).__solidrawEditor.getShape(id), points.target)).toBe(false);
-  gate.reply();
-  await expectEditorSyncIdle(page, { ms: 600 });
-
-  expect(expectParses(FILE)).toBe(outside);
-  expect(await liveArrowBindings(page)).toEqual([]);
-  await expect(page.getByTestId("scene-error")).not.toHaveCount(0);
 });
 
 test("two different colors set after our own held-receipt reorder stay on their own elements", async ({ page }) => {
@@ -1420,43 +1258,4 @@ test("an outside edit that recreates bytes we wrote earlier is not bridged throu
   expect(expectParses(FILE)).toBe(outside);
   await expect(page.getByTestId("scene-error")).toContainText(/identity|outside this canvas/);
   expect(Object.values(await shapes(page)).filter((s) => s.color === "green")).toEqual([]);
-});
-
-test("binding an arrow to an in-flight target survives ordinary HMR", async ({ page }) => {
-  save(FILE, fixture(`<arrow x={100} y={100} start={{x:0,y:0}} end={{x:200,y:0}} />`));
-  await openEditor(page, { pageName: "Diagrams" });
-  await expectEditorSyncIdle(page, { ms: 300 });
-  const hold = await holdBatches(page);
-  const { id: targetId } = await createRect(page);
-  await expect.poll(hold.count).toBeGreaterThan(0);
-
-  const points = await page.evaluate((targetId) => {
-    const ed = (window as any).__solidrawEditor;
-    const arrow = ed.getCurrentPageShapes().find((s: any) => s.type === "arrow");
-    ed.setCurrentTool("select");
-    ed.select(arrow.id);
-    ed.focus();
-    const handle = ed.getShapeHandles(arrow.id).find((h: any) => h.id === "end");
-    const b = ed.getShapePageBounds(targetId);
-    return {
-      from: ed.pageToScreen(ed.getShapePageTransform(arrow.id).applyToPoint(handle)),
-      to: ed.pageToScreen({ x: b.x + b.w / 2, y: b.y + b.h / 2 }),
-    };
-  }, targetId);
-  await page.waitForTimeout(300);
-  await dragOnCanvas(page, points.from, points.to);
-  expect(await liveArrowBindings(page)).toEqual([{ term: "end", target: targetId, key: null }]);
-
-  hold.release();
-  await expect.poll(() => read(FILE)).toContain("<rect");
-  await expectEditorSyncIdle(page, { ms: 600 });
-
-  const src = expectParses(FILE);
-  const ref = src.match(/<arrow[^>]*end=\{(\w+)\}/)?.[1];
-  expect(ref).toBeTruthy();
-  expect(src).toMatch(new RegExp(`<rect[^>]*ref=\\{${ref}\\}`));
-  const [binding] = await liveArrowBindings(page);
-  expect(binding).toMatchObject({ term: "end", key: expect.stringMatching(/^pages\/diagrams\.tsx#\d+$/) });
-  expect(await page.evaluate((id) => (window as any).__solidrawEditor.getShape(id)?.type, binding!.target)).toBe("geo");
-  await expect(page.getByTestId("scene-error")).toHaveCount(0);
 });

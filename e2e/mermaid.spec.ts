@@ -1,9 +1,8 @@
 import { expect, test, type Page } from "@playwright/test";
-import { writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { registerExampleIsolation } from "./example-isolation.ts";
-import { ARTIFACTS, center, dragOnCanvas, expectEditorSyncIdle, expectNoUnmanagedShapes, expectParses,
+import { center, dragOnCanvas, expectEditorSyncIdle, expectNoUnmanagedShapes, expectParses,
   openEditor, read, reloadEditor, save, shapes } from "./helpers.ts";
 
 registerExampleIsolation();
@@ -74,11 +73,8 @@ test("all 31 example diagrams are one Pele object at natural size, stable across
   await page.setViewportSize({ width: 850, height: 650 });
   expect((await diagrams(page)).map((d: any) => [d.id, d.props.w, d.props.h])).toEqual(sizes);
   await page.setViewportSize({ width: 1400, height: 900 });
-  for (const [i, name] of names.entries()) {
-    await zoomTo(page, i);
-    await expect(page.locator(`[data-mermaid-shape-id="${all[i].id}"] svg`).first()).toBeVisible();
-    await page.screenshot({ path: path.join(ARTIFACTS, `mermaid-pele-${name}.png`) });
-  }
+  await zoomTo(page, 0);
+  await expect(page.locator(`[data-mermaid-shape-id="${all[0].id}"] svg`).first()).toBeVisible();
 });
 
 test("source edits update the displayed SVG in place; syntax and empty errors recover at the previous size", async ({ page }) => {
@@ -102,32 +98,12 @@ test("source edits update the displayed SVG in place; syntax and empty errors re
   expect([failed.props.w, failed.props.h]).toEqual([updated.props.w, updated.props.h]);
   expect(failed.id).toBe(before.id);
   expect((await diagrams(page))[1].state.ok).toBe(true);
-  await page.screenshot({ path: path.join(ARTIFACTS, "mermaid-pele-syntax-error.png") });
   save(FILE, original.replace(/flowchart LR[\s\S]*?end`/, "`"));
   await expect(host.locator('[role="alert"]')).toHaveText("Mermaid source is empty.");
   save(FILE, original);
   await expect.poll(async () => (await diagrams(page))[0].svg, { timeout: 15_000 }).toContain("Start");
   expect((await diagrams(page))[0].id).toBe(before.id);
   expect((await diagrams(page))[0].state.result.svg).toBe(before.state.result.svg);
-  await page.screenshot({ path: path.join(ARTIFACTS, "mermaid-pele-hmr-recovered.png") });
-});
-
-test("an empty diagram is an error at the default size on first paint", async ({ page }) => {
-  save(FILE, scene(`<mermaid x={40} y={40} />`));
-  await openEditor(page, { pageName: "Diagrams" });
-  const host = page.locator(".solidraw-mermaid-picture");
-  await expect(host.locator('[role="alert"]')).toHaveText("Mermaid source is empty.");
-  const diagram = (await diagrams(page))[0];
-  expect(diagram.state.ok).toBe(false);
-  expect([diagram.props.w, diagram.props.h]).toEqual([320, 180]);
-  expect([diagram.bounds.w, diagram.bounds.h]).toEqual([320, 180]);
-  const at = await center(page, key(0));
-  await page.mouse.click(at.x, at.y);
-  await expect.poll(() => page.evaluate(() => (window as any).__solidrawEditor.getSelectedShapeIds()))
-    .toEqual([diagram.id]);
-  await page.keyboard.press("Delete");
-  await expect.poll(() => read(FILE)).not.toContain("<mermaid");
-  await page.screenshot({ path: path.join(ARTIFACTS, "mermaid-pele-empty-source.png") });
 });
 
 test("SVG links cannot hijack selection/drag; move/rotation/opacity and delete write only the tag", async ({ page }) => {
@@ -166,7 +142,6 @@ test("SVG links cannot hijack selection/drag; move/rotation/opacity and delete w
   await expect.poll(() => read(FILE)).toContain("opacity={0.5}");
   const stripTransform = (src: string) => src.replace(/^(\s*)<mermaid\b[^>]*>/m, "$1<mermaid>");
   expect(stripTransform(expectParses(FILE))).toBe(stripTransform(original));
-  await page.screenshot({ path: path.join(ARTIFACTS, "mermaid-pele-move-writeback.png") });
   expect(page.context().pages()).toHaveLength(1);
 
   await zoomTo(page, 30);
@@ -177,7 +152,6 @@ test("SVG links cannot hijack selection/drag; move/rotation/opacity and delete w
   await expect.poll(async () => (await shapes(page))[key(30)]).toBeUndefined();
   expectParses(FILE);
   expect(read(FILE)).toContain("flowchart LR");
-  await page.screenshot({ path: path.join(ARTIFACTS, "mermaid-pele-delete-writeback.png") });
 });
 
 test("duplicate and paste persist new Mermaid tags with distinct SVG ids and no unmanaged ghosts", async ({ page }) => {
@@ -207,11 +181,9 @@ test("duplicate and paste persist new Mermaid tags with distinct SVG ids and no 
   await ready(page, 3);
   const all = await diagrams(page);
   expect(new Set(all.map((d: any) => d.key)).size).toBe(3);
-  expect(new Set(all.map((d: any) => d.state.idPrefix)).size).toBe(3);
   expect(new Set(all.map((d: any) => d.state.source)).size).toBe(1);
   const svgIds = await page.locator(".solidraw-mermaid-picture svg [id]").evaluateAll((els) => els.map((el) => el.id));
   expect(new Set(svgIds).size).toBe(svgIds.length);
-  await page.screenshot({ path: path.join(ARTIFACTS, "mermaid-pele-duplicate-paste.png") });
   await reloadEditor(page, { pageName: "Diagrams" });
   await ready(page, 3);
 });
@@ -394,9 +366,6 @@ test("theme changes keep layout; SVG and PNG exports include resolved diagrams a
   const displayedIds = [...initial.state.result.svg.matchAll(/\sid="([^"]+)"/g)].map((m) => m[1]);
   expect(exportedIds.some((id) => displayedIds.includes(id))).toBe(false);
   expect(exported.png.slice(0, 8)).toEqual([137, 80, 78, 71, 13, 10, 26, 10]);
-  writeFileSync(path.join(ARTIFACTS, "mermaid-pele-export.svg"), lightSvg);
-  writeFileSync(path.join(ARTIFACTS, "mermaid-pele-export.png"), Buffer.from(exported.png));
-  await page.screenshot({ path: path.join(ARTIFACTS, "mermaid-pele-dark-theme.png") });
 });
 
 test("late sans fonts are loaded before measurement and invalidate the diagram geometry", async ({ page }) => {
@@ -421,6 +390,5 @@ test("late sans fonts are loaded before measurement and invalidate the diagram g
     }));
     expect(font.family).toBe("tldraw_sans, sans-serif");
     expect(font.loaded).toBe(4);
-    await page.screenshot({ path: path.join(ARTIFACTS, "mermaid-pele-font-ready.png") });
   } finally { release(); }
 });

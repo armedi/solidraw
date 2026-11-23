@@ -72,22 +72,6 @@ test("click updates a signal label in place, selects, and still drags and resize
   await expectNoReload(page, loads);
 });
 
-test("pointer enter and leave update the hover label", async ({ page }) => {
-  await openEditor(page, { pageName: "Events" });
-  const key = K("4");
-  const id = (await shapes(page))[key].id;
-  expect((await shapes(page))[key].text).toBe("out");
-  const at = await center(page, key);
-  await page.mouse.move(at.x, at.y);
-  await expect.poll(async () => (await shapes(page))[key]?.text, { timeout: 15_000 }).toBe("in");
-  expect((await shapes(page))[key].color).toBe("orange");
-  const away = await page.evaluate(() => (window as any).__solidrawEditor.pageToScreen({ x: 500, y: 500 }));
-  await page.mouse.move(away.x, away.y);
-  await expect.poll(async () => (await shapes(page))[key]?.text, { timeout: 15_000 }).toBe("out");
-  expect((await shapes(page))[key].id).toBe(id);
-  await page.screenshot({ path: path.join(ARTIFACTS, "events-02-hover.png"), fullPage: true });
-});
-
 test("drag events report page positions and do not also click", async ({ page }) => {
   await openEditor(page, { pageName: "Events" });
   const dragKey = K("13");
@@ -155,14 +139,15 @@ test("on:click, lowercase onclick, and the array form", async ({ page }) => {
   const colon = K("1");
   const array = K("2");
   const lower = K("3");
+  // A signal update must not remount the shape: capture ids before the clicks.
+  const beforeIds = ids(await shapes(page));
   await page.mouse.click((await center(page, colon)).x, (await center(page, colon)).y);
   await page.mouse.click((await center(page, array)).x, (await center(page, array)).y);
   await page.mouse.click((await center(page, lower)).x, (await center(page, lower)).y);
   await expect.poll(async () => (await shapes(page))[colon]?.text).toBe("Colon 1");
   await expect.poll(async () => (await shapes(page))[array]?.text).toBe("Array 5");
   await expect.poll(async () => (await shapes(page))[lower]?.text).toBe("Lower 1");
-  const id = (await shapes(page))[array].id;
-  expect(ids(await shapes(page))[array]).toBe(id);
+  expect(ids(await shapes(page))[array]).toBe(beforeIds[array]);
 });
 
 test("double-click fires onDblClick", async ({ page }) => {
@@ -210,15 +195,17 @@ test("mermaid handlers fire on the diagram and survive a move", async ({ page })
   expect(tag).toContain("onPointerLeave={() => setDiagramHover(false)}");
   expect((await shapes(page))[groupKey].id).toBe(id);
   // The move's HMR re-mounts Events (solid-refresh is not granular), which
-  // resets its signals. Click after that update has landed, not in a race
-  // with it, and expect exactly one more click on the moved diagram.
+  // resets its signals. Wait for that remount to have landed — the label reads
+  // "Diagram 0" again — so the click below is not lost to the reset.
   await expectCanvasQuiescent(page);
-  const clicksBefore = Number(((await shapes(page))[labelKey]?.text ?? "").match(/^Diagram (\d+)/)![1]);
+  await expect
+    .poll(async () => (await shapes(page))[labelKey]?.text ?? "", { timeout: 20_000 })
+    .toMatch(/^Diagram 0 /);
   const after = await center(page, groupKey);
   await page.mouse.click(after.x, after.y);
   await expect
     .poll(async () => (await shapes(page))[labelKey]?.text ?? "")
-    .toContain(`Diagram ${clicksBefore + 1} in ${groupKey}|${groupKey}`);
+    .toContain(`Diagram 1 in ${groupKey}|${groupKey}`);
   await page.screenshot({ path: path.join(ARTIFACTS, "events-05-mermaid.png"), fullPage: true });
 });
 

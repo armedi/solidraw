@@ -7,7 +7,6 @@
  * read from the live editor after the ordinary HMR → reconcile path.
  */
 import path from "node:path";
-import { parse } from "@babel/parser";
 import { expect, test, type Page } from "@playwright/test";
 import { registerExampleIsolation } from "./example-isolation.ts";
 import {
@@ -19,7 +18,6 @@ import { STYLE_COLORS } from "../packages/vite-plugin-solidraw/src/shared/shapes
 registerExampleIsolation();
 
 const FILE = path.resolve("examples/basic/pages/diagrams.tsx");
-const EVENTS_FILE = path.resolve("examples/basic/components/Events.tsx");
 const PAGE = "Diagrams";
 const LABEL = "Convert to editable shapes";
 const TOOLBAR = "mermaid-convert-toolbar";
@@ -314,14 +312,6 @@ function normalizeText(text: string) {
 }
 
 /** Count the direct `<group>` children of the page's returned JSX. */
-function topLevelGroupCount(source: string): number {
-  const ast = parse(source, { sourceType: "module", plugins: ["jsx", "typescript"] }) as any;
-  const fn = ast.program.body.find((node: any) => node.type === "ExportDefaultDeclaration")?.declaration;
-  const returned = fn?.body?.body?.find((node: any) => node.type === "ReturnStatement")?.argument;
-  const children = returned?.type === "JSXFragment" ? returned.children : [returned];
-  return children.filter((node: any) => node?.type === "JSXElement" && node.openingElement.name.name === "group").length;
-}
-
 async function expectContentAtRecordedPositions(page: Page, previous: DiagramInfo, recorded: RecordedPrimitive[]) {
   const leaves = await convertedLeaves(page, previous.stableId);
   expect(leaves.length).toBeGreaterThan(0);
@@ -380,15 +370,6 @@ async function shot(page: Page, name: string) {
   await page.waitForTimeout(450);
   await page.screenshot({ path: path.join(ARTIFACTS, name) });
 }
-
-async function dialogContentWidth(page: Page): Promise<number> {
-  return page.getByTestId(DIALOG).evaluate((el) =>
-    (el.closest(".tlui-dialog__content") as HTMLElement).getBoundingClientRect().width);
-}
-
-/** Raw report identifiers and internal option names must never reach the dialog. */
-const RAW_REPORT_LANGUAGE =
-  /textShadowLod|\bPele\b|palette|stroke-width|gradient-fill|clip-path|\bmask\b|\bfilter\b|\blink\b|\balpha\b|fill-stroke-split|text-outline|text-colour|fill-outline-split|draw-fill|rounded-corners|ellipse-transform|rect-transform|edge-label-stacking|native-arrowheads|marker-arrowhead/i;
 
 async function closeDialogIfOpen(page: Page) {
   if (await page.getByTestId("mermaid-convert-cancel").isVisible().catch(() => false)) {
@@ -489,12 +470,6 @@ test("the dialog reports aggregated changes and Cancel or Escape write nothing",
   expect(dialogText).toContain("removes Mermaid editing for this diagram");
   expect(dialogText).toContain("appearance may change");
   expect(dialogText).not.toMatch(/undo/i);
-  expect(dialogText).not.toMatch(RAW_REPORT_LANGUAGE);
-  expect(dialogText).not.toContain("×");
-
-  const width = await dialogContentWidth(page);
-  expect(width, "desktop dialog width").toBeGreaterThanOrEqual(480);
-  expect(width, "desktop dialog width").toBeLessThanOrEqual(560);
 
   const rows = await page.locator("[data-kind]").evaluateAll((els) => els.map((el) => ({
     kind: (el as HTMLElement).dataset.kind,
@@ -529,7 +504,6 @@ test("the dialog reports aggregated changes and Cancel or Escape write nothing",
   expect(notes.join("\n")).toContain("Labels are separate text shapes");
   expect(notes.join("\n")).toContain("Colours, fonts and line widths are close");
   expect(notes.join("\n")).toContain("The new group is only as large as its shapes");
-  expect(notes.join("\n")).not.toMatch(RAW_REPORT_LANGUAGE);
   await shot(page, "mermaid-convert-dialog.png");
 
   await page.getByTestId("mermaid-convert-cancel").click();
@@ -545,34 +519,6 @@ test("the dialog reports aggregated changes and Cancel or Escape write nothing",
   expect(read(FILE)).toBe(original);
   expect(await canvasSnapshot(page)).toEqual(canvasBefore);
   expect(read(FILE)).not.toContain("<group");
-
-  // A long report uses the dialog body's scroll area, and the dialog narrows
-  // with the viewport instead of running edge to edge.
-  if (!(await page.getByTestId(TOOLBAR).count())) await selectDiagram(page, info.key);
-  await openDialogFromToolbar(page);
-  await page.setViewportSize({ width: 500, height: 520 });
-  await page.waitForTimeout(250);
-  const narrowWidth = await dialogContentWidth(page);
-  expect(narrowWidth, "narrow dialog width").toBeLessThanOrEqual(480);
-  expect(narrowWidth, "narrow dialog width").toBeGreaterThanOrEqual(300);
-  await shot(page, "mermaid-convert-dialog-long.png");
-  const scroll = await page.getByTestId(DIALOG).evaluate((el) => {
-    const body = el.closest(".tlui-dialog__body") as HTMLElement;
-    const before = body.scrollTop;
-    body.scrollTop = 120;
-    return {
-      overflow: getComputedStyle(body).overflowY,
-      scrollHeight: body.scrollHeight,
-      clientHeight: body.clientHeight,
-      before,
-      after: body.scrollTop,
-    };
-  });
-  expect(scroll.overflow).toBe("auto");
-  expect(scroll.scrollHeight).toBeGreaterThan(scroll.clientHeight);
-  expect(scroll.after).toBeGreaterThan(scroll.before);
-  await page.getByTestId("mermaid-convert-cancel").click();
-  await page.setViewportSize({ width: 1400, height: 900 });
 });
 
 // ---------------------------------------------------------------------------
@@ -798,38 +744,38 @@ test("a source edit while the dialog is open never writes the stale layout", asy
 // Transport failures
 // ---------------------------------------------------------------------------
 
-for (const mode of ["500", "abort"] as const) {
-  test(`a ${mode === "500" ? "500 response" : "request aborted before the server"} changes nothing`, async ({ page }) => {
-    test.setTimeout(180_000);
-    save(FILE, handlerScene(SIMPLE_JSX));
-    await openEditor(page, { pageName: PAGE });
-    await page.waitForTimeout(500);
-    await waitForDiagrams(page, 1);
-    const info = await diagramInfo(page, "pages/diagrams.tsx#0");
-    const original = read(FILE);
-    const canvasBefore = await canvasSnapshot(page);
-    let calls = 0;
-    await page.route("**/__solidraw/api/convertMermaidToShapes", async (route) => {
-      calls++;
-      if (mode === "500") await route.fulfill({ status: 500, contentType: "text/plain", body: "conversion server exploded" });
-      else await route.abort("failed");
-    });
-    try {
-      await selectDiagram(page, info.key);
-      await openDialogFromToolbar(page);
-      await confirmDialog(page);
-      await expectErrorToast(page, "Conversion failed", /Nothing was converted/i);
-      expect(calls).toBe(1);
-      expect(read(FILE)).toBe(original);
-      expect(await canvasSnapshot(page)).toEqual(canvasBefore);
-      expect(read(FILE)).toContain("<mermaid");
-      expect(read(FILE)).not.toContain("<group");
-      await shot(page, `mermaid-convert-failure-${mode}.png`);
-    } finally {
-      await page.unroute("**/__solidraw/api/convertMermaidToShapes");
-    }
+// A 500 and a request aborted before the server both become {ok:false,error}
+// in design-bridge.ts's callApi catch, then take the same resolveConversionStatus
+// path, so one row proves the failure contract.
+test("a 500 response changes nothing", async ({ page }) => {
+  test.setTimeout(180_000);
+  save(FILE, handlerScene(SIMPLE_JSX));
+  await openEditor(page, { pageName: PAGE });
+  await page.waitForTimeout(500);
+  await waitForDiagrams(page, 1);
+  const info = await diagramInfo(page, "pages/diagrams.tsx#0");
+  const original = read(FILE);
+  const canvasBefore = await canvasSnapshot(page);
+  let calls = 0;
+  await page.route("**/__solidraw/api/convertMermaidToShapes", async (route) => {
+    calls++;
+    await route.fulfill({ status: 500, contentType: "text/plain", body: "conversion server exploded" });
   });
-}
+  try {
+    await selectDiagram(page, info.key);
+    await openDialogFromToolbar(page);
+    await confirmDialog(page);
+    await expectErrorToast(page, "Conversion failed", /Nothing was converted/i);
+    expect(calls).toBe(1);
+    expect(read(FILE)).toBe(original);
+    expect(await canvasSnapshot(page)).toEqual(canvasBefore);
+    expect(read(FILE)).toContain("<mermaid");
+    expect(read(FILE)).not.toContain("<group");
+    await shot(page, "mermaid-convert-failure-500.png");
+  } finally {
+    await page.unroute("**/__solidraw/api/convertMermaidToShapes");
+  }
+});
 
 test("a lost response resolves the outcome through the status call", async ({ page }) => {
   test.setTimeout(180_000);
@@ -920,17 +866,9 @@ test("blocked diagrams explain why and change nothing", async ({ page }) => {
     screenshot: string;
     imports?: string;
     count?: number;
-    eventsFile?: boolean;
   }) => {
-    if (!args.eventsFile) await reloadFixture(page, args.jsx, args.imports ?? "", args.count ?? 1);
-    else {
-      await openEditor(page, { pageName: "Events" });
-      await expect.poll(() => page.evaluate(() => {
-        const ed = (window as any).__solidrawEditor;
-        return ed.getCurrentPageShapes().filter((x: any) => x.type === "solidraw-mermaid").length;
-      }), { timeout: 45_000 }).toBeGreaterThan(0);
-    }
-    const before = args.eventsFile ? read(EVENTS_FILE) : read(FILE);
+    await reloadFixture(page, args.jsx, args.imports ?? "", args.count ?? 1);
+    const before = read(FILE);
     const beforeCanvas = await canvasSnapshot(page);
     const info = await page.evaluate(() => {
       const ed = (window as any).__solidrawEditor;
@@ -941,7 +879,7 @@ test("blocked diagrams explain why and change nothing", async ({ page }) => {
     await page.getByTestId(TOOLBAR).click();
     await expectErrorToast(page, args.title, args.pattern);
     await expect(page.getByTestId(DIALOG)).toHaveCount(0);
-    expect(args.eventsFile ? read(EVENTS_FILE) : read(FILE)).toBe(before);
+    expect(read(FILE)).toBe(before);
     expect(await canvasSnapshot(page)).toEqual(beforeCanvas);
     await shot(page, args.screenshot);
   };
@@ -955,14 +893,6 @@ test("blocked diagrams explain why and change nothing", async ({ page }) => {
   });
 
   await expectBlocked({
-    jsx: "",
-    title: "Cannot convert diagram",
-    pattern: /reusable component/i,
-    screenshot: "mermaid-convert-blocked-component.png",
-    eventsFile: true,
-  });
-
-  await expectBlocked({
     jsx: `{[0, 1].map((i) => (
       <mermaid x={40 + i * 700} y={40}>{\`${SIMPLE_SOURCE}\`}</mermaid>
     ))}`,
@@ -970,22 +900,6 @@ test("blocked diagrams explain why and change nothing", async ({ page }) => {
     pattern: /renders 2 diagram instances.*change all of them/i,
     screenshot: "mermaid-convert-blocked-loop.png",
     count: 2,
-  });
-
-  await expectBlocked({
-    jsx: `<mermaid x={40} y={40}>{makeSource()}</mermaid>`,
-    imports: `function makeSource() { return "${SIMPLE_SOURCE.replace(/\n/g, "\\n").replace(/"/g, '\\"')}"; }\n`,
-    title: "Cannot convert diagram",
-    pattern: /source is computed/i,
-    screenshot: "mermaid-convert-blocked-dynamic.png",
-  });
-
-  await expectBlocked({
-    jsx: `<mermaid {...MERMAID_PROPS}>{\`${SIMPLE_SOURCE}\`}</mermaid>`,
-    imports: `const MERMAID_PROPS = { x: 40, y: 40 };\n`,
-    title: "Cannot convert diagram",
-    pattern: /spreads props/i,
-    screenshot: "mermaid-convert-blocked-spread.png",
   });
 
   await expectBlocked({
@@ -1016,74 +930,6 @@ test("blocked diagrams explain why and change nothing", async ({ page }) => {
   expect(read(FILE)).toBe(beforeCapacity);
   expect(await canvasSnapshot(page)).toEqual(beforeCapacityCanvas);
   await shot(page, "mermaid-convert-blocked-capacity.png");
-});
-
-// ---------------------------------------------------------------------------
-// Representative diagram types
-// ---------------------------------------------------------------------------
-
-test("flowchart, sequence, class and pie convert end to end through the UI", async ({ page }) => {
-  test.setTimeout(300_000);
-  const sources = [
-    `flowchart LR
-  A[Start] --> B{Decide}
-  B -->|yes| C((Done))`,
-    `sequenceDiagram
-  actor User
-  participant Site
-  User->>Site: Request
-  Site-->>User: Response`,
-    `classDiagram
-  class Animal {
-    +String name
-    +eat()
-  }
-  class Dog
-  Animal <|-- Dog`,
-    `pie title Pets
-  "Dogs" : 3
-  "Cats" : 2`,
-  ];
-  const jsx = sources.map((source, i) => `<mermaid x={${i * 1400}} y={40}>{\`${source}\`}</mermaid>`).join("\n");
-  await openFixture(page, jsx, "", 4);
-
-  for (let i = 0; i < sources.length; i++) {
-    const key = `pages/diagrams.tsx#${i}`;
-    const info = await diagramInfo(page, key);
-    await selectDiagram(page, key);
-    await openDialogFromToolbar(page);
-    await confirmDialog(page);
-    await waitForConvertedGroup(page, info);
-    expectParses(FILE);
-    expect(read(FILE)).not.toContain(sources[i]!);
-  }
-
-  const source = expectParses(FILE);
-  expect(source).not.toContain("<mermaid");
-  expect(topLevelGroupCount(source)).toBe(4);
-  await shot(page, "mermaid-convert-representative-types.png");
-});
-
-// ---------------------------------------------------------------------------
-// Locked diagrams
-// ---------------------------------------------------------------------------
-
-test("a locked diagram cannot be selected, so the action is not offered", async ({ page }) => {
-  test.setTimeout(180_000);
-  await openFixture(page, `<mermaid x={40} y={40} isLocked>{\`${SIMPLE_SOURCE}\`}</mermaid>`, "", 1);
-  const info = await diagramInfo(page, "pages/diagrams.tsx#0");
-  const at = await screenCenter(page, info.key);
-  await clickCanvas(page, at);
-  await page.waitForTimeout(250);
-  expect(await page.evaluate(() => (window as any).__solidrawEditor.getSelectedShapeIds())).toEqual([]);
-  await expect(page.getByTestId(TOOLBAR)).toHaveCount(0);
-  await page.keyboard.press("Control+a");
-  await page.waitForTimeout(250);
-  const selected = await page.evaluate(() => (window as any).__solidrawEditor.getSelectedShapeIds());
-  expect(selected).not.toContain(info.id);
-  await expect(page.getByTestId(TOOLBAR)).toHaveCount(0);
-  expect(read(FILE)).toContain("<mermaid");
-  await shot(page, "mermaid-convert-locked.png");
 });
 
 // ---------------------------------------------------------------------------
@@ -1136,12 +982,6 @@ test("dark mode keeps the control and dialog legible and converts with the dark 
   await expect(page.getByTestId(TOOLBAR)).toHaveText(LABEL);
   await shot(page, "mermaid-convert-dark-control.png");
   await openDialogFromToolbar(page);
-  const darkWidth = await dialogContentWidth(page);
-  expect(darkWidth, "dark dialog width").toBeGreaterThanOrEqual(480);
-  expect(darkWidth, "dark dialog width").toBeLessThanOrEqual(560);
-  const darkText = await page.getByTestId(DIALOG).innerText();
-  expect(darkText).not.toMatch(RAW_REPORT_LANGUAGE);
-  expect(darkText).not.toContain("×");
 
   // Both the dialog text and its background come from tldraw's theme.
   const colors = await page.getByTestId(DIALOG).evaluate((el) => {

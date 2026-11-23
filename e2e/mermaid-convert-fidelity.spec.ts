@@ -1088,39 +1088,38 @@ async function convertAndVerify(page: Page, name: string, source: string): Promi
   row.strokeSummary = (converted.report.strokes ?? []).map((s: any) => `${s.kind}:${s.sourceWidth}->${s.renderedWidth}(${s.count})`).join(",");
   expect(row.sourceBytes, `${name} source size`).toBeLessThan(1024 * 1024);
 
-  // HMR/reconcile must not re-route an unbound arrow.
-  const arrowBefore = await page.evaluate(() => {
-    const ed = (window as any).__solidrawEditor;
-    return ed.getCurrentPageShapes().filter((s: any) => s.type === "arrow")
-      .map((s: any) => ({ id: s.id, x: s.x, y: s.y, rotation: s.rotation, start: s.props.start, end: s.props.end, bend: s.props.bend, bindings: ed.getBindingsFromShape(s.id, "arrow").length }));
-  });
-  save(FILE, read(FILE) + "\n// hmr touch after conversion\n");
-  await expectEditorSyncIdle(page, { timeout: 60_000, ms: 600 });
-  const arrowAfter = await page.evaluate(() => {
-    const ed = (window as any).__solidrawEditor;
-    return ed.getCurrentPageShapes().filter((s: any) => s.type === "arrow")
-      .map((s: any) => ({ id: s.id, x: s.x, y: s.y, rotation: s.rotation, start: s.props.start, end: s.props.end, bend: s.props.bend, bindings: ed.getBindingsFromShape(s.id, "arrow").length }));
-  });
-  expect(arrowAfter).toEqual(arrowBefore);
-  expect(arrowAfter.every((a: any) => a.bindings === 0)).toBe(true);
+  // HMR/reconcile must not re-route an unbound arrow. One conversion is enough
+  // to prove it; the richest row (flowchart-custom) carries it.
+  if (name === "flowchart-custom") {
+    const arrowState = () => page.evaluate(() => {
+      const ed = (window as any).__solidrawEditor;
+      return ed.getCurrentPageShapes().filter((s: any) => s.type === "arrow")
+        .map((s: any) => ({ id: s.id, x: s.x, y: s.y, rotation: s.rotation, start: s.props.start, end: s.props.end, bend: s.props.bend, bindings: ed.getBindingsFromShape(s.id, "arrow").length }));
+    });
+    const arrowBefore = await arrowState();
+    save(FILE, read(FILE) + "\n// hmr touch after conversion\n");
+    await expectEditorSyncIdle(page, { timeout: 60_000, ms: 600 });
+    const arrowAfter = await arrowState();
+    expect(arrowAfter).toEqual(arrowBefore);
+    expect(arrowAfter.every((a: any) => a.bindings === 0)).toBe(true);
+  }
 
   console.log("CONVERT_ROW " + JSON.stringify(row));
   return row;
 }
 
+// One row per distinct converter primitive family. Families that only reuse
+// primitives another row already covers (state = flowchart boxes/arrows,
+// mindmap/gitgraph = lines/arcs/circles, sankey = pie's closed fills,
+// xychart = gantt's rects/lines) are covered by the breadth smoke below, which
+// converts every diagram in the example page and checks accounting.
 const REPRESENTATIVES: Array<{ name: string; source?: string; pick?: string }> = [
   { name: "flowchart-custom", source: CUSTOM_FLOWCHART },
-  { name: "flowchart-example", pick: "flowchart LR" },
   { name: "sequence", pick: "sequenceDiagram" },
   { name: "class", pick: "classDiagram" },
-  { name: "state", pick: "stateDiagram-v2" },
   { name: "er", pick: "erDiagram" },
   { name: "gantt", pick: "gantt" },
   { name: "pie", pick: "pie showData" },
-  { name: "mindmap", pick: "mindmap" },
-  { name: "gitgraph", pick: "gitGraph" },
-  { name: "sankey", pick: "sankey" },
-  { name: "xychart", pick: "xychart" },
 ];
 
 for (const rep of REPRESENTATIVES) {

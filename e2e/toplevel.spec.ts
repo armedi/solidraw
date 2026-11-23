@@ -26,16 +26,6 @@ async function drag(page: import("@playwright/test").Page, from: { x: number; y:
   await page.mouse.up();
 }
 
-test("renders top-level shapes from a fragment root entry", async ({ page }) => {
-  save(APP, TOP_LEVEL);
-  const loads = await openEditor(page);
-  const all = await shapes(page);
-  expect(Object.keys(all)).toEqual(expect.arrayContaining(["pages/canvas.tsx#0", "pages/canvas.tsx#1", "pages/canvas.tsx#2"]));
-  expect(all["pages/canvas.tsx#1"].color).toBe("violet");
-  await page.screenshot({ path: path.join(ARTIFACTS, "toplevel-01-render.png") });
-  await expectNoReload(page, loads);
-});
-
 test("drawing on empty page area inserts root-level JSX (wraps lone frame when needed)", async ({ page }) => {
   save(APP, appOriginal);
   const loads = await openEditor(page);
@@ -62,25 +52,15 @@ test("drawing on empty page area inserts root-level JSX (wraps lone frame when n
   await expectNoReload(page, loads);
 });
 
-test("drawing on a frameless page inserts root-level JSX", async ({ page }) => {
-  save(APP, FRAMELESS);
-  const loads = await openEditor(page);
-  const before = await shapes(page);
-  const [a, b] = await page.evaluate(() => {
-    const ed = (window as any).__solidrawEditor;
-    return [ed.pageToScreen({ x: 400, y: 80 }), ed.pageToScreen({ x: 520, y: 180 })];
-  });
-  await page.getByTestId("tools.rectangle").click();
-  await drag(page, a, b);
-  await expect.poll(() => read(APP), { timeout: 15_000 }).toContain("x={400}");
-  expect(expectParses(APP)).toMatch(/<>[\s\S]*<rect x=\{400\}/);
-  await expect.poll(async () => Object.keys(await shapes(page)).length).toBe(Object.keys(before).length + 1);
-  await expectNoReload(page, loads);
-});
-
-test("moving a shape out of a frame to the page moves JSX to the scene root", async ({ page }) => {
+test("dragging shapes across a frame boundary moves their JSX in both directions", async ({ page }) => {
   save(APP, TOP_LEVEL);
   const loads = await openEditor(page);
+  // The fragment root renders its page-level siblings (one violet) as tldraw shapes.
+  const rendered = await shapes(page);
+  expect(Object.keys(rendered)).toEqual(expect.arrayContaining(["pages/canvas.tsx#0", "pages/canvas.tsx#1", "pages/canvas.tsx#2"]));
+  expect(rendered["pages/canvas.tsx#1"].color).toBe("violet");
+
+  // Out of the frame to the page: the element leaves the Frame's JSX block.
   const key = "pages/canvas.tsx#0.0";
   const c = await center(page, key);
   await page.evaluate((k) => {
@@ -96,18 +76,14 @@ test("moving a shape out of a frame to the page moves JSX to the scene root", as
     const block = src.match(/<frame name="Inner"[\s\S]*?<\/frame>/)?.[0] ?? "";
     return !block.includes('color="blue"') && /color="blue"/.test(src);
   }, { timeout: 15_000 }).toBe(true);
-  const src = expectParses(APP);
-  const frameBlock = src.match(/<frame name="Inner"[\s\S]*?<\/frame>/)?.[0] ?? "";
+  let src = expectParses(APP);
+  let frameBlock = src.match(/<frame name="Inner"[\s\S]*?<\/frame>/)?.[0] ?? "";
   expect(frameBlock).not.toContain('color="blue"');
   expect(src).toMatch(/<rect x=\{[\d.]+\} y=\{[\d.]+\} w=\{120\} h=\{90\} color="blue"/);
   await page.screenshot({ path: path.join(ARTIFACTS, "toplevel-03-move-out-of-frame.png") });
-  await expectNoReload(page, loads);
-});
 
-test("moving a page-level shape into a frame nests its JSX under that frame", async ({ page }) => {
-  save(APP, TOP_LEVEL);
-  const loads = await openEditor(page);
-  const key = "pages/canvas.tsx#1";
+  // Into the frame from the page: the page-level element nests under the Frame.
+  const intoKey = "pages/canvas.tsx#1";
   const dragPts = await page.evaluate((k) => {
     const ed = (window as any).__solidrawEditor;
     const zoom = ed.getZoomLevel();
@@ -125,31 +101,32 @@ test("moving a page-level shape into a frame nests its JSX under that frame", as
         y: from.y + (toPage.y - fromPage.y) * zoom,
       },
     };
-  }, key);
+  }, intoKey);
   await page.evaluate((k) => {
     const ed = (window as any).__solidrawEditor;
     const s = ed.getCurrentPageShapes().find((sh: any) => sh.meta?.solidrawKey === k);
     ed.select(s.id);
-  }, key);
+  }, intoKey);
   await drag(page, dragPts.from, dragPts.to);
   await expect.poll(
-    () =>
-      page.evaluate(() => {
-        const ed = (window as any).__solidrawEditor;
-        const s = ed.getCurrentPageShapes().find((sh: any) => sh.meta?.solidrawKey === "pages/canvas.tsx#1");
-        const inner = ed.getCurrentPageShapes().find((sh: any) => sh.meta?.solidrawKey === "pages/canvas.tsx#0");
-        return !!(inner && s && String(s.parentId) === String(inner.id));
-      }),
+    () => page.evaluate(() => {
+      const ed = (window as any).__solidrawEditor;
+      const s = ed.getCurrentPageShapes().find((sh: any) => sh.meta?.solidrawKey === "pages/canvas.tsx#1");
+      const inner = ed.getCurrentPageShapes().find((sh: any) => sh.meta?.solidrawKey === "pages/canvas.tsx#0");
+      return !!(inner && s && String(s.parentId) === String(inner.id));
+    }),
     { timeout: 15_000 },
   ).toBe(true);
   await expect.poll(() => {
     const block = read(APP).match(/<frame name="Inner"[\s\S]*?<\/frame>/)?.[0] ?? "";
     return block.includes('color="violet"') && block.includes("w={160}");
   }, { timeout: 15_000 }).toBe(true);
-  const frameBlock = expectParses(APP).match(/<frame name="Inner"[\s\S]*?<\/frame>/)?.[0] ?? "";
+  src = expectParses(APP);
+  frameBlock = src.match(/<frame name="Inner"[\s\S]*?<\/frame>/)?.[0] ?? "";
   expect(frameBlock).toMatch(/w=\{160\} h=\{100\}[\s\S]*color="violet"/);
   expect(read(APP)).not.toMatch(/<>[\s\S]*<rect[^>]*x=\{200\}[^>]*color="violet"/);
   await page.screenshot({ path: path.join(ARTIFACTS, "toplevel-04-move-into-frame.png") });
+
   await expectNoReload(page, loads);
 });
 

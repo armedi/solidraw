@@ -58,9 +58,9 @@ export async function applySourceBatch(batch: SourceBatch, signal?: AbortSignal)
   }
 }
 export type RemovedJsxElement = { text: string; parentStableId: string; index: number };
-export type { ConvertedNode, CheckMermaidResult, ConvertMermaidResult, MermaidHistoryResult, MermaidStatusResult } from "../server/convert-mermaid.ts";
+export type { ConvertedNode, CheckMermaidResult, ConvertMermaidResult, MermaidStatusResult } from "../server/convert-mermaid.ts";
 export type { BlockReason } from "../server/mermaid-eligibility.ts";
-import type { ConvertedNode, CheckMermaidResult, ConvertMermaidResult, MermaidHistoryResult, MermaidStatusResult } from "../server/convert-mermaid.ts";
+import type { ConvertedNode, CheckMermaidResult, ConvertMermaidResult, MermaidStatusResult } from "../server/convert-mermaid.ts";
 
 /** Synthetic stable id for the scene entry's JSX return root (see server/scene-root.ts). */
 export const SCENE_ROOT_STABLE_ID = "__root__";
@@ -131,14 +131,6 @@ export function convertMermaidToShapes(source: SolidrawSource, txId: string, exp
   return callApi<ConvertMermaidResult>("convertMermaidToShapes", { ...sourceArgs(source), txId, expectedSource, children });
 }
 
-export function undoMermaidConversion(txId: string) {
-  return callApi<MermaidHistoryResult>("undoMermaidConversion", { txId });
-}
-
-export function redoMermaidConversion(txId: string) {
-  return callApi<MermaidHistoryResult>("redoMermaidConversion", { txId });
-}
-
 export function mermaidConversionStatus(txId: string) {
   return callApi<MermaidStatusResult>("mermaidConversionStatus", { txId });
 }
@@ -180,10 +172,6 @@ export function wrapJsxChildrenInGroup(
     orderedChildStableIds,
     groupProps,
   });
-}
-
-export function unwrapJsxGroup(source: SolidrawSource) {
-  return callApi<StructureEditResult>("unwrapJsxGroup", sourceArgs(source));
 }
 
 export function richTextToPlain(richText: unknown): string {
