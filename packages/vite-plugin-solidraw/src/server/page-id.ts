@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 
 /** Embedded in each page module; survives renames and drives stable tldraw page ids. */
@@ -7,6 +7,16 @@ export const PAGE_ID_RE = /@solidraw-page-id\s+(\S+)/;
 export function readPageIdFromSource(source: string): string | null {
   const m = source.match(PAGE_ID_RE);
   return m?.[1] ?? null;
+}
+
+/**
+ * Deterministic page id for read-only discovery (export mode), used when a page
+ * file has no `@solidraw-page-id` comment. It is stable for a module path
+ * across runs and is never written to disk.
+ */
+export function inMemoryPageId(modulePath: string): string {
+  const digest = createHash("sha1").update(modulePath.replace(/\\/g, "/")).digest("hex").slice(0, 16);
+  return `solidraw-${digest}`;
 }
 
 export function mintPageId(): string {

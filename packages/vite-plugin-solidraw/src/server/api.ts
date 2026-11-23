@@ -25,6 +25,7 @@ import {
   readPagesManifest,
   renamePageModule,
   reorderPagesBySlug,
+  type PageIdPolicy,
 } from "./pages.ts";
 
 type Req = Record<string, any>;
@@ -33,6 +34,8 @@ export type ApiContext = {
   log: (msg: string) => void;
   onWrite?: (file: string) => void;
   pagesDir?: string;
+  /** How page discovery resolves missing `@solidraw-page-id` comments. */
+  pageIdPolicy?: PageIdPolicy;
 };
 
 /** Resolve a root-relative file from the client, refusing anything outside the root. */
@@ -167,7 +170,7 @@ export const api = {
     const pagesDir = ctx.pagesDir ?? "pages";
     return {
       ok: true as const,
-      pages: readPagesManifest(ctx.root, pagesDir, ctx.log),
+      pages: readPagesManifest(ctx.root, pagesDir, ctx.log, ctx.pageIdPolicy),
       orderLocked: isPagesOrderLocked(ctx.root, pagesDir, ctx.log),
     };
   },

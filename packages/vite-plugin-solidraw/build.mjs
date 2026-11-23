@@ -57,6 +57,15 @@ async function buildOnce() {
     jsxImportSource: "react",
     external: ["vite-plugin-solidraw/renderer"],
   });
+  await build({
+    ...common,
+    entryPoints: { "export-client": "src/export/index.tsx" },
+    outdir: "dist",
+    platform: "browser",
+    jsx: "automatic",
+    jsxImportSource: "react",
+    external: ["vite-plugin-solidraw/renderer"],
+  });
   buildUiFontAssets();
   execSync("tsc -p tsconfig.build.json", { stdio: "inherit" });
   console.log("built dist/");
@@ -85,7 +94,16 @@ async function buildWatch() {
     jsxImportSource: "react",
     external: ["vite-plugin-solidraw/renderer"],
   });
-  await Promise.all([ctxIndex.watch(), ctxRenderer.watch(), ctxClient.watch()]);
+  const ctxExportClient = await context({
+    ...common,
+    entryPoints: { "export-client": "src/export/index.tsx" },
+    outdir: "dist",
+    platform: "browser",
+    jsx: "automatic",
+    jsxImportSource: "react",
+    external: ["vite-plugin-solidraw/renderer"],
+  });
+  await Promise.all([ctxIndex.watch(), ctxRenderer.watch(), ctxClient.watch(), ctxExportClient.watch()]);
   console.log("watching dist/ (esbuild)…");
 }
 
