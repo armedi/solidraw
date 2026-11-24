@@ -321,15 +321,22 @@ if (import.meta.hot) {
 
         /**
          * Pre-transform every page module so the first `loadPageModule` import
-         * is warm. A page that appears while the client is running (an added
-         * file, or the target of a rename) has no `import.meta.hot.accept`
-         * boundary yet — the dev entry registers those from the page list it
-         * booted with — so warming it makes Vite fall back to a full reload.
-         * Leave new pages cold and let the client's first import fetch them.
+         * is warm. Only pages the client booted with have an
+         * `import.meta.hot.accept` boundary — the dev entry registers those
+         * once, from the page list it booted with — so a page that appears
+         * while the client is running (an added file, or the target of a
+         * rename) must stay cold. Warming it makes Vite fall back to a full
+         * reload, which throws the editor away mid-rename.
+         *
+         * The set only ever grows: one rename emits several watcher events
+         * (unlinkDir, addDir, add) and just the first sees the new slug as
+         * added, so recomputing it per event would warm the new module on the
+         * next event and reload.
          */
-        const warmPageModules = (skip = new Set<string>()) => {
+        const coldPageModules = new Set<string>();
+        const warmPageModules = () => {
           for (const p of discoverPages(root, pagesDir)) {
-            if (skip.has(p.modulePath)) continue;
+            if (coldPageModules.has(p.modulePath)) continue;
             const url = `/${p.modulePath}`;
             void s.transformRequest(url).catch(() => undefined);
           }
@@ -343,12 +350,13 @@ if (import.meta.hot) {
           if (!norm.startsWith(posix(pagesAbs) + "/") && norm !== posix(pagesAbs)) return;
           const prevSlugs = lastKnownPageSlugs;
           let nextSlugs: string[];
-          let addedModules: string[];
           try {
             refreshPageEntries();
             const nextPages = discoverPages(root, pagesDir, log);
             nextSlugs = nextPages.map((p) => p.slug);
-            addedModules = nextPages.filter((p) => !prevSlugs.includes(p.slug)).map((p) => p.modulePath);
+            for (const p of nextPages) {
+              if (!prevSlugs.includes(p.slug)) coldPageModules.add(p.modulePath);
+            }
           } catch (e) {
             log(`[solidraw] page scan failed: ${e instanceof Error ? e.message : String(e)}`);
             return;
@@ -359,7 +367,7 @@ if (import.meta.hot) {
             patchMetaForSlugRename(root, pagesDir, removed[0]!, added[0]!, log);
           }
           lastKnownPageSlugs = nextSlugs;
-          warmPageModules(new Set(addedModules));
+          warmPageModules();
           schedulePagesManifestBump();
         };
         s.watcher.on("add", onPagesFsChange);
