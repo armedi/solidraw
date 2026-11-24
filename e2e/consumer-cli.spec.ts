@@ -129,6 +129,13 @@ function topLevelModules(dir: string): string[] {
  * it. The package a `/node_modules/` path serves is the segment after the
  * last `/node_modules/`; only that segment decides.
  *
+ * A prebundled dep (`/.vite/deps/solid-js.js`, `node_modules/.vite/deps/…`,
+ * or the CLI's own cache dir `…/solidraw-vite/<hash>/deps/solid-js.js`) has no
+ * such segment and names the package in the file name instead. Those match
+ * here so the caller can collect and then reject them: `projectSolidPlugin`
+ * excludes solid-js from `optimizeDeps`, so a prebundled solid-js means that
+ * exclusion broke.
+ *
  * The pathname is parsed before it is decoded: decoding first would turn an
  * encoded `?` or `#` into a real delimiter and truncate the path.
  */
@@ -137,10 +144,10 @@ function loadsSolidJs(url: string): boolean {
   const pathname = decodeURIComponent(new URL(url).pathname);
   const marker = "/node_modules/";
   const at = pathname.lastIndexOf(marker);
-  // No package directory at all (a prebundled `/.vite/deps/solid-js.js` or a
-  // virtual id): nothing under /node_modules/ proves where it came from.
-  if (at === -1) return false;
-  return pathname.slice(at + marker.length).split("/")[0] === "solid-js";
+  let rest = at === -1 ? pathname : pathname.slice(at + marker.length);
+  if (rest.startsWith(".vite/deps/")) rest = rest.slice(".vite/deps/".length);
+  else if (at !== -1) return rest.split("/")[0] === "solid-js";
+  return /^(solid-js|solid_js)[\w.-]*\.js$/.test(rest.split("/").pop() ?? "");
 }
 
 /** Packages the editor/export runtime bundles; none may appear in a consumer install. */
@@ -519,20 +526,26 @@ export default function About() {
       // the pathname.
       const pathname = decodeURIComponent(new URL(url).pathname);
       const decoded = decodeURIComponent(url);
+      expect(decoded, "solid-js comes from the consumer project").not.toContain(CLI_HOST);
+      // Every prebundled shape is rejected first, so the failure names the
+      // cause. `projectSolidPlugin` excludes solid-js from `optimizeDeps`, so a
+      // dep-optimizer id means that exclusion broke; the CLI's cache dir
+      // (`viteCacheDir()` → `<tmp>/solidraw-vite/<hash>`) is outside the
+      // project, so its `deps/…` output cannot be the project's solid-js.
+      expect(pathname, "solid-js is not prebundled").not.toMatch(
+        /(^|\/)\.vite\/deps\/|\/solidraw-vite\/.*\/deps\//,
+      );
       // Vite serves the project's solid-js through the project root, either as
       // an absolute `/@fs/<project>/…` path or as a project-relative one that
       // walks the pnpm layout (`/node_modules/.pnpm/solid-js@1.9.9/
       // node_modules/solid-js/dist/dev.js`). Neither may point into the CLI
       // host install, and a project-relative URL must still name solid-js
-      // after its last `/node_modules/`. A prebundled `/.vite/deps/…` id is
-      // rejected: `projectSolidPlugin` excludes solid-js from `optimizeDeps`,
-      // so serving it from the dep optimizer would mean the exclusion broke.
-      expect(decoded, "solid-js comes from the consumer project").not.toContain(CLI_HOST);
+      // after its last `/node_modules/`.
       if (pathname.startsWith("/@fs/")) {
-        expect(pathname).toContain(project);
+        expect(pathname, "solid-js is served from the consumer project").toContain(project);
+        expect(pathname).toContain("/node_modules/solid-js/");
         continue;
       }
-      expect(pathname, "solid-js is not served from the dep optimizer").not.toMatch(/^\/\.vite\//);
       expect(pathname, "solid-js is served from the project's node_modules").toMatch(/^\/node_modules\//);
       const at = pathname.lastIndexOf("/node_modules/");
       expect(pathname.slice(at + "/node_modules/".length).split("/")[0]).toBe("solid-js");
