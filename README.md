@@ -137,7 +137,7 @@ Conversion is blocked, with an explanation, when the source cannot be replaced s
 
 ## Use it
 
-The only dependency your project needs is `solid-js`. The `solidraw` CLI bundles Vite, the Solid compiler, React, and tldraw, and starts a dev server with `root` set to your project. You do not add a `vite.config`, and you do not install Vite, `vite-plugin-solid`, `vite-plugin-solidraw`, React, or tldraw in the project.
+The only runtime dependency your project needs is `solid-js`. The `solidraw` CLI bundles Vite, the Solid compiler, React, and tldraw, and starts a dev server with `root` set to your project. You do not add a `vite.config`, and you never declare or configure Vite, `vite-plugin-solid`, `vite-plugin-solidraw`, React, or tldraw in the project. `solidraw` itself is only ever a devDependency: `solidraw init` adds it, and you can add it to an existing project to get local CLI scripts or [types](#types).
 
 ```bash
 npm install solid-js
@@ -151,7 +151,7 @@ npx solidraw open path/to/project
 npx solidraw open path/to/project --no-open
 ```
 
-`solidraw export` renders pages or elements to image files without opening an editor window; see [Export](#export).
+`solidraw export` renders pages or elements to image files without opening an editor window; see [Export](#export). `solidraw init` scaffolds a new project; see [Create a project](#create-a-project).
 
 ### Flags
 
@@ -174,6 +174,46 @@ On startup the CLI prints the local URL the same way Vite does:
 ```
 
 The `solid-js` line is the package the editor and your components share. If that project has no `solid-js`, the CLI stops and tells you to install it.
+
+### Create a project
+
+`solidraw init [dir]` scaffolds a starter from a template bundled inside the CLI. Nothing is downloaded except your dependencies at install time.
+
+```bash
+npx solidraw init                                  # asks for a name (default: solidraw-project)
+npx solidraw init my-drawing --no-immediate        # scaffold, then print the next steps
+npx solidraw init my-drawing --immediate           # scaffold, install, and start the editor
+npx solidraw init . --overwrite --no-interactive   # scaffold into the current directory, clearing it
+```
+
+`dir` defaults to `solidraw-project`; interactive runs ask `Project name:` with that default. `.` scaffolds into the current directory.
+
+```text
+my-drawing/
+  package.json          # scripts: dev, export, typecheck
+  tsconfig.json         # typecheck config (see Types)
+  solidraw-env.d.ts     # /// <reference types="solidraw/jsx" />
+  .gitignore            # node_modules
+  pages/
+    index.tsx           # "Page 1": an 800×600 frame with a "Hello SoliDraw" text, plus a @solidraw-page-id
+```
+
+The three scripts are `dev` (`solidraw open`), `export` (`solidraw export`), and `typecheck` (`tsc --noEmit`). `dependencies` is `solid-js`; `devDependencies` is `solidraw` at the CLI's own version, plus `typescript`.
+
+| Flag | Meaning |
+|------|---------|
+| `[dir]` | Target directory (default `solidraw-project`) |
+| `--overwrite` / `--no-overwrite` | Directory not empty: remove its files (`.git` is kept) / exit with an error. With neither, prompts; a non-interactive run exits with an error that says to pass `--overwrite` |
+| `--immediate` / `--no-immediate` | Install dependencies and start `dev` right after scaffolding / only print the next steps (`cd <dir>`, install, dev). With neither, prompts (default No) or prints the next steps |
+| `-i, --interactive` / `--no-interactive` | Force prompts on / off (default: interactive when stdin is a TTY and `CI` is unset) |
+| `-h, --help` | Help |
+| `-v, --version` | Print the CLI version |
+
+When the directory is not empty, the overwrite prompt offers Cancel operation / Remove existing files and continue / Ignore files and continue; a directory containing only `.git` counts as empty. The install prompt is `Install with <pm> and start now?`. With two opposite flags, the last one wins.
+
+The package name is the directory's name. If that is not a valid npm package name, an interactive run asks `Package name:` with a cleaned-up suggestion; a non-interactive run uses the cleaned-up name (`My Drawing` → `my-drawing`).
+
+The package manager is the one that launched the CLI, from `npm_config_user_agent` (npm, pnpm, yarn, bun, deno, …), default npm. Commands are formatted per manager: `npm run dev`, `pnpm dev`, `yarn dev`, `bun dev`, `deno task dev`.
 
 ### Project layout
 
@@ -201,7 +241,7 @@ my-app/
 
 ### Types
 
-Running the editor does not import the `solidraw` package. Add it as a **devDependency** only when you want TypeScript to understand SoliDraw tags and `PagesMeta`:
+Running the editor does not import the `solidraw` package. Add it as a **devDependency** when you want TypeScript to understand SoliDraw tags and `PagesMeta`, or want local `solidraw` scripts:
 
 ```bash
 npm install -D solidraw
@@ -236,7 +276,7 @@ export default {
 
 `compilerOptions.types` can list `"solidraw/jsx"` instead of the triple-slash reference. That option is an allowlist, so naming it turns off every other automatic `@types` package. The reference does not, which is why `examples/basic` uses `solidraw-env.d.ts` and leaves `"types": []` in place.
 
-This is a devDependency rather than types shipped from `solid-js` because the tags belong to SoliDraw. A project that only runs `npx solidraw open` stays limited to `solid-js`; typecheck is opt-in and cannot pull Vite into the runtime graph.
+This is a devDependency rather than types shipped from `solid-js` because the tags belong to SoliDraw. A project that only runs `npx solidraw open` stays limited to `solid-js`; typecheck is opt-in and cannot pull Vite into the runtime graph. A project made with `solidraw init` already has `solidraw`, `solidraw-env.d.ts`, and the `tsconfig.json` above set up.
 
 ### Pages (`pages/`)
 
