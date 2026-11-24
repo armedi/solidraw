@@ -1,6 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import { execFileSync, execSync, spawn, type ChildProcess } from "node:child_process";
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { stripVTControlCharacters } from "node:util";
@@ -27,6 +27,20 @@ const REPO = process.cwd();
 let project = "";
 let packDir = "";
 let tgz = "";
+/**
+ * Private npm cache for every npm/npx call in this spec. npx keys its install
+ * dir on the package spec, and the tarball path is unique per run, so with the
+ * default ~/.npm each run left a ~170 MB `_npx/<hash>` install (plus the
+ * download cache) behind forever. A shared per-run cache keeps the npx install
+ * key stable across the spec's calls and is removed in afterAll.
+ */
+let npmCache = "";
+const npmEnv = () => ({
+  ...process.env,
+  npm_config_cache: npmCache,
+  npm_config_update_notifier: "false",
+  BROWSER: "none",
+});
 let child: ChildProcess | null = null;
 let log = "";
 
@@ -121,7 +135,7 @@ function stopPackedDaemon(): void {
   try {
     execFileSync("npx", ["--yes", "--package", tgz, "solidraw", "export", "--stop"], {
       cwd: project,
-      env: { ...process.env, npm_config_update_notifier: "false", BROWSER: "none" },
+      env: npmEnv(),
       stdio: "ignore",
       timeout: 120_000,
     });
@@ -136,14 +150,19 @@ test.describe("packed CLI consumer", () => {
   // Packing plus the consumer's npx install of the tarball's dependency tree can
   // exceed the config's 120s hook timeout on a cold cache. The test budget below
   // is 300s, so give setup the same room; the readiness timer inside caps it.
+  // Only test.setTimeout() inside the hook does that: Playwright ignores a
+  // trailing timeout argument to beforeAll.
   test.beforeAll(async () => {
+    test.setTimeout(300_000);
     freePort(PORT);
+    npmCache = mkdtempSync(path.join(tmpdir(), "solidraw-npm-cache-"));
     packDir = path.join(tmpdir(), `solidraw-pack-${process.pid}`);
     rmSync(packDir, { recursive: true, force: true });
     mkdirSync(packDir, { recursive: true });
     const packed = execSync(`node packages/solidraw/pack.mjs ${JSON.stringify(packDir)}`, {
       cwd: REPO,
       encoding: "utf8",
+      env: npmEnv(),
     });
     const tgzLine = packed.split("\n").find((line) => line.startsWith("SOLIDRAW_TGZ="));
     if (!tgzLine) throw new Error(`pack did not print SOLIDRAW_TGZ\n${packed}`);
@@ -156,7 +175,7 @@ test.describe("packed CLI consumer", () => {
       path.join(project, "package.json"),
       JSON.stringify({ name: "solidraw-consumer", private: true, type: "module", dependencies: { "solid-js": "1.9.9" } }, null, 2) + "\n",
     );
-    execSync("npm install --no-fund --no-audit", { cwd: project, stdio: "inherit" });
+    execSync("npm install --no-fund --no-audit", { cwd: project, env: npmEnv(), stdio: "inherit" });
     assertProjectHasNoVite(project, "after npm install");
 
     mkdirSync(path.join(project, "pages"), { recursive: true });
@@ -209,7 +228,7 @@ export default function About() {
       {
         cwd: project,
         detached: true,
-        env: { ...process.env, npm_config_update_notifier: "false", BROWSER: "none" },
+        env: npmEnv(),
         stdio: ["ignore", "pipe", "pipe"],
       },
     );
@@ -247,7 +266,7 @@ export default function About() {
     expect(solidLine, log).toBeTruthy();
     expect(solidLine).toContain(path.join(project, "node_modules", "solid-js"));
     console.log(solidLine);
-  }, 300_000);
+  });
 
   test.afterAll(async () => {
     stopPackedDaemon();
@@ -266,6 +285,7 @@ export default function About() {
     rmSync(project, { recursive: true, force: true });
     removeViteCacheDir(project);
     rmSync(packDir, { recursive: true, force: true });
+    if (npmCache) rmSync(npmCache, { recursive: true, force: true });
   });
 
   test("canvas, page menu, draw writeback, and in-place hot update", async ({ page }) => {
@@ -335,7 +355,7 @@ export default function About() {
     expect(solidUrls.length).toBeGreaterThan(0);
     for (const url of solidUrls) {
       const decoded = decodeURIComponent(url);
-      expect(decoded).not.toContain("/.npm/_npx/");
+      expect(decoded).not.toContain("/_npx/");
       expect(decoded).not.toContain("vite-plugin-solidraw");
       if (decoded.includes("/@fs/")) expect(decoded).toContain(project);
     }
@@ -352,7 +372,7 @@ export default function About() {
           ["--yes", "--package", tgz, "solidraw", "export", ".", "-o", exportsDir, ...args],
           {
             cwd: project,
-            env: { ...process.env, npm_config_update_notifier: "false", BROWSER: "none" },
+            env: npmEnv(),
             stdio: ["ignore", "pipe", "pipe"],
           },
         );
