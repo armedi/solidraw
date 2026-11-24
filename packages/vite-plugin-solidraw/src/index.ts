@@ -319,8 +319,17 @@ if (import.meta.hot) {
         lastKnownPageSlugs = discoverPages(root, pagesDir, log).map((p) => p.slug);
         seedPageEntries(root, pagesDir, seedFileSnapshot);
 
-        const warmPageModules = () => {
+        /**
+         * Pre-transform every page module so the first `loadPageModule` import
+         * is warm. A page that appears while the client is running (an added
+         * file, or the target of a rename) has no `import.meta.hot.accept`
+         * boundary yet — the dev entry registers those from the page list it
+         * booted with — so warming it makes Vite fall back to a full reload.
+         * Leave new pages cold and let the client's first import fetch them.
+         */
+        const warmPageModules = (skip = new Set<string>()) => {
           for (const p of discoverPages(root, pagesDir)) {
+            if (skip.has(p.modulePath)) continue;
             const url = `/${p.modulePath}`;
             void s.transformRequest(url).catch(() => undefined);
           }
@@ -334,9 +343,12 @@ if (import.meta.hot) {
           if (!norm.startsWith(posix(pagesAbs) + "/") && norm !== posix(pagesAbs)) return;
           const prevSlugs = lastKnownPageSlugs;
           let nextSlugs: string[];
+          let addedModules: string[];
           try {
             refreshPageEntries();
-            nextSlugs = discoverPages(root, pagesDir, log).map((p) => p.slug);
+            const nextPages = discoverPages(root, pagesDir, log);
+            nextSlugs = nextPages.map((p) => p.slug);
+            addedModules = nextPages.filter((p) => !prevSlugs.includes(p.slug)).map((p) => p.modulePath);
           } catch (e) {
             log(`[solidraw] page scan failed: ${e instanceof Error ? e.message : String(e)}`);
             return;
@@ -347,7 +359,7 @@ if (import.meta.hot) {
             patchMetaForSlugRename(root, pagesDir, removed[0]!, added[0]!, log);
           }
           lastKnownPageSlugs = nextSlugs;
-          warmPageModules();
+          warmPageModules(new Set(addedModules));
           schedulePagesManifestBump();
         };
         s.watcher.on("add", onPagesFsChange);
