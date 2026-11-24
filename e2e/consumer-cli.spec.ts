@@ -1,6 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
-import { execFileSync, execSync, spawn, type ChildProcess } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync, spawn, type ChildProcess } from "node:child_process";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { stripVTControlCharacters } from "node:util";
@@ -24,23 +24,33 @@ const SHARED_PORT = Number(process.env.SOLIDRAW_E2E_PORT ?? 5173);
 const PORT = SHARED_PORT === 5199 ? 5198 : 5199;
 const REPO = process.cwd();
 
-let project = "";
-let packDir = "";
-let tgz = "";
 /**
- * Private npm cache for every npm/npx call in this spec. npx keys its install
- * dir on the package spec, and the tarball path is unique per run, so with the
- * default ~/.npm each run left a ~170 MB `_npx/<hash>` install (plus the
- * download cache) behind forever. A shared per-run cache keeps the npx install
- * key stable across the spec's calls and is removed in afterAll.
+ * Stable, gitignored cache shared by every run of this worktree: the packed
+ * tarballs and the install the CLI runs from.
+ *
+ * Both paths are fixed rather than per-run, because pnpm keys its virtual
+ * store on the dependency's spec. The CLI host depends on the tarball by path
+ * (`file:<tgz>`), so a per-run path (the old spec used `process.pid`) would add
+ * one ~150 MB `node_modules/.pnpm/solidraw@file+…` entry per run and never
+ * reclaim it. At a fixed path a rebuilt tarball is a content change that pnpm
+ * detects and swaps in place, so repeated runs reuse the install and the
+ * content-addressable store hardlinks the dependency tree instead of copying
+ * it. Measured cost of a rebuild-and-reinstall: ~31 bytes of store growth.
  */
-let npmCache = "";
-const npmEnv = () => ({
-  ...process.env,
-  npm_config_cache: npmCache,
-  npm_config_update_notifier: "false",
-  BROWSER: "none",
-});
+const CACHE = path.join(REPO, ".solidraw-e2e");
+const PACK_DIR = path.join(CACHE, "pack");
+const CLI_HOST = path.join(CACHE, "cli-host");
+
+// Pin the package manager to the repository's, so pnpm cannot resolve a
+// different major between runs: separate majors use separate stores (v10,
+// v11) and would grow one of them instead of reusing the other.
+const ROOT_MANIFEST = JSON.parse(readFileSync(path.join(REPO, "package.json"), "utf8")) as {
+  packageManager?: string;
+};
+const PACKAGE_MANAGER = ROOT_MANIFEST.packageManager ?? "pnpm@10.33.4";
+
+let project = "";
+let tgz = "";
 let child: ChildProcess | null = null;
 let log = "";
 
@@ -50,7 +60,7 @@ function luminance([r, g, b]: Rgba): number {
 
 function freePort(port: number) {
   try {
-    const pids = execSync(`lsof -ti:${port} -sTCP:LISTEN 2>/dev/null`, { encoding: "utf8" }).trim();
+    const pids = execFileSync("lsof", ["-ti", `:${port}`, "-sTCP:LISTEN"], { encoding: "utf8" }).trim();
     if (!pids) return;
     for (const pid of pids.split(/\s+/)) {
       try {
@@ -64,9 +74,32 @@ function freePort(port: number) {
   }
 }
 
+function pnpm(cwd: string, args: string[]): void {
+  execFileSync("pnpm", args, { cwd, env: process.env, stdio: "inherit", timeout: 240_000 });
+}
+
+/**
+ * Run the packed CLI. `vpx <bin>` execs the nearest `node_modules/.bin/<bin>`
+ * from the current directory, so calling it from the host install is what
+ * makes every invocation resolve the installed tarball — the same install for
+ * `open`, `export` and `export --stop`.
+ *
+ * Not `vpx -p <tgz> <bin>`: that is pnpm's dlx, which keys a persistent cache
+ * directory on the package spec and served stale content when the tarball was
+ * rebuilt at the same path (measured), so a warm cache could test an old
+ * build.
+ */
+function packedCommand(args: string[]): { command: string; args: string[]; cwd: string } {
+  return { command: "vpx", args: ["solidraw", ...args], cwd: CLI_HOST };
+}
+
 function topLevelModules(dir: string): string[] {
   const nm = path.join(dir, "node_modules");
-  return readdirSync(nm).filter((name) => name !== ".bin").sort();
+  // pnpm keeps its layout in dot entries (`.pnpm`, `.modules.yaml`); the
+  // packages a project declares are the named ones.
+  return readdirSync(nm)
+    .filter((name) => name !== ".bin" && !name.startsWith("."))
+    .sort();
 }
 
 /** Packages the editor/export runtime bundles; none may appear in a consumer install. */
@@ -78,7 +111,12 @@ const EDITOR_ONLY_PACKAGES = new Set([
   "playwright-core",
 ]);
 
-/** Editor/export package directories anywhere under node_modules (not a cache folder). */
+/**
+ * Editor/export package directories anywhere under node_modules (not a cache
+ * folder). In a pnpm install every package is a real directory below
+ * `node_modules/.pnpm`, so walking real directories finds a leak even though
+ * the top-level entries are symlinks.
+ */
 function editorPackageDirs(dir: string): string[] {
   const hits: string[] = [];
   const stack = [path.join(dir, "node_modules")];
@@ -112,6 +150,7 @@ function assertProjectHasNoVite(dir: string, label: string) {
   expect(listed, label).not.toContain("playwright");
   expect(listed, label).not.toContain("playwright-core");
   expect(listed, label).not.toContain("@playwright");
+  expect(listed, label).not.toContain("solidraw");
   expect(editorPackageDirs(dir), label).toEqual([]);
 }
 
@@ -127,18 +166,14 @@ async function waitForEditor(page: Page) {
 
 /**
  * The packed export command reuses a shared daemon; it must be stopped through
- * the same packed CLI (same install key, same temp env) before the npx install
- * and the tarball are removed.
+ * the same packed CLI (same install, same temp env) before the host install is
+ * left for the next run.
  */
 function stopPackedDaemon(): void {
-  if (!tgz || !project || !existsSync(project)) return;
+  if (!existsSync(CLI_HOST)) return;
   try {
-    execFileSync("npx", ["--yes", "--package", tgz, "solidraw", "export", "--stop"], {
-      cwd: project,
-      env: npmEnv(),
-      stdio: "ignore",
-      timeout: 120_000,
-    });
+    const { command, args, cwd } = packedCommand(["export", "--stop"]);
+    execFileSync(command, args, { cwd, env: process.env, stdio: "ignore", timeout: 120_000 });
   } catch {
     /* no packed export ran, or the daemon was already gone */
   }
@@ -147,36 +182,75 @@ function stopPackedDaemon(): void {
 test.describe("packed CLI consumer", () => {
   test.describe.configure({ mode: "serial", timeout: 300_000 });
 
-  // Packing plus the consumer's npx install of the tarball's dependency tree can
-  // exceed the config's 120s hook timeout on a cold cache. The test budget below
-  // is 300s, so give setup the same room; the readiness timer inside caps it.
-  // Only test.setTimeout() inside the hook does that: Playwright ignores a
-  // trailing timeout argument to beforeAll.
+  // Packing plus a cold install of the tarball's dependency tree can exceed the
+  // config's 120s hook timeout. The test budget below is 300s, so give setup
+  // the same room; the readiness timer inside caps it. Only
+  // test.setTimeout() inside the hook does that: Playwright ignores a trailing
+  // timeout argument to beforeAll.
   test.beforeAll(async () => {
     test.setTimeout(300_000);
     freePort(PORT);
-    npmCache = mkdtempSync(path.join(tmpdir(), "solidraw-npm-cache-"));
-    packDir = path.join(tmpdir(), `solidraw-pack-${process.pid}`);
-    rmSync(packDir, { recursive: true, force: true });
-    mkdirSync(packDir, { recursive: true });
-    const packed = execSync(`node packages/solidraw/pack.mjs ${JSON.stringify(packDir)}`, {
+
+    // Pack at a fixed path. Clearing last run's tarballs keeps the directory to
+    // exactly the two of the current version.
+    mkdirSync(PACK_DIR, { recursive: true });
+    for (const entry of readdirSync(PACK_DIR)) {
+      if (entry.endsWith(".tgz")) rmSync(path.join(PACK_DIR, entry), { force: true });
+    }
+    const packed = execFileSync(process.execPath, ["packages/solidraw/pack.mjs", PACK_DIR], {
       cwd: REPO,
       encoding: "utf8",
-      env: npmEnv(),
+      timeout: 180_000,
     });
     const tgzLine = packed.split("\n").find((line) => line.startsWith("SOLIDRAW_TGZ="));
     if (!tgzLine) throw new Error(`pack did not print SOLIDRAW_TGZ\n${packed}`);
     tgz = tgzLine.slice("SOLIDRAW_TGZ=".length).trim();
+
+    // The host install stands in for the old `npx --package <tgz>`: the CLI and
+    // its dependency tree live outside the consumer project, so the project's
+    // node_modules stays free of Vite and the editor.
+    mkdirSync(CLI_HOST, { recursive: true });
+    // Without its own workspace root, pnpm treats the host as a member of the
+    // monorepo workspace ("Scope: all 4 workspace projects") and installs
+    // nothing here.
+    writeFileSync(path.join(CLI_HOST, "pnpm-workspace.yaml"), "packages: []\n");
+    writeFileSync(
+      path.join(CLI_HOST, "package.json"),
+      JSON.stringify(
+        {
+          name: "solidraw-cli-host",
+          private: true,
+          type: "module",
+          packageManager: PACKAGE_MANAGER,
+          dependencies: { solidraw: `file:${tgz}` },
+        },
+        null,
+        2,
+      ) + "\n",
+    );
+    pnpm(CLI_HOST, ["install", "--prefer-offline"]);
+    const packedBin = path.join(CLI_HOST, "node_modules", ".bin", "solidraw");
+    if (!existsSync(packedBin)) throw new Error(`the packed CLI did not install a solidraw bin at ${packedBin}`);
 
     project = path.join(tmpdir(), `solidraw-consumer-${process.pid}`);
     rmSync(project, { recursive: true, force: true });
     mkdirSync(project, { recursive: true });
     writeFileSync(
       path.join(project, "package.json"),
-      JSON.stringify({ name: "solidraw-consumer", private: true, type: "module", dependencies: { "solid-js": "1.9.9" } }, null, 2) + "\n",
+      JSON.stringify(
+        {
+          name: "solidraw-consumer",
+          private: true,
+          type: "module",
+          packageManager: PACKAGE_MANAGER,
+          dependencies: { "solid-js": "1.9.9" },
+        },
+        null,
+        2,
+      ) + "\n",
     );
-    execSync("npm install --no-fund --no-audit", { cwd: project, env: npmEnv(), stdio: "inherit" });
-    assertProjectHasNoVite(project, "after npm install");
+    pnpm(project, ["install", "--prefer-offline"]);
+    assertProjectHasNoVite(project, "after consumer install");
 
     mkdirSync(path.join(project, "pages"), { recursive: true });
     mkdirSync(path.join(project, "components"), { recursive: true });
@@ -222,16 +296,13 @@ export default function About() {
 `,
     );
 
-    child = spawn(
-      "npx",
-      ["--yes", "--package", tgz, "solidraw", "open", ".", "--port", String(PORT), "--host", "127.0.0.1", "--no-open"],
-      {
-        cwd: project,
-        detached: true,
-        env: npmEnv(),
-        stdio: ["ignore", "pipe", "pipe"],
-      },
-    );
+    const open = packedCommand(["open", project, "--port", String(PORT), "--host", "127.0.0.1", "--no-open"]);
+    child = spawn(open.command, open.args, {
+      cwd: open.cwd,
+      detached: true,
+      env: process.env,
+      stdio: ["ignore", "pipe", "pipe"],
+    });
     child.stdout?.on("data", (buf) => {
       log += buf.toString();
     });
@@ -282,17 +353,21 @@ export default function About() {
       }
     }
     freePort(PORT);
+    // The consumer project is per-run; the CLI host (and its store-hardlinked
+    // install) is the warm cache the next run reuses.
     rmSync(project, { recursive: true, force: true });
     removeViteCacheDir(project);
-    rmSync(packDir, { recursive: true, force: true });
-    if (npmCache) rmSync(npmCache, { recursive: true, force: true });
   });
 
   test("canvas, page menu, draw writeback, and in-place hot update", async ({ page }) => {
+    const urls: string[] = [];
     const solidUrls: string[] = [];
     page.on("response", (res) => {
       const url = res.url();
-      if (url.includes("solid-js") || url.includes("solid_js")) solidUrls.push(url);
+      urls.push(url);
+      // Only the project's solid-js module itself: a plugin install directory
+      // can contain "solid-js" in its pnpm peer-suffix name.
+      if (url.includes("/node_modules/solid-js/")) solidUrls.push(url);
     });
 
     await page.goto(`http://127.0.0.1:${PORT}/`);
@@ -353,13 +428,36 @@ export default function About() {
     expect((await shapes(page))[helloKey!]?.id).toBe(helloId);
 
     expect(solidUrls.length).toBeGreaterThan(0);
+    // The plugin the CLI loads is the one from the installed tarball, served
+    // from the host install; the consumer project supplies only its own
+    // sources and its solid-js. A URL under the repo's `packages/` would mean
+    // the test loaded workspace sources instead of the packed package.
+    const repoPackages = path.join(REPO, "packages");
+    const pluginUrls = urls.filter((url) => decodeURIComponent(url).includes("vite-plugin-solidraw"));
+    expect(pluginUrls.length, "the page loaded the packed plugin").toBeGreaterThan(0);
+    for (const url of pluginUrls) {
+      const decoded = decodeURIComponent(url);
+      expect(decoded, "the plugin loads from the installed package").toContain(CLI_HOST);
+      expect(decoded, "the plugin does not load from repo sources").not.toContain(repoPackages);
+      expect(decoded, "the plugin is installed, not a workspace link").toContain(
+        path.join(CLI_HOST, "node_modules", ".pnpm"),
+      );
+    }
+    for (const url of urls) {
+      const decoded = decodeURIComponent(url);
+      expect(decoded, `${url} must not load repo sources`).not.toContain(repoPackages);
+      expect(decoded).not.toContain("/_npx/");
+    }
     for (const url of solidUrls) {
       const decoded = decodeURIComponent(url);
-      expect(decoded).not.toContain("/_npx/");
-      expect(decoded).not.toContain("vite-plugin-solidraw");
+      // Vite serves the project's solid-js through the project root, either as
+      // `/node_modules/solid-js/...` or as an absolute `/@fs/<project>/...`
+      // path; neither may point into the CLI host install.
+      expect(decoded, "solid-js comes from the consumer project").not.toContain(CLI_HOST);
       if (decoded.includes("/@fs/")) expect(decoded).toContain(project);
+      else expect(decoded).toContain("/node_modules/solid-js/");
     }
-    console.log("consumer solid-js urls:\n" + solidUrls.join("\n"));
+    console.log("consumer plugin urls:\n" + pluginUrls.join("\n"));
   });
 
   test("packed CLI exports the Mermaid About page as PNG and SVG and honours appearance flags", async ({ page }) => {
@@ -367,15 +465,12 @@ export default function About() {
 
     const runPackedExport = (args: string[]) =>
       new Promise<{ code: number | null; stdout: string; stderr: string }>((resolve, reject) => {
-        const proc = spawn(
-          "npx",
-          ["--yes", "--package", tgz, "solidraw", "export", ".", "-o", exportsDir, ...args],
-          {
-            cwd: project,
-            env: npmEnv(),
-            stdio: ["ignore", "pipe", "pipe"],
-          },
-        );
+        const packed = packedCommand(["export", project, "-o", exportsDir, ...args]);
+        const proc = spawn(packed.command, packed.args, {
+          cwd: packed.cwd,
+          env: process.env,
+          stdio: ["ignore", "pipe", "pipe"],
+        });
         let stdout = "";
         let stderr = "";
         proc.stdout?.on("data", (buf) => {
