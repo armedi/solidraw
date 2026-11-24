@@ -14,7 +14,7 @@
  * Usage: node packages/solidraw/pack.mjs <outDir>
  * Prints SOLIDRAW_TGZ=<path> on the last line.
  */
-import { execSync } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -44,7 +44,9 @@ for (const file of [
   }
 }
 
-execSync(`pnpm pack --config.ignore-scripts=true --pack-destination ${JSON.stringify(outDir)}`, {
+// execFileSync, not execSync: a shell would expand `$` and backticks that can
+// appear in a temp path.
+execFileSync("pnpm", ["pack", "--config.ignore-scripts=true", "--pack-destination", outDir], {
   cwd: pluginDir,
   stdio: "inherit",
 });
@@ -70,7 +72,7 @@ try {
   // `--dir` (not `cwd`) keeps pnpm's version resolution anchored in the repo,
   // whose `packageManager` pins it. The stage directory has no such field, so
   // a cwd there would let pnpm pick a different version for the second pack.
-  execSync(`pnpm --dir ${JSON.stringify(stage)} pack --config.ignore-scripts=true --pack-destination ${JSON.stringify(outDir)}`, {
+  execFileSync("pnpm", ["--dir", stage, "pack", "--config.ignore-scripts=true", "--pack-destination", outDir], {
     cwd: here,
     stdio: "inherit",
   });

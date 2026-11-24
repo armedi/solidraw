@@ -127,26 +127,20 @@ function topLevelModules(dir: string): string[] {
  * (`vite-plugin-solidraw@file+…_solid-js@1.9.20_vite@6.3.5`), so a substring
  * match on "solid-js" would also match unrelated packages that merely peer on
  * it. The package a `/node_modules/` path serves is the segment after the
- * last `/node_modules/`; only that segment decides. Vite's prebundled output
- * (`node_modules/.vite/deps/solid-js.js`) and a bare dep id
- * (`/.vite/deps/solid_js.js`) name the package in the file name instead, so
- * those are matched there — a regression that stops excluding solid-js from
- * dep prebundling is still collected and asserted on.
+ * last `/node_modules/`; only that segment decides.
+ *
+ * The pathname is parsed before it is decoded: decoding first would turn an
+ * encoded `?` or `#` into a real delimiter and truncate the path.
  */
 function loadsSolidJs(url: string): boolean {
   if (!/^https?:/i.test(url)) return false;
-  const { pathname } = new URL(decodeURIComponent(url));
+  const pathname = decodeURIComponent(new URL(url).pathname);
   const marker = "/node_modules/";
   const at = pathname.lastIndexOf(marker);
-  let rest = at === -1 ? pathname : pathname.slice(at + marker.length);
-  if (rest.startsWith(".vite/deps/")) rest = rest.slice(".vite/deps/".length);
-  else if (rest.startsWith("@")) {
-    const name = rest.split("/").slice(0, 2).join("/");
-    return name === "solid-js";
-  } else if (at !== -1) {
-    return rest.split("/")[0] === "solid-js";
-  }
-  return /^(solid-js|solid_js)[\w.-]*\.js$/.test(rest.split("/").pop() ?? "");
+  // No package directory at all (a prebundled `/.vite/deps/solid-js.js` or a
+  // virtual id): nothing under /node_modules/ proves where it came from.
+  if (at === -1) return false;
+  return pathname.slice(at + marker.length).split("/")[0] === "solid-js";
 }
 
 /** Packages the editor/export runtime bundles; none may appear in a consumer install. */
@@ -283,6 +277,11 @@ test.describe("packed CLI consumer", () => {
     // Dropping the lockfile whenever either tarball's bytes change forces a
     // fresh resolution; an unchanged pair keeps the lockfile and its no-op
     // install.
+    //
+    // The record of "what the host was installed from" is written only after
+    // the install and the bin check succeed. Written before, a failed or
+    // interrupted install would leave it claiming the new hashes, so the next
+    // run would keep the half-updated lockfile and never re-resolve.
     const hashes = Object.fromEntries(
       readdirSync(PACK_DIR)
         .filter((entry) => entry.endsWith(".tgz"))
@@ -290,13 +289,15 @@ test.describe("packed CLI consumer", () => {
         .map((entry) => [entry, createHash("sha256").update(readFileSync(path.join(PACK_DIR, entry))).digest("hex")]),
     );
     const previous = existsSync(PACK_HASHES) ? readFileSync(PACK_HASHES, "utf8") : "";
-    if (JSON.stringify(hashes) !== previous.replace(/\n$/, "")) {
+    const changed = JSON.stringify(hashes) !== previous.replace(/\n$/, "");
+    if (changed) {
       rmSync(path.join(CLI_HOST, "pnpm-lock.yaml"), { force: true });
-      writeFileSync(PACK_HASHES, JSON.stringify(hashes) + "\n");
+      rmSync(PACK_HASHES, { force: true });
     }
     pnpm(CLI_HOST, ["install", "--prefer-offline"]);
     const packedBin = path.join(CLI_HOST, "node_modules", ".bin", "solidraw");
     if (!existsSync(packedBin)) throw new Error(`the packed CLI did not install a solidraw bin at ${packedBin}`);
+    if (changed) writeFileSync(PACK_HASHES, JSON.stringify(hashes) + "\n");
 
     project = path.join(tmpdir(), `solidraw-consumer-${process.pid}`);
     rmSync(project, { recursive: true, force: true });
@@ -513,23 +514,25 @@ export default function About() {
       expect(decoded).not.toContain("/_npx/");
     }
     for (const url of solidUrls) {
+      // Parse before decoding, so an encoded `/` in the path (the pnpm layout
+      // is percent-encoded) is decoded but an encoded `?`/`#` cannot truncate
+      // the pathname.
+      const pathname = decodeURIComponent(new URL(url).pathname);
       const decoded = decodeURIComponent(url);
-      // Vite serves the project's solid-js through the project root: either an
-      // absolute `/@fs/<project>/…` path, or a project-relative one that walks
-      // the pnpm layout (`/node_modules/.pnpm/solid-js@1.9.9/node_modules/
-      // solid-js/dist/dev.js`), or a prebundled `/.vite/deps/solid-js.js`.
-      // None may point into the CLI host install, and a project-relative URL
-      // must still name solid-js after its last `/node_modules/`.
+      // Vite serves the project's solid-js through the project root, either as
+      // an absolute `/@fs/<project>/…` path or as a project-relative one that
+      // walks the pnpm layout (`/node_modules/.pnpm/solid-js@1.9.9/
+      // node_modules/solid-js/dist/dev.js`). Neither may point into the CLI
+      // host install, and a project-relative URL must still name solid-js
+      // after its last `/node_modules/`. A prebundled `/.vite/deps/…` id is
+      // rejected: `projectSolidPlugin` excludes solid-js from `optimizeDeps`,
+      // so serving it from the dep optimizer would mean the exclusion broke.
       expect(decoded, "solid-js comes from the consumer project").not.toContain(CLI_HOST);
-      const { pathname } = new URL(decoded);
-      if (decoded.includes("/@fs/")) {
-        expect(decoded).toContain(project);
+      if (pathname.startsWith("/@fs/")) {
+        expect(pathname).toContain(project);
         continue;
       }
-      if (pathname.startsWith("/.vite/deps/")) {
-        expect(pathname).toMatch(/^\/\.vite\/deps\/solid[-_]js[\w.-]*\.js$/);
-        continue;
-      }
+      expect(pathname, "solid-js is not served from the dep optimizer").not.toMatch(/^\/\.vite\//);
       expect(pathname, "solid-js is served from the project's node_modules").toMatch(/^\/node_modules\//);
       const at = pathname.lastIndexOf("/node_modules/");
       expect(pathname.slice(at + "/node_modules/".length).split("/")[0]).toBe("solid-js");
