@@ -1,5 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
+import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -35,11 +36,14 @@ const REPO = process.cwd();
  * reclaim it. At a fixed path a rebuilt tarball is a content change that pnpm
  * detects and swaps in place, so repeated runs reuse the install and the
  * content-addressable store hardlinks the dependency tree instead of copying
- * it. Measured cost of a rebuild-and-reinstall: ~31 bytes of store growth.
+ * it. Measured: a warm re-run adds ~70 bytes of store metadata and no
+ * `node_modules/.pnpm` entries.
  */
 const CACHE = path.join(REPO, ".solidraw-e2e");
 const PACK_DIR = path.join(CACHE, "pack");
 const CLI_HOST = path.join(CACHE, "cli-host");
+/** Hashes of the tarballs the host's lockfile was resolved against. */
+const PACK_HASHES = path.join(CACHE, "pack-hashes.json");
 
 // Pin the package manager to the repository's, so pnpm cannot resolve a
 // different major between runs: separate majors use separate stores (v10,
@@ -79,18 +83,32 @@ function pnpm(cwd: string, args: string[]): void {
 }
 
 /**
- * Run the packed CLI. `vpx <bin>` execs the nearest `node_modules/.bin/<bin>`
- * from the current directory, so calling it from the host install is what
- * makes every invocation resolve the installed tarball — the same install for
- * `open`, `export` and `export --stop`.
+ * Run the packed CLI the way a consumer does: from the project directory, with
+ * `.` as the target, and with the packed install's `node_modules/.bin` first
+ * on PATH. `vpx <bin>` execs the first `node_modules/.bin/<bin>` it finds from
+ * the cwd or on PATH, so this runs the installed tarball while keeping the
+ * process cwd inside the Vite-free project — a `process.cwd()`-relative
+ * resolution bug in the CLI cannot hide behind the host install's own
+ * `node_modules`.
  *
  * Not `vpx -p <tgz> <bin>`: that is pnpm's dlx, which keys a persistent cache
  * directory on the package spec and served stale content when the tarball was
  * rebuilt at the same path (measured), so a warm cache could test an old
  * build.
  */
-function packedCommand(args: string[]): { command: string; args: string[]; cwd: string } {
-  return { command: "vpx", args: ["solidraw", ...args], cwd: CLI_HOST };
+function packedCommand(args: string[]): { command: string; args: string[]; cwd: string; env: NodeJS.ProcessEnv } {
+  const binDir = path.join(CLI_HOST, "node_modules", ".bin");
+  // `vpx` downloads a missing binary from the registry instead of failing, so
+  // a host install that silently did not happen must stop the run here.
+  if (!existsSync(path.join(binDir, "solidraw"))) {
+    throw new Error(`the packed CLI is not installed at ${path.join(binDir, "solidraw")}`);
+  }
+  return {
+    command: "vpx",
+    args: ["solidraw", ...args],
+    cwd: project,
+    env: { ...process.env, PATH: `${binDir}${path.delimiter}${process.env.PATH ?? ""}` },
+  };
 }
 
 function topLevelModules(dir: string): string[] {
@@ -100,6 +118,35 @@ function topLevelModules(dir: string): string[] {
   return readdirSync(nm)
     .filter((name) => name !== ".bin" && !name.startsWith("."))
     .sort();
+}
+
+/**
+ * True when a response URL loads the `solid-js` package itself.
+ *
+ * A pnpm virtual-store directory embeds its peer dependencies in the name
+ * (`vite-plugin-solidraw@file+…_solid-js@1.9.20_vite@6.3.5`), so a substring
+ * match on "solid-js" would also match unrelated packages that merely peer on
+ * it. The package a `/node_modules/` path serves is the segment after the
+ * last `/node_modules/`; only that segment decides. Vite's prebundled output
+ * (`node_modules/.vite/deps/solid-js.js`) and a bare dep id
+ * (`/.vite/deps/solid_js.js`) name the package in the file name instead, so
+ * those are matched there — a regression that stops excluding solid-js from
+ * dep prebundling is still collected and asserted on.
+ */
+function loadsSolidJs(url: string): boolean {
+  if (!/^https?:/i.test(url)) return false;
+  const { pathname } = new URL(decodeURIComponent(url));
+  const marker = "/node_modules/";
+  const at = pathname.lastIndexOf(marker);
+  let rest = at === -1 ? pathname : pathname.slice(at + marker.length);
+  if (rest.startsWith(".vite/deps/")) rest = rest.slice(".vite/deps/".length);
+  else if (rest.startsWith("@")) {
+    const name = rest.split("/").slice(0, 2).join("/");
+    return name === "solid-js";
+  } else if (at !== -1) {
+    return rest.split("/")[0] === "solid-js";
+  }
+  return /^(solid-js|solid_js)[\w.-]*\.js$/.test(rest.split("/").pop() ?? "");
 }
 
 /** Packages the editor/export runtime bundles; none may appear in a consumer install. */
@@ -166,14 +213,15 @@ async function waitForEditor(page: Page) {
 
 /**
  * The packed export command reuses a shared daemon; it must be stopped through
- * the same packed CLI (same install, same temp env) before the host install is
- * left for the next run.
+ * the same packed CLI (same install, same cwd and env) that started it.
  */
 function stopPackedDaemon(): void {
-  if (!existsSync(CLI_HOST)) return;
+  // Called from afterAll, which also runs when beforeAll threw before the
+  // project existed; there is nothing to stop then.
+  if (!existsSync(CLI_HOST) || !project || !existsSync(project)) return;
   try {
-    const { command, args, cwd } = packedCommand(["export", "--stop"]);
-    execFileSync(command, args, { cwd, env: process.env, stdio: "ignore", timeout: 120_000 });
+    const { command, args, cwd, env } = packedCommand(["export", "--stop"]);
+    execFileSync(command, args, { cwd, env, stdio: "ignore", timeout: 120_000 });
   } catch {
     /* no packed export ran, or the daemon was already gone */
   }
@@ -228,6 +276,24 @@ test.describe("packed CLI consumer", () => {
         2,
       ) + "\n",
     );
+    // The host depends on the CLI tarball, which depends on the plugin tarball
+    // by path. pnpm reuses a lockfile entry whose spec is unchanged, so a
+    // plugin-only rebuild (byte-identical CLI tarball, new plugin tarball)
+    // resolves to the old plugin and would silently test a stale build.
+    // Dropping the lockfile whenever either tarball's bytes change forces a
+    // fresh resolution; an unchanged pair keeps the lockfile and its no-op
+    // install.
+    const hashes = Object.fromEntries(
+      readdirSync(PACK_DIR)
+        .filter((entry) => entry.endsWith(".tgz"))
+        .sort()
+        .map((entry) => [entry, createHash("sha256").update(readFileSync(path.join(PACK_DIR, entry))).digest("hex")]),
+    );
+    const previous = existsSync(PACK_HASHES) ? readFileSync(PACK_HASHES, "utf8") : "";
+    if (JSON.stringify(hashes) !== previous.replace(/\n$/, "")) {
+      rmSync(path.join(CLI_HOST, "pnpm-lock.yaml"), { force: true });
+      writeFileSync(PACK_HASHES, JSON.stringify(hashes) + "\n");
+    }
     pnpm(CLI_HOST, ["install", "--prefer-offline"]);
     const packedBin = path.join(CLI_HOST, "node_modules", ".bin", "solidraw");
     if (!existsSync(packedBin)) throw new Error(`the packed CLI did not install a solidraw bin at ${packedBin}`);
@@ -296,11 +362,11 @@ export default function About() {
 `,
     );
 
-    const open = packedCommand(["open", project, "--port", String(PORT), "--host", "127.0.0.1", "--no-open"]);
+    const open = packedCommand(["open", ".", "--port", String(PORT), "--host", "127.0.0.1", "--no-open"]);
     child = spawn(open.command, open.args, {
       cwd: open.cwd,
       detached: true,
-      env: process.env,
+      env: open.env,
       stdio: ["ignore", "pipe", "pipe"],
     });
     child.stdout?.on("data", (buf) => {
@@ -365,9 +431,7 @@ export default function About() {
     page.on("response", (res) => {
       const url = res.url();
       urls.push(url);
-      // Only the project's solid-js module itself: a plugin install directory
-      // can contain "solid-js" in its pnpm peer-suffix name.
-      if (url.includes("/node_modules/solid-js/")) solidUrls.push(url);
+      if (loadsSolidJs(url)) solidUrls.push(url);
     });
 
     await page.goto(`http://127.0.0.1:${PORT}/`);
@@ -450,12 +514,25 @@ export default function About() {
     }
     for (const url of solidUrls) {
       const decoded = decodeURIComponent(url);
-      // Vite serves the project's solid-js through the project root, either as
-      // `/node_modules/solid-js/...` or as an absolute `/@fs/<project>/...`
-      // path; neither may point into the CLI host install.
+      // Vite serves the project's solid-js through the project root: either an
+      // absolute `/@fs/<project>/…` path, or a project-relative one that walks
+      // the pnpm layout (`/node_modules/.pnpm/solid-js@1.9.9/node_modules/
+      // solid-js/dist/dev.js`), or a prebundled `/.vite/deps/solid-js.js`.
+      // None may point into the CLI host install, and a project-relative URL
+      // must still name solid-js after its last `/node_modules/`.
       expect(decoded, "solid-js comes from the consumer project").not.toContain(CLI_HOST);
-      if (decoded.includes("/@fs/")) expect(decoded).toContain(project);
-      else expect(decoded).toContain("/node_modules/solid-js/");
+      const { pathname } = new URL(decoded);
+      if (decoded.includes("/@fs/")) {
+        expect(decoded).toContain(project);
+        continue;
+      }
+      if (pathname.startsWith("/.vite/deps/")) {
+        expect(pathname).toMatch(/^\/\.vite\/deps\/solid[-_]js[\w.-]*\.js$/);
+        continue;
+      }
+      expect(pathname, "solid-js is served from the project's node_modules").toMatch(/^\/node_modules\//);
+      const at = pathname.lastIndexOf("/node_modules/");
+      expect(pathname.slice(at + "/node_modules/".length).split("/")[0]).toBe("solid-js");
     }
     console.log("consumer plugin urls:\n" + pluginUrls.join("\n"));
   });
@@ -465,10 +542,10 @@ export default function About() {
 
     const runPackedExport = (args: string[]) =>
       new Promise<{ code: number | null; stdout: string; stderr: string }>((resolve, reject) => {
-        const packed = packedCommand(["export", project, "-o", exportsDir, ...args]);
+        const packed = packedCommand(["export", ".", "-o", exportsDir, ...args]);
         const proc = spawn(packed.command, packed.args, {
           cwd: packed.cwd,
-          env: process.env,
+          env: packed.env,
           stdio: ["ignore", "pipe", "pipe"],
         });
         let stdout = "";

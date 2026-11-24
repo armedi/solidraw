@@ -67,8 +67,11 @@ try {
   delete pkg.scripts;
   delete pkg.devDependencies;
   writeFileSync(path.join(stage, "package.json"), JSON.stringify(pkg, null, 2) + "\n");
-  execSync(`pnpm pack --config.ignore-scripts=true --pack-destination ${JSON.stringify(outDir)}`, {
-    cwd: stage,
+  // `--dir` (not `cwd`) keeps pnpm's version resolution anchored in the repo,
+  // whose `packageManager` pins it. The stage directory has no such field, so
+  // a cwd there would let pnpm pick a different version for the second pack.
+  execSync(`pnpm --dir ${JSON.stringify(stage)} pack --config.ignore-scripts=true --pack-destination ${JSON.stringify(outDir)}`, {
+    cwd: here,
     stdio: "inherit",
   });
 } finally {
