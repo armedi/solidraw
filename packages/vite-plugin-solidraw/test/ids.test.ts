@@ -73,4 +73,14 @@ describe("tagLayoutElements (Vite transform)", () => {
   test("throws on unparseable code (Vite reports, canvas keeps last good state)", () => {
     expect(() => tagLayoutElements("<frame><rect></frame>", "a.tsx")).toThrow();
   });
+
+  test("records identifier arrow terminals for late ref resolution", () => {
+    const source = `export default function App() { let a; let b; return <frame><rect ref={a} /><arrow start={a} end={b} /><arrow start={{ x: 0, y: 0 }} end={b} /></frame>; }`;
+    const out = tagLayoutElements(source, "a.tsx")!;
+    expect(out.code).toContain('data-solidraw-ref="a"');
+    expect(out.code).toContain('data-solidraw-start-ref="a"');
+    expect(out.code.match(/data-solidraw-end-ref="b"/g)).toHaveLength(2);
+    // A literal point is not a ref and gets no marker.
+    expect(out.code.match(/data-solidraw-start-ref/g)).toHaveLength(1);
+  });
 });

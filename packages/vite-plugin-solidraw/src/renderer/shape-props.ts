@@ -333,5 +333,16 @@ export function shapeRecord(entry: PlanEntry, parentId: string, existing?: TLSha
     default:
       props = { ...prev };
   }
-  return { ...base, props, _sig: sig, _arrowTerminals: type === "arrow" ? { start: p.start, end: p.end } : undefined };
+  return {
+    ...base,
+    props,
+    _sig: sig,
+    // A bare identifier terminal (`start={geo0}`) is undefined at creation
+    // under Solid 2; the transform records its name so bindings can resolve it
+    // against the rendered tree.
+    _arrowTerminals:
+      type === "arrow"
+        ? { start: p.start ?? p["data-solidraw-start-ref"], end: p.end ?? p["data-solidraw-end-ref"] }
+        : undefined,
+  };
 }

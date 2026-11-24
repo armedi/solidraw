@@ -8,7 +8,15 @@
  *
  * Generated from vite-plugin-solidraw/jsx.d.ts. Do not edit by hand.
  */
-import "solid-js";
+import type { Element as SolidElement } from "solid-js";
+
+/** Node values produced by the SoliDraw universal renderer. */
+type RendererNode = {
+  type: string;
+  props: Record<string, unknown>;
+  children: RendererNode[];
+  parent: RendererNode | null;
+};
 
 type SolidrawStyleColor =
   | "black"
@@ -229,9 +237,14 @@ type TextProps = LayoutCommon & {
   children?: unknown;
 };
 
-declare module "solid-js" {
-  namespace JSX {
-    interface IntrinsicElements {
+export namespace JSX {
+  export type Element = SolidElement | RendererNode | ArrayElement;
+  export interface ArrayElement extends Array<Element> {}
+  export interface ElementChildrenAttribute {
+    children: {};
+  }
+
+  export interface IntrinsicElements {
       geo: GeoProps & { children?: unknown };
       rect: GeoProps;
       ellipse: GeoProps;
@@ -317,6 +330,23 @@ declare module "solid-js" {
        * blocked with an explanation instead of being flattened.
        */
       mermaid: LayoutCommon & { code?: string; source?: string; children?: unknown };
-    }
+
+      /* Inline text tags: rendered into tldraw richText by the text/geo/note tags. */
+      b: InlineTextProps;
+      strong: InlineTextProps;
+      i: InlineTextProps;
+      em: InlineTextProps;
+      u: InlineTextProps;
+      s: InlineTextProps;
+      strike: InlineTextProps;
+      a: InlineTextProps;
+      code: InlineTextProps;
+      br: { children?: never };
   }
 }
+
+type InlineTextProps = {
+  children?: unknown;
+  href?: string;
+  url?: string;
+};

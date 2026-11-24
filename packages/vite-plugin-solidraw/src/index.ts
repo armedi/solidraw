@@ -14,7 +14,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { IncomingMessage } from "node:http";
 import type { Plugin, ViteDevServer } from "vite";
-import solid from "vite-plugin-solid";
+import solid from "@solidjs/vite-plugin";
 import { api, type ApiContext, type ApiMethod } from "./server/api.ts";
 import { changeAffectsOpenedScene } from "./server/scene-import-graph.ts";
 import { staticImportReachable } from "./server/static-import-graph.ts";
@@ -520,15 +520,16 @@ if (import.meta.hot) {
 
   const solidPlugin = solid({
     // Export mode may run with HMR disabled (`import.meta.hot` undefined), so
-    // it must not emit solid-refresh update handlers.
-    hot: !exportMode,
-    dev: true,
+    // it must not emit refresh update handlers.
+    refresh: !exportMode,
     include: [/\.[jt]sx$/],
     exclude: [/node_modules/, new RegExp(posix(dist).replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))],
     solid: { generate: "universal", moduleName: RENDERER_ID },
+    performanceTracks: false,
+    diagnostics: false,
   });
 
-  return [core, solidPlugin];
+  return [core, ...solidPlugin];
 }
 
 export { solidraw };

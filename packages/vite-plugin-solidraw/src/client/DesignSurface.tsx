@@ -232,7 +232,7 @@ export function DesignSurface({ options }: { options: SolidrawClientOptions }) {
       };
       // Entry-file HMR must import the same URL Vite hot-updates. A cache-busted
       // `?t=` import is a second module instance; remounting it detaches
-      // solid-refresh, so the next disk edit never reaches the canvas.
+      // native refresh, so the next disk edit never reaches the canvas.
       // Child-file structural refreshes pass a cache bust so the page reimports
       // the updated module from disk.
       if (rel && options.pages) {

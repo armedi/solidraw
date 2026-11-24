@@ -309,6 +309,15 @@ function createModuleTracker(root: string, cacheDir: string): ModuleTracker {
   const plugin: Plugin = {
     name: "solidraw:export-track-modules",
     enforce: "pre",
+    // Vite 8 resolves an importer's static imports without loading them (Vite 6
+    // loaded them as part of the transform). Record the resolved file here so a
+    // child that was referenced but not yet fetched is still tracked from its
+    // first observation.
+    async resolveId(id, importer, options) {
+      const resolved = await this.resolve(id, importer, { ...options, skipSelf: true });
+      if (resolved) record(resolved.id);
+      return null;
+    },
     load(id) {
       record(id);
       return null;

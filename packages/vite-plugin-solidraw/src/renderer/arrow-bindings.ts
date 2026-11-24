@@ -1,31 +1,55 @@
 import type { Editor, TLArrowBinding, TLShapeId } from "tldraw";
-import type { PlanEntry } from "./reconcile.ts";
+import { nodeFile, nodeSourceId, type PlanEntry, type SolidrawNode } from "./reconcile.ts";
 import { isSolidrawNode, shapeRecord } from "./shape-props.ts";
 import { tagToTldrawType } from "../shared/shapes.ts";
 
-function targetShapeId(entry: PlanEntry, terminal: unknown, keyToShapeId: Map<string, TLShapeId>): TLShapeId | null {
-  if (isSolidrawNode(terminal)) {
-    const id = terminal.props["data-solidraw-id"];
-    const file = terminal.props["data-solidraw-file"];
-    if (typeof id === "string" && typeof file === "string") {
-      const key = `${file}#${id}`;
-      return keyToShapeId.get(key) ?? terminal.shapeId ?? null;
+/** Rendered layout nodes tagged with `ref={name}` by the Vite transform. */
+function collectRefNodes(root: SolidrawNode | null | undefined): Map<string, SolidrawNode> {
+  const nodes = new Map<string, SolidrawNode>();
+  if (!root) return nodes;
+  const walk = (children: SolidrawNode[]) => {
+    for (const node of children) {
+      const name = node.props["data-solidraw-ref"];
+      if (typeof name === "string" && name && !nodes.has(name)) nodes.set(name, node);
+      walk(node.children);
     }
-    return terminal.shapeId ?? null;
+  };
+  walk(root.children);
+  return nodes;
+}
+
+function terminalTarget(
+  terminal: unknown,
+  keyToShapeId: Map<string, TLShapeId>,
+  refNodes: Map<string, SolidrawNode>,
+): TLShapeId | null {
+  const target = typeof terminal === "string" ? refNodes.get(terminal) : isSolidrawNode(terminal) ? terminal : null;
+  if (!target) return null;
+  const id = nodeSourceId(target);
+  const file = nodeFile(target);
+  if (id && file) {
+    const key = `${file}#${id}`;
+    if (keyToShapeId.has(key)) return keyToShapeId.get(key)!;
   }
-  return null;
+  return target.shapeId ?? null;
 }
 
 /** Sync tldraw arrow bindings from Solid `start`/`end` ref nodes after shapes exist. */
-export function syncArrowBindings(editor: Editor, plan: PlanEntry[], keyToShapeId: Map<string, TLShapeId>) {
+export function syncArrowBindings(
+  editor: Editor,
+  plan: PlanEntry[],
+  keyToShapeId: Map<string, TLShapeId>,
+  root?: SolidrawNode | null,
+) {
+  const refNodes = collectRefNodes(root);
   for (const entry of plan) {
     if (tagToTldrawType(entry.node.type) !== "arrow" || !entry.node.shapeId) continue;
     const rec = shapeRecord(entry, "" as TLShapeId);
     const terminals = rec._arrowTerminals;
     if (!terminals) continue;
     const arrowId = entry.node.shapeId;
-    const wantStart = targetShapeId(entry, terminals.start, keyToShapeId);
-    const wantEnd = targetShapeId(entry, terminals.end, keyToShapeId);
+    const wantStart = terminalTarget(terminals.start, keyToShapeId, refNodes);
+    const wantEnd = terminalTarget(terminals.end, keyToShapeId, refNodes);
     const existing = editor.getBindingsFromShape(arrowId, "arrow") as TLArrowBinding[];
     const byTerminal = new Map(existing.map((b) => [b.props.terminal, b]));
     const upsert = (terminal: "start" | "end", toId: TLShapeId | null) => {

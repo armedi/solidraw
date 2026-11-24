@@ -2,7 +2,7 @@
 export type SolidrawSyncMetrics = {
   /** `solidraw:scene-changed` events received from the dev server. */
   sceneChangeEvents: number;
-  /** Full reconciles (initial mount + solid-refresh invalidation fallbacks). */
+  /** Full reconciles (initial mount + refresh invalidation fallbacks). */
   reconcileCount: number;
   /** Incremental renderer batch flushes (HMR + signals). */
   hmrBatchCount: number;

@@ -12,6 +12,12 @@
     "./jsx": {
       "types": "./jsx.d.ts"
     },
+    "./jsx-runtime": {
+      "types": "./jsx.d.ts"
+    },
+    "./jsx-dev-runtime": {
+      "types": "./jsx.d.ts"
+    },
     "./renderer": "./dist/renderer.js"
   },
   "files": [
@@ -26,8 +32,8 @@
     "typecheck": "tsc --noEmit -p tsconfig.json"
   },
   "peerDependencies": {
-    "solid-js": "^1.9.0",
-    "vite": "^6.0.0"
+    "solid-js": "^2.0.3",
+    "vite": "^8.0.0"
   },
   "peerDependenciesMeta": {
     "solid-js": {
@@ -37,14 +43,16 @@
   "dependencies": {
     "@babel/parser": "7.28.4",
     "@babel/types": "7.28.4",
+    "@solidjs/universal": "^2.0.3",
+    "@solidjs/vite-plugin": "3.0.1",
+    "@solidjs/web": "^2.0.3",
     "@tldraw/editor": "5.6.2",
     "magic-string": "^0.30.17",
     "pele": "^1.13.0",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
     "recast": "0.23.11",
-    "tldraw": "5.6.2",
-    "vite-plugin-solid": "2.11.7"
+    "tldraw": "5.6.2"
   },
   "devDependencies": {
     "@fontsource/inter": "^5.3.0",
@@ -53,8 +61,11 @@
     "@types/react-dom": "^18.3.1",
     "esbuild": "^0.25.0",
     "linkedom": "^0.18.14",
-    "solid-js": "^1.9.9",
+    "solid-js": "^2.0.3",
     "typescript": "^5.9.3",
-    "vite": "6.3.5"
+    "vite": "8.3.8"
+  },
+  "engines": {
+    "node": ">=22.12.0"
   }
 }

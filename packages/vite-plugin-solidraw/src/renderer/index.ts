@@ -2,13 +2,13 @@
  * Solid universal renderer → tldraw. The `solid` compiler points the user's
  * JSX helper imports here (`moduleName: "vite-plugin-solidraw/renderer"`).
  *
- * With solid-refresh, the Solid root stays alive across saves. Renderer ops
- * batch per microtask: setProperty → updateShape, insert/remove → create/delete
- * with id reuse from the same batch. Full `reconcile()` is a counted fallback
- * when HMR invalidates a module.
+ * With the Solid 2 refresh transform, the Solid root stays alive across saves.
+ * Renderer ops batch per microtask: setProperty → updateShape, insert/remove →
+ * create/delete with id reuse from the same batch. Full `reconcile()` is a
+ * counted fallback when HMR invalidates a module.
  */
-import { createRoot } from "solid-js";
-import { createRenderer } from "solid-js/universal";
+import { dynamicComponent, Errored, omit } from "solid-js";
+import { createRenderer } from "@solidjs/universal";
 import { getIndicesBetween, type Editor, type IndexKey, type TLShape, type TLShapeId } from "tldraw";
 import { initializeMermaidFonts } from "../mermaid/diagram.ts";
 import { syncArrowBindings } from "./arrow-bindings.ts";
@@ -51,7 +51,7 @@ let detachMermaidFonts: (() => void) | null = null;
 let container: SolidrawNode | null = null;
 let disposeRoot: (() => void) | null = null;
 let building = false;
-/** While Vite applies solid-refresh between beforeUpdate and afterUpdate, skip incremental batch sync. */
+/** While Vite applies the native refresh between beforeUpdate and afterUpdate, skip incremental batch sync. */
 let suppressIncremental = 0;
 let batchScheduled = false;
 /**
@@ -156,7 +156,7 @@ const pending = {
   parents: new Set<SolidrawNode>(),
 };
 
-/** Shapes removed by solid-refresh before the replacement insert lands (matched by key on insert). */
+/** Shapes removed by the native refresh before the replacement insert lands (matched by key on insert). */
 const removalHold = new Map<string, { shapeId: TLShapeId; meta: Record<string, unknown>; type: string }>();
 
 export function setEditor(editor: Editor) {
@@ -340,7 +340,7 @@ export function hasPendingRendererBatch(): boolean {
   );
 }
 
-/** After Vite/solid-refresh finishes a hot update, drop shapes that were removed without a replacement insert. */
+/** After Vite's refresh finishes a hot update, drop shapes that were removed without a replacement insert. */
 function shapeIdsInTree(): Set<TLShapeId> {
   const ids = new Set<TLShapeId>();
   const walk = (nodes: SolidrawNode[]) => {
@@ -581,7 +581,7 @@ function flushBatch(reason: string) {
       }
       if (reorderPageLevel) reorderShapeList(editor, topLevelLayoutShapeIds(root), stats);
       if (insertedEntries.some((e) => tagToTldrawType(e.node.type) === "arrow")) {
-        syncArrowBindings(editor, insertedEntries, keyToShapeId);
+        syncArrowBindings(editor, insertedEntries, keyToShapeId, root);
       }
     }, { history: "ignore", ignoreShapeLock: true });
   });
@@ -589,7 +589,7 @@ function flushBatch(reason: string) {
   emitStats(stats, reason);
 }
 
-/** Full-tree reconcile — fallback when solid-refresh invalidates a module. */
+/** Full-tree reconcile — fallback when the refresh transform invalidates a module. */
 export function reconcile(reason = "manual", opts?: ReconcileOptions): ReconcileStats | null {
   const editor = editorRef;
   if (!editor || !container) return null;
@@ -702,7 +702,7 @@ export function reconcile(reason = "manual", opts?: ReconcileOptions): Reconcile
         }
         reorderShapeList(editor, ids, stats);
       }
-      syncArrowBindings(editor, plan, keyToShapeId);
+      syncArrowBindings(editor, plan, keyToShapeId, container);
     }, { history: "ignore", ignoreShapeLock: true });
   });
 
@@ -764,8 +764,8 @@ export function syncLayoutOrderFromTree(reason = "hmr"): ReconcileStats | null {
 }
 
 const runtime = createRenderer<SolidrawNode>({
-  createElement(type: string) {
-    return { type: String(type), props: {}, children: [], parent: null };
+  createElement(type: string, staticProps?: Record<string, unknown>) {
+    return { type: String(type), props: staticProps ? { ...staticProps } : {}, children: [], parent: null };
   },
   createTextNode(value: string) {
     return { type: "#text", props: { text: value }, children: [], parent: null };
@@ -839,26 +839,56 @@ export const {
   spread,
   setProp,
   mergeProps,
-  use,
+  applyRef,
+  ref,
 } = runtime;
+
+/**
+ * Solid's control flow, forwarded to the compiler's `moduleName` so JSX tags
+ * such as `<For>` / `<Show>` compile to the same runtime the scene already
+ * uses.
+ */
+export { For, Repeat, Show, Switch, Match, Loading, Errored, Reveal } from "solid-js";
+
+/**
+ * `<Dynamic component={…}>`. Solid 2 keeps `Dynamic` in `@solidjs/web`; the
+ * core primitive plus `omit` give the same behavior without pulling the DOM
+ * runtime into this renderer.
+ */
+function Dynamic(props: Record<string, unknown>) {
+  const Comp = dynamicComponent(() => props.component as never);
+  return createComponent(Comp as never, omit(props, "component") as never) as unknown as SolidrawNode;
+}
+export { Dynamic };
 
 /**
  * Render a new Solid root and return its disposer.
  *
- * `render()` hands back the disposer only after the component has rendered, so
- * a component that registers cleanup (`onCleanup`) and then throws would leave
- * a live root behind. Capture the disposer first and dispose the whole root
- * when rendering throws; the caller can then clear the canvas.
+ * `render()` mounts through the effect queue and flushes, so `flush()` error
+ * handling is not ours to catch: an uncaught throw in a scheduled effect halts
+ * the reactive system (`REACTIVITY_HALTED`), which would freeze the scene that
+ * is currently live. The scene therefore runs under an `<Errored>` boundary:
+ * the error is captured there (cleanup still runs when the failed root is
+ * disposed) and rethrown to the caller, while the previous root keeps updating.
  */
 function renderRoot(getScene: () => () => unknown, target: SolidrawNode): () => void {
-  let dispose!: () => void;
-  try {
-    createRoot((disposer) => {
-      dispose = disposer;
-      insert(target, createComponent(getScene() as () => SolidrawNode, {}));
-    });
-  } catch (error) {
-    dispose?.();
+  let capturedError: (() => unknown) | null = null;
+  const dispose = render(
+    () =>
+      createComponent(Errored as never, {
+        fallback: (error: () => unknown) => {
+          capturedError = error;
+          return null;
+        },
+        get children() {
+          return createComponent(getScene() as () => SolidrawNode, {});
+        },
+      } as never) as unknown as SolidrawNode,
+    target,
+  );
+  if (capturedError) {
+    const error = (capturedError as () => unknown)();
+    dispose();
     throw error;
   }
   return dispose;
@@ -876,15 +906,19 @@ function resetPendingBatch() {
   batchScheduled = false;
 }
 
-/** Mount the scene once; solid-refresh keeps this root alive across saves. */
+/** Mount the scene once; the Solid 2 refresh transform keeps this root alive across saves. */
 export function mountScene(getScene: () => () => unknown, reason = "mount"): ReconcileStats | null {
   if (disposeRoot && reason !== "fallback") return null;
   const next: SolidrawNode = { type: "container", props: {}, children: [], parent: null };
   building = true;
-  let dispose: () => void;
+  let dispose!: () => void;
   try {
-    // Read the scene export on each root render so live ESM bindings + solid-refresh apply.
+    // Read the scene export on each root render so live ESM bindings + refresh apply.
     dispose = renderRoot(getScene, next);
+    // The new root is fully built; only now drop the live one. Universal
+    // `render` removes its mounted nodes on disposal, so keep `building` set
+    // to keep those removals out of the incremental batch.
+    disposeRoot?.();
   } catch (error) {
     // The failed root is already disposed by renderRoot. Keep whatever scene
     // was live before the attempt (the editor's fallback remount must not blank
@@ -895,7 +929,6 @@ export function mountScene(getScene: () => () => unknown, reason = "mount"): Rec
   } finally {
     building = false;
   }
-  disposeRoot?.();
   disposeRoot = dispose;
   container = next;
   return reconcile(reason);
@@ -907,26 +940,46 @@ export function mountScene(getScene: () => () => unknown, reason = "mount"): Rec
  */
 export function refreshRootScene(getScene: () => () => unknown): void {
   if (!disposeRoot || !container) return;
-  disposeRoot();
-  container.children = [];
-  disposeRoot = render(() => createComponent(getScene() as () => SolidrawNode, {}), container);
+  const target = container;
+  const previous = disposeRoot;
+  disposeRoot = null;
+  let dispose!: () => void;
+  try {
+    // Build the replacement first: a throw here leaves the live root alone.
+    dispose = renderRoot(getScene, target);
+  } catch (error) {
+    disposeRoot = previous;
+    resetPendingBatch();
+    throw error;
+  }
+  // The replacement is fully built; only now drop the live root.
+  previous();
+  disposeRoot = dispose;
   scheduleBatch("hmr");
 }
 
-/** Entry-file refresh: new container + keyed reconcile (not used for child-module solid-refresh). */
+/** Entry-file refresh: new container + keyed reconcile (not used for child-module refresh). */
 export function hotRefreshEntryScene(
   getScene: () => () => unknown,
   opts?: ReconcileOptions,
 ): ReconcileStats | null {
   if (!disposeRoot) return null;
-  disposeRoot();
+  const previous = disposeRoot;
   const next: SolidrawNode = { type: "container", props: {}, children: [], parent: null };
   building = true;
+  let dispose!: () => void;
   try {
-    disposeRoot = render(() => createComponent(getScene() as () => SolidrawNode, {}), next);
+    // Build the replacement root before dropping the live one: a throw here
+    // disposes only the failed root, so the scene on the canvas keeps updating.
+    dispose = renderRoot(getScene, next);
+  } catch (error) {
+    resetPendingBatch();
+    throw error;
   } finally {
     building = false;
   }
+  previous();
+  disposeRoot = dispose;
   container = next;
   removalHold.clear();
   pending.removed = [];

@@ -154,7 +154,7 @@ test.describe("packed CLI consumer", () => {
     mkdirSync(project, { recursive: true });
     writeFileSync(
       path.join(project, "package.json"),
-      JSON.stringify({ name: "solidraw-consumer", private: true, type: "module", dependencies: { "solid-js": "1.9.9" } }, null, 2) + "\n",
+      JSON.stringify({ name: "solidraw-consumer", private: true, type: "module", dependencies: { "solid-js": "^2.0.3" } }, null, 2) + "\n",
     );
     execSync("npm install --no-fund --no-audit", { cwd: project, stdio: "inherit" });
     assertProjectHasNoVite(project, "after npm install");
@@ -163,11 +163,11 @@ test.describe("packed CLI consumer", () => {
     mkdirSync(path.join(project, "components"), { recursive: true });
     writeFileSync(
       path.join(project, "components/Badge.tsx"),
-      `import { createSignal, onMount } from "solid-js";
+      `import { createSignal, onSettled } from "solid-js";
 
 export default function Badge() {
   const [n, setN] = createSignal(1);
-  onMount(() => setN(2));
+  onSettled(() => { setN(2); });
   return <text x={40} y={120} text={String(n())} />;
 }
 `,

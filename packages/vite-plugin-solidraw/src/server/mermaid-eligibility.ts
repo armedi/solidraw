@@ -68,14 +68,14 @@ function sourceOf(el: t.JSXElement): string | undefined {
   if (!raw.trim()) {
     raw = "";
     for (const child of el.children) {
-      if (t.isJSXText(child)) raw += solidJsxText(child.extra?.raw as string ?? child.value);
+      if (t.isJSXText(child)) raw += solidJsxText(child.value);
       else if (t.isJSXExpressionContainer(child) && t.isJSXEmptyExpression(child.expression)) continue;
       else {
         const text = literalString(child);
         if (text === undefined) return undefined;
-        // Solid's universal compiler HTML-escapes statically evaluated text
-        // expressions. mermaidSourceOf unescapes it after concatenation.
-        raw += text.replace(/&/g, "&amp;").replace(/</g, "&lt;");
+        // Solid 2 compiles statically evaluated text expressions verbatim.
+        // mermaidSourceOf unescapes `&lt;` / `&gt;` / `&amp;` after concatenation.
+        raw += text;
       }
     }
   }

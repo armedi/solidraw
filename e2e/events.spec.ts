@@ -194,7 +194,7 @@ test("mermaid handlers fire on the diagram and survive a move", async ({ page })
   expect(tag).toContain("onPointerEnter={() => setDiagramHover(true)}");
   expect(tag).toContain("onPointerLeave={() => setDiagramHover(false)}");
   expect((await shapes(page))[groupKey].id).toBe(id);
-  // The move's HMR re-mounts Events (solid-refresh is not granular), which
+  // The move's HMR re-mounts Events (the refresh transform is not granular), which
   // resets its signals. Wait for that remount to have landed — the label reads
   // "Diagram 0" again — so the click below is not lost to the reset.
   await expectCanvasQuiescent(page);
