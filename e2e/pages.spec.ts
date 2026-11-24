@@ -186,6 +186,27 @@ export default function FsRename() {
   renameSync(newDir, NESTED_DIR);
 });
 
+test('page declared as "Page 1" keeps its name on first load', async ({ page }) => {
+  const abs = path.join(PAGES_DIR, "e2e-page-one.tsx");
+  rmSync(abs, { force: true });
+  const source = `/** @solidraw-page-id solidraw-e2e000000000066 */
+export const name = "Page 1";
+
+export default function PageOne() {
+  return <frame name="Page 1" w={400} h={280}><text x={24} y={40} text="Page one" /></frame>;
+}
+`;
+  writeFileSync(abs, source);
+  try {
+    await openEditor(page);
+    await expect.poll(async () => (await tldrawPageNames(page)).includes("Page 1"), { timeout: 15_000 }).toBe(true);
+    expect(await tldrawPageNames(page)).not.toContain("Page 2");
+    expect(read(abs)).toBe(source);
+  } finally {
+    rmSync(abs, { force: true });
+  }
+});
+
 test("filesystem: delete page file removes tldraw page live", async ({ page }) => {
   await openEditor(page);
   writeFileSync(
