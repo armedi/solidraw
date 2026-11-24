@@ -106,7 +106,6 @@ export function syncTldrawPagesFromManifest(editor: Editor, manifest: SolidrawPa
           meta: { ...existing.meta, ...meta },
         });
       } else {
-        if (existing.name !== spec.name) editor.updatePage({ id: existing.id, name: spec.name });
         if (
           metaModulePath(existing) !== spec.modulePath ||
           metaPageId(existing) !== spec.tldrawIdKey ||
@@ -127,6 +126,13 @@ export function syncTldrawPagesFromManifest(editor: Editor, manifest: SolidrawPa
       if (mod && wantByPath.has(mod)) continue;
       if (pid || mod) editor.deletePage(p.id);
       else if (manifest.length > 0) editor.deletePage(p.id);
+    }
+
+    // tldraw's createPage dedupes names against pages that exist at that moment
+    // (e.g. its default "Page 1", deleted above), so apply declared names last.
+    for (const spec of manifest) {
+      const existing = findExistingPage(editor, spec);
+      if (existing && existing.name !== spec.name) editor.updatePage({ id: existing.id, name: spec.name });
     }
 
     reorderTldrawPagesToMatchManifest(editor, manifest);
