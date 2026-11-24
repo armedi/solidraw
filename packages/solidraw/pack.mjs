@@ -1,7 +1,12 @@
 /**
  * Pack `solidraw` and its workspace plugin into tarballs that install outside
  * the monorepo. `workspace:*` is rewritten to a `file:` dependency on the
- * plugin tarball so `npx --package ./solidraw-x.tgz solidraw` can install it.
+ * plugin tarball, so a consumer install of the CLI tarball pulls the plugin
+ * from the second tarball instead of a workspace link.
+ *
+ * `pnpm pack` keeps the whole pack on the pnpm side: it is byte-deterministic,
+ * and with `--config.ignore-scripts` it does not run `prepack`. It does not
+ * touch `~/.npm` either, which `npm pack` does (one `_cacache` entry per run).
  *
  * Does not rebuild: `pnpm build` must have produced dist/ already. Rebuilding
  * here would wipe the plugin dist out from under a running dev server.
@@ -9,7 +14,7 @@
  * Usage: node packages/solidraw/pack.mjs <outDir>
  * Prints SOLIDRAW_TGZ=<path> on the last line.
  */
-import { execSync } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -39,7 +44,9 @@ for (const file of [
   }
 }
 
-execSync("npm pack --ignore-scripts --pack-destination " + JSON.stringify(outDir), {
+// execFileSync, not execSync: a shell would expand `$` and backticks that can
+// appear in a temp path.
+execFileSync("pnpm", ["pack", "--config.ignore-scripts=true", "--pack-destination", outDir], {
   cwd: pluginDir,
   stdio: "inherit",
 });
@@ -62,8 +69,11 @@ try {
   delete pkg.scripts;
   delete pkg.devDependencies;
   writeFileSync(path.join(stage, "package.json"), JSON.stringify(pkg, null, 2) + "\n");
-  execSync("npm pack --ignore-scripts --pack-destination " + JSON.stringify(outDir), {
-    cwd: stage,
+  // `--dir` (not `cwd`) keeps pnpm's version resolution anchored in the repo,
+  // whose `packageManager` pins it. The stage directory has no such field, so
+  // a cwd there would let pnpm pick a different version for the second pack.
+  execFileSync("pnpm", ["--dir", stage, "pack", "--config.ignore-scripts=true", "--pack-destination", outDir], {
+    cwd: here,
     stdio: "inherit",
   });
 } finally {
