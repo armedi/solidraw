@@ -667,6 +667,11 @@ test("pending drag write-back is flushed before conversion uses the tag position
   });
   try {
     const from = await selectDiagram(page, info.key);
+    // tldraw 5 handles a double click on pointer down and turns a double click
+    // on a non-editable shape into a new text shape. Selecting the diagram and
+    // starting the drag within the double-click window would be that double
+    // click, so wait it out before dragging.
+    await page.waitForTimeout(520);
     await dragOnCanvas(page, from, { x: from.x + 160, y: from.y + 120 });
     const dragged = await page.evaluate((key) => {
       const ed = (window as any).__solidrawEditor;

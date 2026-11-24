@@ -313,6 +313,51 @@ async function pngPixelDiff(
   );
 }
 
+/** A page whose every element sits inside one frame: a v5 "export bounds container". */
+const FRAMED_PAGE = `export default function Framed() {
+  return (
+    <frame name="F" x={0} y={0} w={200} h={100}>
+      <rect x={10} y={10} w={60} h={40} />
+      <text x={20} y={60} text="inside" />
+    </frame>
+  );
+}
+`;
+
+test("padding applies to a selection a frame contains; a lone frame still clips", async ({ page }) => {
+  const project = createExportProject({ extraPages: { "framed.tsx": FRAMED_PAGE } });
+  const server = await startExportServer(project);
+  try {
+    await page.goto(exportPageUrl(server, "pages/framed.tsx"));
+    await page.waitForFunction(() => Boolean((window as any).__solidrawExport));
+    const out = await page.evaluate(async () => {
+      const bridge = (window as any).__solidrawExport;
+      const inventory = await bridge.ready();
+      const all = inventory.elements.map((element: ElementInfo) => element.key);
+      const options = { background: true, darkMode: false };
+      const pad0 = await bridge.exportImage(all, { ...options, format: "png", padding: 0, scale: 1 });
+      const pad16 = await bridge.exportImage(all, { ...options, format: "png", padding: 16, scale: 1 });
+      const loneFrame = await bridge.exportImage([all[0]], { ...options, format: "png", padding: 16, scale: 1 });
+      return {
+        types: inventory.elements.map((element: ElementInfo) => element.type),
+        pad0: [pad0.width, pad0.height],
+        pad16: [pad16.width, pad16.height],
+        loneFrame: [loneFrame.width, loneFrame.height],
+      };
+    });
+    expect(out.types).toEqual(["frame", "geo", "text"]);
+    // tldraw 5 treats a frame containing every selected shape as an "export
+    // bounds container" and drops the padding; the contract is that every
+    // selection except a lone frame is padded (tldraw 3's rule).
+    expect(out.pad0).toEqual([200, 100]);
+    expect(out.pad16).toEqual([232, 132]);
+    expect(out.loneFrame, "a lone frame ignores padding").toEqual([200, 100]);
+  } finally {
+    await server.close();
+    removeExportProject(project);
+  }
+});
+
 test("one tab swaps A→B→A in place; inventories equal fresh ?page= tabs", async ({ page, context }) => {
   const fromSvg = (image: BridgeImage) => normalizeExportSvg(Buffer.from(image.base64, "base64").toString("utf8"));
   const project = createExportProject({

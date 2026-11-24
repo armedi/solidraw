@@ -172,7 +172,26 @@ test("showcase: canvas group Ctrl+G and ungroup writeback", async ({ page }) => 
 
   const gc = await wrappedGroupCenter();
   expect(gc).toBeTruthy();
-  const tldrawUngroup = await focusTldrawApplication(page, gc!, { escape: false });
+  // tldraw 5 lowered the shape hit margin (8px in v3, 4.5px now), so the empty
+  // gap between the two grouped rects is no longer a hit. Click a child of the
+  // wrapped group: in tldraw, clicking a child of an unfocused group selects it.
+  const groupChildCenter = await page.evaluate(() => {
+    const ed = (window as any).__solidrawEditor;
+    const group = ed
+      .getCurrentPageShapes()
+      .find(
+        (g: any) =>
+          g.type === "group" &&
+          String(g.meta?.solidrawFile ?? "").includes("Showcase") &&
+          String(g.meta?.solidrawStableId ?? "") !== "0.11" &&
+          ed.getCurrentPageShapes().filter((s: any) => String(s.parentId) === String(g.id)).length >= 2,
+      );
+    const child = ed.getCurrentPageShapes().find((s: any) => String(s.parentId) === String(group.id));
+    const b = ed.getShapePageBounds(child.id);
+    return ed.pageToScreen({ x: b.x + b.w / 2, y: b.y + b.h / 2 });
+  });
+  const tldrawUngroup = await focusTldrawApplication(page, groupChildCenter, { escape: false });
+  await expect.poll(() => page.evaluate(() => (window as any).__solidrawEditor.getSelectedShapeIds().length), { timeout: 10_000 }).toBe(1);
   await tldrawUngroup.press("ControlOrMeta+Shift+g");
   await expectSettled(page, { timeout: 1500 });
   await expect.poll(() => (read(SHOWCASE).match(/<group/g) ?? []).length, { timeout: 20_000 }).toBe(beforeGroups);

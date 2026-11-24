@@ -173,7 +173,7 @@ export async function selectPageFromMenu(page: Page, pageName: string) {
   await page.waitForTimeout(100);
 }
 
-/** Rename via page menu edit mode (double-click flow uses inline input). */
+/** Rename via the page menu's inline editor (tldraw 5: double-click the label). */
 export async function renamePageFromMenu(page: Page, fromName: string, toName: string) {
   await openPageMenu(page);
   const tldrawId = await page.evaluate((name) => {
@@ -181,23 +181,22 @@ export async function renamePageFromMenu(page: Page, fromName: string, toName: s
     return ed.getPages().find((p: { name: string }) => p.name === name)?.id as string | undefined;
   }, fromName);
   if (!tldrawId) throw new Error(`tldraw page not found: ${fromName}`);
-  await page.getByTestId("page-menu.edit").click();
   const row = page.locator(`[data-pageid="${tldrawId}"]`);
+  await row.locator("button.tlui-page-menu__item__button").dblclick();
   const input = row.locator("input").first();
   await input.waitFor({ state: "visible", timeout: 15_000 });
   await input.fill(toName);
   await input.press("Enter");
-  const editBtn = page.getByTestId("page-menu.edit");
-  if (await editBtn.isVisible().catch(() => false)) await editBtn.click();
   await expect.poll(async () => (await tldrawPageNames(page)).includes(toName), { timeout: 15_000 }).toBe(true);
   await page.keyboard.press("Escape");
 }
 
-/** Move a page one step down via the row submenu. */
+/** Move a page one step down via the row submenu (trigger reveals on hover in tldraw 5). */
 export async function movePageDownInMenu(page: Page, pageName: string) {
   await openPageMenu(page);
   const row = page.getByTestId("page-menu.item").filter({ hasText: pageName, exact: false });
-  await row.locator(".tlui-page_menu__item__submenu button").first().click();
+  await row.hover();
+  await row.getByTestId("page-menu.item-submenu").click();
   await page.getByRole("menuitem", { name: /move down/i }).click();
   await page.waitForTimeout(900);
   await page.keyboard.press("Escape");
@@ -214,7 +213,8 @@ export function readMetaOrder(metaFile: string): string[] {
 export async function deletePageFromMenu(page: Page, pageName: string) {
   await openPageMenu(page);
   const row = page.getByTestId("page-menu.item").filter({ hasText: pageName });
-  await row.locator(".tlui-page_menu__item__submenu button").first().click();
+  await row.hover();
+  await row.getByTestId("page-menu.item-submenu").click();
   await page.getByRole("menuitem", { name: /delete/i }).click();
   await page.waitForTimeout(800);
 }
