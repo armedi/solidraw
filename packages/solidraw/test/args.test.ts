@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { HELP, parseCliArgs, type ExportArgs, type OpenArgs } from "../src/args.ts";
+import { HELP, parseCliArgs, type ExportArgs, type InitArgs, type OpenArgs } from "../src/args.ts";
 
 const openDefaults = { command: "open", dir: ".", port: undefined, host: undefined, open: true };
 const exportDefaults = {
@@ -30,6 +30,12 @@ function exportArgs(argv: string[]): ExportArgs {
   return args;
 }
 
+function init(argv: string[]): InitArgs {
+  const args = parseCliArgs(argv);
+  if (args.command !== "init") throw new Error(`expected init, got ${args.command}`);
+  return args;
+}
+
 describe("help and version", () => {
   it("prints help for a bare invocation", () => {
     expect(parseCliArgs([])).toEqual({ command: "help" });
@@ -50,9 +56,16 @@ describe("help and version", () => {
   });
 
   it("documents both commands, their flags, and the export defaults", () => {
+    expect(HELP).toContain("solidraw init [dir]");
     expect(HELP).toContain("solidraw open [dir]");
     expect(HELP).toContain("solidraw export [dir]");
     for (const flag of [
+      "--overwrite",
+      "--no-overwrite",
+      "--immediate",
+      "--no-immediate",
+      "-i, --interactive",
+      "--no-interactive",
       "--open",
       "--no-open",
       "-p, --port",
@@ -76,6 +89,7 @@ describe("help and version", () => {
     }
     expect(HELP).toContain("png (default)");
     expect(HELP).toContain("page (default)");
+    expect(HELP).toContain("init default: solidraw-project");
     expect(HELP).toContain("padding in pixels (default: 32)");
     expect(HELP).toContain("multiplier (default: 1)");
     expect(HELP).toContain("<tmp>/solidraw-export/<unique>/");
@@ -87,6 +101,9 @@ describe("help and version", () => {
 
   it("contains the documented examples", () => {
     for (const example of [
+      "npx solidraw init",
+      "npx solidraw init my-drawing --immediate",
+      "npx solidraw init . --overwrite --no-interactive",
       "npx solidraw open",
       "npx solidraw open ./my-app --port 3000 --no-open",
       "npx solidraw export",
@@ -103,6 +120,7 @@ describe("commands", () => {
   it("rejects the legacy direct-directory form and unknown words", () => {
     for (const argv of [["./app"], ["./app", "--port", "3000"], ["."], ["nope"]]) {
       expect(() => parseCliArgs(argv)).toThrow(/unknown command/);
+      expect(() => parseCliArgs(argv)).toThrow(/solidraw init \[dir\]/);
       expect(() => parseCliArgs(argv)).toThrow(/solidraw open \[dir\]/);
       expect(() => parseCliArgs(argv)).toThrow(/solidraw export \[dir\]/);
     }
@@ -161,6 +179,79 @@ describe("open", () => {
     expect(() => parseCliArgs(["open", "--port", "nope"])).toThrow(/invalid port/);
     expect(() => parseCliArgs(["open", "--port="])).toThrow(/invalid port/);
     expect(() => parseCliArgs(["open", "--port=70000"])).toThrow(/invalid port/);
+  });
+});
+
+describe("init", () => {
+  it("leaves dir and every flag undefined when omitted", () => {
+    expect(parseCliArgs(["init"])).toEqual({
+      command: "init",
+      dir: undefined,
+      overwrite: undefined,
+      immediate: undefined,
+      interactive: undefined,
+    });
+  });
+
+  it("takes the directory", () => {
+    expect(init(["init", "my-app"]).dir).toBe("my-app");
+  });
+
+  it("parses each flag and lets the last of two opposite flags win", () => {
+    expect(init(["init", "--overwrite"]).overwrite).toBe(true);
+    expect(init(["init", "--no-overwrite"]).overwrite).toBe(false);
+    expect(init(["init", "--overwrite", "--no-overwrite"]).overwrite).toBe(false);
+    expect(init(["init", "--no-overwrite", "--overwrite"]).overwrite).toBe(true);
+
+    expect(init(["init", "--immediate"]).immediate).toBe(true);
+    expect(init(["init", "--no-immediate"]).immediate).toBe(false);
+    expect(init(["init", "--immediate", "--no-immediate"]).immediate).toBe(false);
+    expect(init(["init", "--no-immediate", "--immediate"]).immediate).toBe(true);
+
+    expect(init(["init", "-i"]).interactive).toBe(true);
+    expect(init(["init", "--interactive"]).interactive).toBe(true);
+    expect(init(["init", "--no-interactive"]).interactive).toBe(false);
+    expect(init(["init", "-i", "--no-interactive"]).interactive).toBe(false);
+    expect(init(["init", "--no-interactive", "--interactive"]).interactive).toBe(true);
+    expect(init(["init", "--no-interactive", "-i"]).interactive).toBe(true);
+  });
+
+  it("takes the directory before or after flags", () => {
+    expect(init(["init", "my-app", "--overwrite"]).dir).toBe("my-app");
+    expect(init(["init", "--immediate", "my-app"]).dir).toBe("my-app");
+    expect(
+      init(["init", "--overwrite", "my-app", "--no-immediate", "-i"]),
+    ).toEqual({
+      command: "init",
+      dir: "my-app",
+      overwrite: true,
+      immediate: false,
+      interactive: true,
+    });
+  });
+
+  it("treats words after -- as positional", () => {
+    expect(parseCliArgs(["init", "--", "--overwrite"])).toEqual({
+      command: "init",
+      dir: "--overwrite",
+      overwrite: undefined,
+      immediate: undefined,
+      interactive: undefined,
+    });
+  });
+
+  it("takes at most one directory", () => {
+    expect(() => parseCliArgs(["init", "a", "b"])).toThrow(/at most one directory/);
+  });
+
+  it("rejects unknown options", () => {
+    expect(() => parseCliArgs(["init", "--port", "3000"])).toThrow(/unknown option --port for 'init'/);
+    expect(() => parseCliArgs(["init", "--nope"])).toThrow(/unknown option --nope for 'init'/);
+  });
+
+  it("still honours help and version", () => {
+    expect(parseCliArgs(["init", "-h"])).toEqual({ command: "help" });
+    expect(parseCliArgs(["init", "--version"])).toEqual({ command: "version" });
   });
 });
 

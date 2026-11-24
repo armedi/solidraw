@@ -20,6 +20,13 @@ export async function runCli(argv: string[]): Promise<void> {
     console.log(cliVersion());
     return;
   }
+  if (args.command === "init") {
+    // Scaffolding needs only Node and @clack/prompts; keep Vite, Playwright,
+    // and vite-plugin-solidraw out of its module graph.
+    const { runInit } = await import("./init.js");
+    await runInit(args);
+    return;
+  }
   if (args.command === "export-stop") {
     installSignalHandlers();
     // The client is light (no Vite, Playwright, or plugin); it either talks to
