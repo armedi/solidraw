@@ -12,7 +12,7 @@
  * an unchanged, cached page module persists across swaps (the same model as
  * the editor's HMR), and styles a page module injected stay in the document.
  */
-import type { Editor, TLAsset, TLAssetId, TLFontFace, TLImageExportOptions, TLShape, TLShapeId } from "tldraw";
+import type { Box, Editor, TLAsset, TLAssetId, TLFontFace, TLImageExportOptions, TLShape, TLShapeId } from "tldraw";
 import {
   getMermaidRenderState,
   hasPendingRendererBatch,
@@ -386,6 +386,33 @@ function clearPage(editor: Editor): void {
   );
 }
 
+/**
+ * Export bounds, matching the contract these exports had on tldraw 3.
+ *
+ * tldraw 3 padded the union of the selected shapes' masked page bounds by
+ * `padding`, except for a lone frame, which was clipped to its own bounds with
+ * no padding. tldraw 5 changed the default: a frame or image that contains
+ * every other selected shape ("export bounds container") suppresses the padding
+ * entirely, so a page whose elements all live in one frame would export
+ * unpadded. Passing the bounds explicitly keeps the documented rule and skips
+ * that heuristic, which only applies to bounds tldraw computes itself.
+ */
+function exportBounds(editor: Editor, ids: TLShapeId[], padding: number): Box | undefined {
+  const included = editor.getShapeAndDescendantIds(ids);
+  let box: Box | undefined;
+  for (const shape of editor.getCurrentPageShapes()) {
+    if (!included.has(shape.id)) continue;
+    if (editor.isShapeHidden(shape)) continue;
+    const bounds = editor.getShapeMaskedPageBounds(shape.id);
+    if (!bounds) continue;
+    box = box ? box.union(bounds).clone() : bounds.clone();
+  }
+  if (!box) return undefined;
+  const loneFrame = ids.length === 1 && editor.isShapeFrameLike(ids[0]!);
+  if (!loneFrame) box.expandBy(padding);
+  return box;
+}
+
 /** `"/" + page`, plus `"?" + query` when the query is non-empty. */
 function pageImportUrl(page: string, query?: string): string {
   const base = page.startsWith("/") ? page : `/${page}`;
@@ -509,9 +536,14 @@ export function installExportBridge(editor: Editor, initialPage?: string): void 
           format: options.format,
           background: options.background,
           darkMode: options.darkMode,
-          padding: options.padding,
+          // Bounds are explicit (see exportBounds), and tldraw expands explicit
+          // bounds by `padding`, so the padding is applied here instead.
+          padding: 0,
           scale: 1,
         };
+        const bounds = exportBounds(editor, ids, options.padding);
+        if (!bounds) throw new Error(`nothing to export on page ${page}`);
+        exportOptions.bounds = bounds;
         // PNG pixel size comes from pixelRatio; SVG keeps tldraw's pixels 1:1.
         if (options.format === "png") exportOptions.pixelRatio = options.scale;
 

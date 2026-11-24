@@ -11,15 +11,11 @@
  * shape retains its last displayed snapshot. An unpainted shape is not convertible.
  */
 import { PeleError, render, type RenderResult } from "pele";
-import { DefaultFontFaces, getDefaultColorTheme, type Editor, type TLBaseShape } from "tldraw";
+import { DEFAULT_THEME, DefaultFontFaces, type Editor } from "tldraw";
 import { LruMap } from "../shared/lru.ts";
+import type { MermaidShape } from "../shared/shapes.ts";
 
-export type MermaidShape = TLBaseShape<"solidraw-mermaid", {
-  source: string;
-  w: number;
-  h: number;
-  fontReady: boolean;
-}>;
+export type { MermaidShape } from "../shared/shapes.ts";
 
 export const MERMAID_FONT_FAMILY = "tldraw_sans, sans-serif";
 export const MERMAID_FONT_SIZE = 16;
@@ -39,7 +35,7 @@ export const MERMAID_PICTURE_CSS = `.solidraw-mermaid-picture, .solidraw-mermaid
 }`;
 
 export function getMermaidThemeContext(isDarkMode: boolean) {
-  const t = getDefaultColorTheme({ isDarkMode });
+  const t = DEFAULT_THEME.colors[isDarkMode ? "dark" : "light"];
   return {
     isDarkMode,
     cssVariables: {

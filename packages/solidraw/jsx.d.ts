@@ -202,7 +202,7 @@ type GeoProps = BoxProps & {
   geo?: GeoKind;
   color?: SolidrawStyleColor | string;
   labelColor?: SolidrawStyleColor | string;
-  fill?: "none" | "semi" | "solid" | "pattern" | "fill";
+  fill?: "none" | "semi" | "solid" | "pattern" | "fill" | "lined-fill";
   dash?: "draw" | "solid" | "dashed" | "dotted";
   size?: "s" | "m" | "l" | "xl";
   font?: "draw" | "sans" | "serif" | "mono";

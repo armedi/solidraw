@@ -28,7 +28,11 @@ export class MermaidShapeUtil extends ShapeUtil<MermaidShape> {
     return new Rectangle2d({ width: shape.props.w, height: shape.props.h, isFilled: true });
   }
   component(shape: MermaidShape) { return <MermaidPicture shape={shape} />; }
-  indicator(shape: MermaidShape) { return <rect width={shape.props.w} height={shape.props.h} />; }
+  getIndicatorPath(shape: MermaidShape) {
+    const path = new Path2D();
+    path.rect(0, 0, shape.props.w, shape.props.h);
+    return path;
+  }
 
   override toSvg(shape: MermaidShape, ctx: SvgExportContext) {
     const state = getMermaidRenderState(shape);

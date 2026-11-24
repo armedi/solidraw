@@ -1,5 +1,5 @@
 /** Map Solid layout nodes ↔ tldraw shape records (props + meta). */
-import { getIndices, type TLShape } from "tldraw";
+import { b64Vecs, getIndices, type TLShape } from "tldraw";
 import { MERMAID_DEFAULT_SIZE } from "../mermaid/diagram.ts";
 import { mermaidSourceOf } from "../mermaid/source.ts";
 import { plainTextFromRichText, richTextFromProp } from "../shared/rich-text.ts";
@@ -119,6 +119,8 @@ function geoProps(n: SolidrawNode, prev: Record<string, unknown>) {
     h: num(p.h ?? p.height, Number(prev.h ?? 80)),
     growY: num(p.growY, Number(prev.growY ?? 0)),
     scale: num(p.scale, Number(prev.scale ?? 1)),
+    flipX: Boolean(p.flipX ?? prev.flipX ?? false),
+    flipY: Boolean(p.flipY ?? prev.flipY ?? false),
     url: String(p.url ?? prev.url ?? ""),
     labelColor: pickStyle(p.labelColor, STYLE_COLORS, String(prev.labelColor ?? "black")),
     font: pickStyle(p.font, STYLE_FONTS, String(prev.font ?? "draw")),
@@ -144,7 +146,24 @@ function linePointsFromProp(p: Record<string, unknown>, prev: Record<string, unk
 }
 
 function drawSegmentsFromProp(p: Record<string, unknown>, prev: Record<string, unknown>) {
-  if (Array.isArray(p.segments)) return p.segments;
+  if (Array.isArray(p.segments)) {
+    return (p.segments as Array<Record<string, unknown>>).map((segment) => {
+      const type = segment.type === "straight" ? "straight" : "free";
+      if (typeof segment.path === "string") {
+        const dim = segment.dim === 2 || segment.dim === 3 ? { dim: segment.dim } : {};
+        return { type, path: segment.path, ...dim };
+      }
+      const points = Array.isArray(segment.points) ? segment.points.filter(isPoint) : [];
+      return {
+        type,
+        path: b64Vecs.encodePoints(points.map((pt) => ({
+          x: num(pt.x, 0),
+          y: num(pt.y, 0),
+          z: num((pt as { z?: unknown }).z, 0.5),
+        }))),
+      };
+    });
+  }
   return prev.segments ?? [];
 }
 
@@ -208,7 +227,7 @@ export function shapeRecord(entry: PlanEntry, parentId: string, existing?: TLSha
         start: { x: num(start.x, 0), y: num(start.y, 0) },
         end: { x: num(end.x, 100), y: num(end.y, 0) },
         bend: num(p.bend, Number(prev.bend ?? 0)),
-        text: String(p.text ?? p.label ?? prev.text ?? ""),
+        richText: richTextFromProp(p.richText, n.children as never, textOf(n) || String(p.label ?? "") || plainTextFromRichText(prev.richText)),
         labelPosition: num(p.labelPosition, Number(prev.labelPosition ?? 0.5)),
         elbowMidPoint: num(p.elbowMidPoint, Number(prev.elbowMidPoint ?? 0.5)),
         arrowheadStart: pickStyle(p.arrowheadStart ?? p.startHead, ARROW_HEADS as unknown as string[], String(prev.arrowheadStart ?? "none")),
@@ -234,6 +253,8 @@ export function shapeRecord(entry: PlanEntry, parentId: string, existing?: TLSha
       props = {
         segments: drawSegmentsFromProp(p, prev),
         scale: num(p.scale, Number(prev.scale ?? 1)),
+        scaleX: num(p.scaleX, 1),
+        scaleY: num(p.scaleY, 1),
         isComplete: p.isComplete != null ? Boolean(p.isComplete) : prev.isComplete ?? true,
         isClosed: Boolean(p.isClosed ?? prev.isClosed ?? false),
         isPen: Boolean(p.isPen ?? prev.isPen ?? false),
@@ -244,6 +265,8 @@ export function shapeRecord(entry: PlanEntry, parentId: string, existing?: TLSha
       props = {
         segments: drawSegmentsFromProp(p, prev),
         scale: num(p.scale, Number(prev.scale ?? 1)),
+        scaleX: num(p.scaleX, 1),
+        scaleY: num(p.scaleY, 1),
         isComplete: p.isComplete != null ? Boolean(p.isComplete) : prev.isComplete ?? true,
         isPen: Boolean(p.isPen ?? prev.isPen ?? false),
         color: pickStyle(p.color, STYLE_COLORS, String(prev.color ?? "yellow")),

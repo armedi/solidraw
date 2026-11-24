@@ -1,13 +1,34 @@
-import { sortByIndex, type IndexKey, type Editor, type TLArrowBinding, type TLAssetId, type TLShape } from "tldraw";
+import {
+  getPointsFromDrawSegment,
+  sortByIndex,
+  type IndexKey,
+  type Editor,
+  type TLArrowBinding,
+  type TLAssetId,
+  type TLDrawShapeSegment,
+  type TLShape,
+} from "tldraw";
 import { plainTextFromRichText, richTextToSourceLiteral } from "../shared/rich-text.ts";
+import { GEO_KINDS, tagFromTldrawShape } from "../shared/shapes.ts";
 import { type PatchProps } from "./design-bridge.ts";
 
 function richTextToPlain(richText: unknown): string {
   return plainTextFromRichText(richText);
 }
-import { GEO_KINDS, tagFromTldrawShape } from "../shared/shapes.ts";
 
 const round2 = (n: number) => Math.round(n * 100) / 100;
+
+/** Draw/highlight store segments as base64 paths; source uses point lists. */
+function drawSegmentsToProp(segments: unknown, scaleX: unknown, scaleY: unknown) {
+  if (!Array.isArray(segments)) return [];
+  const sx = Number(scaleX ?? 1);
+  const sy = Number(scaleY ?? 1);
+  return (segments as TLDrawShapeSegment[]).map((segment) => ({
+    type: segment.type,
+    points: getPointsFromDrawSegment(segment, Number.isFinite(sx) ? sx : 1, Number.isFinite(sy) ? sy : 1)
+      .map((pt) => ({ x: round2(pt.x), y: round2(pt.y), z: round2(pt.z) })),
+  }));
+}
 
 /** Full precision for rotation (degrees). */
 export function rotationDeg(rad: number) {
@@ -80,7 +101,11 @@ export function shapeToPatchProps(shape: TLShape, editor?: Editor): PatchProps {
       if (typeof p[k] === "string") props[k] = p[k] as string;
     }
     props.bend = Number(p.bend ?? 0);
-    props.text = String(p.text ?? "");
+    if (p.richText) {
+      const serialized = JSON.stringify(p.richText);
+      if (serialized.includes('"marks"')) props.richText = richTextToSourceLiteral(p.richText);
+      else props.text = richTextToPlain(p.richText);
+    } else props.text = "";
     props.labelPosition = Number(p.labelPosition ?? 0.5);
     if (typeof p.arrowheadStart === "string") props.arrowheadStart = p.arrowheadStart;
     if (typeof p.arrowheadEnd === "string") props.arrowheadEnd = p.arrowheadEnd;
@@ -103,7 +128,7 @@ export function shapeToPatchProps(shape: TLShape, editor?: Editor): PatchProps {
     if (typeof p.size === "string") props.size = p.size;
     if (typeof p.dash === "string") props.dash = p.dash;
     props.scale = Number(p.scale ?? 1);
-    props.segments = JSON.stringify(p.segments ?? []);
+    props.segments = JSON.stringify(drawSegmentsToProp(p.segments, p.scaleX, p.scaleY));
     props.isComplete = Boolean(p.isComplete);
     props.isPen = Boolean(p.isPen);
     if (type === "draw") {
@@ -163,7 +188,7 @@ export function tagForNewShape(shape: TLShape): string | null {
   const tag = tagFromTldrawShape(shape.type, shape.props as Record<string, unknown>);
   if (tag) return tag;
   if (shape.type === "geo") {
-    const geo = String((shape.props as Record<string, unknown>).geo ?? "rectangle");
+    const geo = String(shape.props.geo ?? "rectangle");
     if ((GEO_KINDS as readonly string[]).includes(geo)) return tagFromTldrawShape("geo", { geo }) ?? "geo";
   }
   return null;

@@ -1,11 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   AssetRecordType,
-  DEFAULT_SUPPORTED_IMAGE_TYPES,
-  DEFAULT_SUPPORT_VIDEO_TYPES,
-  getDefaultColorTheme,
+  getAssetInfo,
   getHashForBuffer,
-  getMediaAssetInfoPartial,
   Tldraw,
   type Editor,
 } from "tldraw";
@@ -485,7 +482,7 @@ export function DesignSurface({ options }: { options: SolidrawClientOptions }) {
           win.__solidrawConvertDiagram = (shapeId: string) => convertDisplayedDiagram(ed, shapeId as never);
           // Paint-fidelity test seam: expose the raw tldraw theme, not the
           // converter's interpretation of it.
-          win.__solidrawConvertTheme = () => getDefaultColorTheme({ isDarkMode: ed.user.getIsDarkMode() });
+          win.__solidrawConvertTheme = () => ed.getCurrentTheme().colors[ed.getColorMode()];
           exposeSolidrawSyncMetricsOnWindow();
           wireCanvasToCode(ed, sceneEntryRelRef.current);
           if (options.pages?.length && !sceneBootedRef.current) {
@@ -535,8 +532,6 @@ export function DesignSurface({ options }: { options: SolidrawClientOptions }) {
             });
           }
           ed.registerExternalAssetHandler("file", async ({ file, assetId: providedId }) => {
-            const isImage = (DEFAULT_SUPPORTED_IMAGE_TYPES as readonly string[]).includes(file.type);
-            const isVideo = (DEFAULT_SUPPORT_VIDEO_TYPES as readonly string[]).includes(file.type);
             const buf = await file.arrayBuffer();
             const bytes = new Uint8Array(buf);
             let bin = "";
@@ -549,9 +544,10 @@ export function DesignSurface({ options }: { options: SolidrawClientOptions }) {
             const json = (await res.json()) as { ok?: boolean; src?: string };
             if (!json.ok || !json.src) throw new Error("saveAsset failed");
             const assetId = providedId ?? AssetRecordType.createId(getHashForBuffer(buf));
-            const partial = await getMediaAssetInfoPartial(file, assetId, isImage, isVideo);
-            partial.props.src = json.src;
-            return AssetRecordType.create(partial);
+            const asset = await getAssetInfo(ed, file, assetId);
+            if (!asset) throw new Error(`saveAsset failed: no asset type for ${file.type || file.name}`);
+            asset.props.src = json.src;
+            return AssetRecordType.create(asset);
           });
           installMermaidClipboard(ed);
           ed.focus();

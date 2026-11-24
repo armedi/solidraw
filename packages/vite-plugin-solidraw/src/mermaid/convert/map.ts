@@ -4,7 +4,7 @@
  * engine or a Mermaid renderer.
  */
 import {
-  getDefaultColorTheme,
+  DEFAULT_THEME,
   renderHtmlFromRichTextForMeasurement,
   toRichText,
   type Editor,
@@ -72,7 +72,7 @@ function hexRgb(value: string): Rgb | null {
 }
 
 function paletteFor(isDarkMode: boolean): { fills: PaletteEntry[]; strokes: StrokeEntry[] } {
-  const theme = getDefaultColorTheme({ isDarkMode });
+  const theme = DEFAULT_THEME.colors[isDarkMode ? "dark" : "light"];
   const fills: PaletteEntry[] = [];
   const strokes: StrokeEntry[] = [];
   for (const name of STYLE_COLORS) {

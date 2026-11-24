@@ -1,6 +1,42 @@
 /**
  * JSX tag ↔ native tldraw shape mapping shared by renderer, canvas sync, ids, and AST tools.
  */
+import type {
+  TLDefaultColorStyle,
+  TLDefaultDashStyle,
+  TLDefaultFillStyle,
+  TLDefaultSizeStyle,
+  TLShape,
+} from "tldraw";
+
+/** Stored props of the `<mermaid>` diagram shape. */
+export type MermaidShapeProps = {
+  source: string;
+  w: number;
+  h: number;
+  fontReady: boolean;
+};
+
+/** Stored props of the legacy `solidraw-rect` canvas shape. */
+export type SolidrawRectShapeProps = {
+  w: number;
+  h: number;
+  r: number;
+  color: TLDefaultColorStyle;
+  fill: TLDefaultFillStyle;
+  dash: TLDefaultDashStyle;
+  size: TLDefaultSizeStyle;
+};
+
+declare module "tldraw" {
+  export interface TLGlobalShapePropsMap {
+    "solidraw-mermaid": MermaidShapeProps;
+    "solidraw-rect": SolidrawRectShapeProps;
+  }
+}
+
+export type MermaidShape = TLShape<"solidraw-mermaid">;
+export type SolidrawRectShape = TLShape<"solidraw-rect">;
 
 /** Native tldraw geo kinds (GeoShapeGeoStyle). */
 export const GEO_KINDS = [
@@ -139,7 +175,7 @@ export const STYLE_COLORS = [
   "white",
 ] as const;
 
-export const STYLE_FILLS = ["none", "semi", "solid", "pattern", "fill"] as const;
+export const STYLE_FILLS = ["none", "semi", "solid", "pattern", "fill", "lined-fill"] as const;
 export const STYLE_DASHES = ["draw", "solid", "dashed", "dotted"] as const;
 export const STYLE_SIZES = ["s", "m", "l", "xl"] as const;
 export const STYLE_FONTS = ["draw", "sans", "serif", "mono"] as const;
