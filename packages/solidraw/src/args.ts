@@ -32,9 +32,23 @@ export type ExportArgs = {
 /** `solidraw export --stop`: stop the shared daemon, no job involved. */
 export type ExportStopArgs = { command: "export-stop" };
 
+/** `solidraw init`: scaffold a new project. Unset flags are `undefined`, so init can tell "not passed" from "--no-…". */
+export type InitArgs = {
+  command: "init";
+  /** Target directory exactly as typed (init trims it); undefined when omitted. */
+  dir?: string;
+  /** --overwrite / --no-overwrite; the last one wins. */
+  overwrite?: boolean;
+  /** --immediate / --no-immediate; the last one wins. */
+  immediate?: boolean;
+  /** -i/--interactive / --no-interactive; the last one wins. */
+  interactive?: boolean;
+};
+
 export type CliArgs =
   | { command: "help" }
   | { command: "version" }
+  | InitArgs
   | OpenArgs
   | ExportArgs
   | ExportStopArgs;
@@ -42,14 +56,27 @@ export type CliArgs =
 export const HELP = `solidraw — SoliDraw editor and image export for a Solid project
 
 Usage:
+  solidraw init [dir] [options]
   solidraw open [dir] [options]
   solidraw export [dir] [options]
 
 Commands:
+  init      Scaffold a new SoliDraw project
   open      Start the SoliDraw editor server (default: opens the browser)
   export    Export pages or elements to image files
 
-  dir    Project directory (default: current working directory)
+  dir    Project directory (open/export default: current working directory;
+         init default: solidraw-project)
+
+init options:
+      --overwrite         Empty a non-empty target directory (keeps .git) without asking
+      --no-overwrite      Exit with an error if the target directory is not empty
+      --immediate         Install dependencies and start the dev server after scaffolding
+      --no-immediate      Only print the next steps
+  -i, --interactive       Prompt for missing choices (default: when stdin is a TTY and CI is unset)
+      --no-interactive    Never prompt; use defaults
+  -h, --help              Show this help
+  -v, --version           Print the version
 
 open options:
   -p, --port <port>   Port to listen on (default: 5173).
@@ -88,6 +115,9 @@ Export prints absolute output file paths to stdout, one per line. Progress,
 warnings, and errors go to stderr.
 
 Examples:
+  npx solidraw init
+  npx solidraw init my-drawing --immediate
+  npx solidraw init . --overwrite --no-interactive
   npx solidraw open
   npx solidraw open ./my-app --port 3000 --no-open
   npx solidraw export
@@ -201,6 +231,43 @@ function parseOpen(argv: string[]): OpenArgs {
   }
 
   return { command: "open", dir: positionals[0] ?? ".", port, host, open };
+}
+
+function parseInit(argv: string[]): InitArgs {
+  let overwrite: boolean | undefined;
+  let immediate: boolean | undefined;
+  let interactive: boolean | undefined;
+  const positionals: string[] = [];
+
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i]!;
+    if (a === "--overwrite") {
+      overwrite = true;
+    } else if (a === "--no-overwrite") {
+      overwrite = false;
+    } else if (a === "--immediate") {
+      immediate = true;
+    } else if (a === "--no-immediate") {
+      immediate = false;
+    } else if (a === "-i" || a === "--interactive") {
+      interactive = true;
+    } else if (a === "--no-interactive") {
+      interactive = false;
+    } else if (a === "--") {
+      positionals.push(...argv.slice(i + 1));
+      break;
+    } else if (a.startsWith("-")) {
+      throw new Error(`solidraw: unknown option ${a} for 'init'\n\n${HELP}`);
+    } else {
+      positionals.push(a);
+    }
+  }
+
+  if (positionals.length > 1) {
+    throw new Error(`solidraw: expected at most one directory, got ${positionals.join(" ")}\n\n${HELP}`);
+  }
+
+  return { command: "init", dir: positionals[0], overwrite, immediate, interactive };
 }
 
 function parseExport(argv: string[]): ExportArgs | ExportStopArgs {
@@ -350,15 +417,16 @@ export function parseCliArgs(argv: string[]): CliArgs {
 
   const [command, ...rest] = argv;
   if (command === undefined) return { command: "help" };
+  if (command === "init") return parseInit(rest);
   if (command === "open") return parseOpen(rest);
   if (command === "export") return parseExport(rest);
 
   if (command.startsWith("-")) {
     throw new Error(
-      `solidraw: unknown option ${command}. Use 'solidraw open [dir]' or 'solidraw export [dir]'.\n\n${HELP}`,
+      `solidraw: unknown option ${command}. Use 'solidraw init [dir]', 'solidraw open [dir]', or 'solidraw export [dir]'.\n\n${HELP}`,
     );
   }
   throw new Error(
-    `solidraw: unknown command ${JSON.stringify(command)}. Use 'solidraw open [dir]' or 'solidraw export [dir]'.\n\n${HELP}`,
+    `solidraw: unknown command ${JSON.stringify(command)}. Use 'solidraw init [dir]', 'solidraw open [dir]', or 'solidraw export [dir]'.\n\n${HELP}`,
   );
 }
