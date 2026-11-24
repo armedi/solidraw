@@ -870,18 +870,38 @@ export { Dynamic };
  * is currently live. The scene therefore runs under an `<Errored>` boundary:
  * the error is captured there (cleanup still runs when the failed root is
  * disposed) and rethrown to the caller, while the previous root keeps updating.
+ *
+ * The boundary stays armed after the mount succeeds, so a later throw inside
+ * the live scene (a click handler writes a signal, a component or effect then
+ * throws) cannot be caught by `render()`'s call stack any more. Left to Solid's
+ * default the fallback would render nothing, the next batch would delete every
+ * shape on the canvas, and the error would vanish. Instead the fallback keeps
+ * the last successfully produced subtree, so the canvas keeps what it had, and
+ * reports the error with `console.error`.
+ *
+ * `retained` only ever holds a node this root produced, so disposing the root
+ * (a refresh, a page switch) still removes it — a later refresh that fixes the
+ * scene replaces it rather than duplicating shapes.
  */
 function renderRoot(getScene: () => () => unknown, target: SolidrawNode): () => void {
   let capturedError: (() => unknown) | null = null;
+  // Only set once the root is known to have mounted; before that a throw is the
+  // caller's to report and the fallback returns nothing.
+  let mounted = false;
+  let retained: SolidrawNode | null = null;
   const dispose = render(
     () =>
       createComponent(Errored as never, {
         fallback: (error: () => unknown) => {
-          capturedError = error;
-          return null;
+          if (!mounted) {
+            capturedError = error;
+            return null;
+          }
+          console.error(error());
+          return retained;
         },
         get children() {
-          return createComponent(getScene() as () => SolidrawNode, {});
+          return (retained = createComponent(getScene() as () => SolidrawNode, {}));
         },
       } as never) as unknown as SolidrawNode,
     target,
@@ -891,6 +911,7 @@ function renderRoot(getScene: () => () => unknown, target: SolidrawNode): () => 
     dispose();
     throw error;
   }
+  mounted = true;
   return dispose;
 }
 
