@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { DefaultFillStyle, toRichText, type TLShape } from "tldraw";
+import { DefaultDashStyle, DefaultFillStyle, toRichText, type TLShape } from "tldraw";
 import { shapeToPatchProps } from "../src/client/shape-patch.ts";
 import { shapeRecord } from "../src/renderer/shape-props.ts";
 import type { PlanEntry } from "../src/renderer/reconcile.ts";
@@ -83,5 +83,19 @@ test("every fill style tldraw 5's panel offers survives canvas → source → ca
     const record = shapeRecord(entry, "page:1");
     expect(record.props.fill, `source fill ${fill}`).toBe(fill);
     expect(shapeToPatchProps({ ...record, type: "geo" } as unknown as TLShape).fill).toBe(fill);
+  }
+});
+
+test("every dash style tldraw 5's panel offers survives source → canvas → source", () => {
+  const dashes = DefaultDashStyle.values;
+  expect(dashes).toContain("none");
+  for (const dash of dashes) {
+    const entry: PlanEntry = {
+      key: "a.tsx#0", file: "a.tsx", sourceId: "0", parentKey: null, siblingIndex: 0,
+      node: { type: "rect", parent: null, children: [], props: { x: 0, y: 0, w: 100, h: 60, dash } },
+    };
+    const record = shapeRecord(entry, "page:1");
+    expect(record.props.dash, `source dash ${dash}`).toBe(dash);
+    expect(shapeToPatchProps({ ...record, type: "geo" } as unknown as TLShape).dash).toBe(dash);
   }
 });

@@ -176,7 +176,7 @@ export const STYLE_COLORS = [
 ] as const;
 
 export const STYLE_FILLS = ["none", "semi", "solid", "pattern", "fill", "lined-fill"] as const;
-export const STYLE_DASHES = ["draw", "solid", "dashed", "dotted"] as const;
+export const STYLE_DASHES = ["draw", "solid", "dashed", "dotted", "none"] as const;
 export const STYLE_SIZES = ["s", "m", "l", "xl"] as const;
 export const STYLE_FONTS = ["draw", "sans", "serif", "mono"] as const;
 export const STYLE_ALIGNS = ["start", "middle", "end", "start-legacy", "end-legacy", "middle-legacy"] as const;
