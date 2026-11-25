@@ -92,6 +92,13 @@ export function DesignSurface({ options }: { options: SolidrawClientOptions }) {
   const apiBase = options.apiBase ?? "/__solidraw/api";
   const legacyEntryRel = options.sceneModuleUrl?.replace(/^\//, "") ?? null;
   const sceneEntryRelRef = useRef<string | null>(legacyEntryRel);
+  /**
+   * Monotonic token for page-scene loads. A page module is fetched asynchronously,
+   * so two page switches (or a switch during boot) can complete out of order. Only
+   * the newest request may replace the live scene; an older load that resolves
+   * late must not unmount it and mount the wrong page.
+   */
+  const pageMountGenRef = useRef(0);
 
   const loadPageScene = useCallback(
     async (modulePath: string, cacheBust?: number) => {
@@ -116,7 +123,24 @@ export function DesignSurface({ options }: { options: SolidrawClientOptions }) {
     async (reason: "mount" | "fallback" = "mount", cacheBust?: number) => {
       const rel = sceneEntryRelRef.current;
       if (!rel) return;
-      const Scene = await loadPageScene(rel, cacheBust);
+      const gen = ++pageMountGenRef.current;
+      // Load before touching the canvas: a module that fails to import (a transient
+      // dev-server error, a broken page) must leave the page that is already shown,
+      // not an empty one. This is the same rule the renderer applies to a scene that
+      // throws while rendering.
+      let Scene: () => unknown;
+      try {
+        Scene = await loadPageScene(rel, cacheBust);
+      } catch (first) {
+        // A page module request can fail transiently — the dep optimizer restarting,
+        // a reload triggered by the import, a build just finishing. Retry once before
+        // giving up, otherwise a page opened at that moment stays empty.
+        await new Promise((resolve) => setTimeout(resolve, 150));
+        if (gen !== pageMountGenRef.current) return;
+        Scene = await loadPageScene(rel, cacheBust);
+      }
+      // A newer switch started while this module was loading; it owns the canvas.
+      if (gen !== pageMountGenRef.current) return;
       unmountScene();
       mountScene(() => Scene, reason);
       setSceneError(refusalRef.current);
@@ -135,10 +159,18 @@ export function DesignSurface({ options }: { options: SolidrawClientOptions }) {
     runRemotePageSync(ed, () => syncTldrawPagesFromManifest(ed, json.pages!, { selectModulePath: keep ?? undefined }));
     const spec = currentPageSpec(ed, json.pages);
     if (spec && spec.modulePath !== sceneEntryRelRef.current) {
-      unmountScene();
+      const previousMod = sceneEntryRelRef.current;
       sceneEntryRelRef.current = spec.modulePath;
       setCanvasSyncEntryFile(spec.modulePath);
-      await mountCurrentPageScene("fallback");
+      try {
+        await mountCurrentPageScene("fallback");
+      } catch (e) {
+        if (sceneEntryRelRef.current === spec.modulePath) {
+          sceneEntryRelRef.current = previousMod;
+          setCanvasSyncEntryFile(previousMod);
+        }
+        throw e;
+      }
     }
   }, [apiBase, mountCurrentPageScene, options.pages]);
 
@@ -385,7 +417,10 @@ export function DesignSurface({ options }: { options: SolidrawClientOptions }) {
       }
     });
     options.hot?.on("solidraw:pages-changed", () => {
-      void refreshPagesFromServer();
+      void refreshPagesFromServer().catch((e) => {
+        console.error("[solidraw] page scene mount failed", e);
+        setSceneError(e instanceof Error ? e.message : String(e));
+      });
     });
     options.hot?.on("solidraw:scene-error", (raw) => {
       const data = raw as { file: string; message: string };
@@ -443,12 +478,24 @@ export function DesignSurface({ options }: { options: SolidrawClientOptions }) {
       lastPageId = id;
       const nextMod = modulePathForCurrentPage(editor);
       if (nextMod && nextMod !== sceneEntryRelRef.current) {
-        unmountScene();
+        const previousMod = sceneEntryRelRef.current;
         sceneEntryRelRef.current = nextMod;
         setCanvasSyncEntryFile(nextMod);
-        void mountCurrentPageScene("fallback").then(() => {
-          requestAnimationFrame(() => editor.zoomToFit({ animation: { duration: 0 } }));
-        });
+        // `mountCurrentPageScene` loads the module before replacing the live scene,
+        // so a failed import leaves the previous page on the canvas.
+        mountCurrentPageScene("fallback")
+          .then(() => {
+            requestAnimationFrame(() => editor.zoomToFit({ animation: { duration: 0 } }));
+          })
+          .catch((e) => {
+            // Nothing was mounted: keep writing edits to the page that is still shown.
+            if (sceneEntryRelRef.current === nextMod) {
+              sceneEntryRelRef.current = previousMod;
+              setCanvasSyncEntryFile(previousMod);
+            }
+            console.error("[solidraw] page scene mount failed", e);
+            setSceneError(e instanceof Error ? e.message : String(e));
+          });
       }
     });
 
