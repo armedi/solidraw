@@ -35,14 +35,14 @@ export function equalJsx(actual: t.JSXElement, expected: t.JSXElement, generated
       const ba = b.openingElement.attributes;
       if (generated.has(b) && !ba.some(isRef)) aa = aa.filter((attr) => !(isRef(attr) && t.isJSXExpressionContainer(attr.value) && t.isIdentifier(attr.value.expression)));
       const sorted = (attrs: typeof aa) => [...attrs].sort((x, y) => attrName(x).localeCompare(attrName(y)));
-      const children = (el: t.JSXElement) => el.children.filter((c) => !(t.isJSXText(c) && !solidJsxText(c.extra?.raw as string ?? c.value)));
+      const children = (el: t.JSXElement) => el.children.filter((c) => !(t.isJSXText(c) && !solidJsxText(c.value)));
       return equal(sorted(aa), sorted(ba)) && equal(children(a), children(b));
     }
     if (t.isJSXAttribute(a) && t.isJSXAttribute(b)) {
       const value = (attr: t.JSXAttribute) => attr.value == null ? t.booleanLiteral(true) : t.isJSXExpressionContainer(attr.value) ? attr.value.expression : attr.value;
       return equal(a.name, b.name) && equal(value(a), value(b));
     }
-    if (t.isJSXText(a) && t.isJSXText(b)) return solidJsxText(a.extra?.raw as string ?? a.value) === solidJsxText(b.extra?.raw as string ?? b.value);
+    if (t.isJSXText(a) && t.isJSXText(b)) return solidJsxText(a.value) === solidJsxText(b.value);
     if (t.isObjectProperty(a) && t.isObjectProperty(b) && !a.computed && !b.computed && !a.shorthand && !b.shorthand) {
       const key = (node: any) => t.isIdentifier(node) ? node.name : t.isStringLiteral(node) || t.isNumericLiteral(node) ? String(node.value) : undefined;
       if (key(a.key) !== undefined && key(b.key) !== undefined) return key(a.key) === key(b.key) && equal(a.value, b.value);

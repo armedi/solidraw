@@ -274,7 +274,9 @@ describe("export server logging", () => {
             process.stdout.write = stdoutWrite;
           }
           expect(logs.join("\n")).toContain("Broken.tsx");
-          expect(logs.join("\n")).toContain("Unexpected token");
+          // Solid 2's native compiler (replacing Babel / vite-plugin-solid) reports
+          // the missing brace rather than Babel's "Unexpected token".
+          expect(logs.join("\n")).toContain("Expected `}` but found `EOF`");
           expect(written).toEqual([]);
         });
       } finally {

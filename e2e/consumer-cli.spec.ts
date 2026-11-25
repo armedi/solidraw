@@ -317,7 +317,7 @@ test.describe("packed CLI consumer", () => {
           private: true,
           type: "module",
           packageManager: PACKAGE_MANAGER,
-          dependencies: { "solid-js": "1.9.9" },
+          dependencies: { "solid-js": "^2.0.3" },
         },
         null,
         2,
@@ -330,11 +330,11 @@ test.describe("packed CLI consumer", () => {
     mkdirSync(path.join(project, "components"), { recursive: true });
     writeFileSync(
       path.join(project, "components/Badge.tsx"),
-      `import { createSignal, onMount } from "solid-js";
+      `import { createSignal, onSettled } from "solid-js";
 
 export default function Badge() {
   const [n, setN] = createSignal(1);
-  onMount(() => setN(2));
+  onSettled(() => { setN(2); });
   return <text x={40} y={120} text={String(n())} />;
 }
 `,
@@ -537,7 +537,7 @@ export default function About() {
       );
       // Vite serves the project's solid-js through the project root, either as
       // an absolute `/@fs/<project>/…` path or as a project-relative one that
-      // walks the pnpm layout (`/node_modules/.pnpm/solid-js@1.9.9/
+      // walks the pnpm layout (`/node_modules/.pnpm/solid-js@2.0.3/
       // node_modules/solid-js/dist/dev.js`). Neither may point into the CLI
       // host install, and a project-relative URL must still name solid-js
       // after its last `/node_modules/`.

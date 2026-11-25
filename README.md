@@ -1,6 +1,6 @@
 # SoliDraw
 
-SoliDraw is an editor for **SolidJS** UI code. Your `.tsx` files on disk are the single source of truth. `npx solidraw open` renders your Solid scene onto a **tldraw** (^3.15) canvas (through a custom `solid-js/universal` renderer), using **tldraw's own default UI** (toolbar, style panel, menus, shortcuts). Edits flow both ways:
+SoliDraw is an editor for **SolidJS** UI code. Your `.tsx` files on disk are the single source of truth. `npx solidraw open` renders your Solid scene onto a **tldraw** (5.6.2) canvas (through a custom `@solidjs/universal` renderer), using **tldraw's own default UI** (toolbar, style panel, menus, shortcuts). Edits flow both ways:
 
 - **canvas → code**: move, resize, rotate, style panel, text editing, z-order, toolbar creation, grouping, arrow bindings, duplicate/paste (new elements), delete;
 - **code → canvas**: save in your editor and the canvas reconciles **in place** over Vite HMR (same shapes, selection and camera kept).
@@ -77,7 +77,7 @@ The handler receives a `SolidrawPointerEvent` (`import type` from `solidraw/jsx`
 
 `preventDefault()` on `pointerdown` stops the native event before tldraw, so the shape is not selected and a drag or resize does not start. `preventDefault()` on `click` or `pointerup` cancels the in-progress select-tool gesture and restores the selection from before the press (so a click can opt out of selection without leaving the tool stuck). The context menu is suppressed when `contextmenu` or a right-button `pointerdown` calls `preventDefault()`. Without `preventDefault`, selection, dragging, resizing, and the context menu keep working.
 
-Handlers are not shape props. Canvas edits never write, rewrite, or delete them, and a shape with handlers stays editable. They are read from the live Solid node, so saving the component rebinds them (stock solid-refresh: signals **in that file** reset; the new function is what runs). Updating a signal from a handler updates the canvas in place and keeps the shape id.
+Handlers are not shape props. Canvas edits never write, rewrite, or delete them, and a shape with handlers stays editable. They are read from the live Solid node, so saving the component rebinds them (stock Solid refresh: signals **in that file** reset; the new function is what runs). Updating a signal from a handler updates the canvas in place and keeps the shape id.
 
 `onDrag*` reports the pointer in page space. Put a live label on a **different** shape if you update it during the drag; the dragged shape's own `x` / `y` still belong to the gesture until pointer-up write-back.
 
@@ -137,7 +137,7 @@ Conversion is blocked, with an explanation, when the source cannot be replaced s
 
 ## Use it
 
-The only runtime dependency your project needs is `solid-js`. The `solidraw` CLI bundles Vite, the Solid compiler, React, and tldraw, and starts a dev server with `root` set to your project. You do not add a `vite.config`, and you never declare or configure Vite, `vite-plugin-solid`, `vite-plugin-solidraw`, React, or tldraw in the project. `solidraw` itself is only ever a devDependency: `solidraw init` adds it, and you can add it to an existing project to get local CLI scripts or [types](#types).
+The only runtime dependency your project needs is `solid-js`. The `solidraw` CLI bundles Vite, the Solid compiler, React, and tldraw, and starts a dev server with `root` set to your project. You do not add a `vite.config`, and you never declare or configure Vite, `@solidjs/vite-plugin`, `vite-plugin-solidraw`, React, or tldraw in the project. `solidraw` itself is only ever a devDependency: `solidraw init` adds it, and you can add it to an existing project to get local CLI scripts or [types](#types).
 
 ```bash
 npm install solid-js
@@ -219,7 +219,7 @@ The package manager is the one that launched the CLI, from `npm_config_user_agen
 
 ```text
 my-app/
-  package.json          # "dependencies": { "solid-js": "^1.9.0" }
+  package.json          # "dependencies": { "solid-js": "^2.0.3" }
   pages/
     _meta.ts            # optional page order (type-only import)
     index.tsx           # one tldraw page
@@ -256,7 +256,7 @@ npm install -D solidraw
 {
   "compilerOptions": {
     "jsx": "preserve",
-    "jsxImportSource": "solid-js",
+    "jsxImportSource": "solidraw",
     "strict": true,
     "types": []
   },
@@ -272,7 +272,7 @@ export default {
 } satisfies PagesMeta;
 ```
 
-`solidraw/jsx` is the intrinsic-element map (`rect`, `text`, `frame`, …), copied from the plugin package so app code never names `vite-plugin-solidraw`. `PagesMeta` is a type-only export: `dist/index.js` does not import Vite, and `import type` is erased. The editor process never loads this package.
+`solidraw/jsx` is the intrinsic-element map (`rect`, `text`, `frame`, …), copied from the plugin package so app code never names `vite-plugin-solidraw`. With `"jsxImportSource": "solidraw"`, TypeScript resolves the same file through `solidraw/jsx-runtime`; the triple-slash reference stays for the event types (`SolidrawPointerEvent`). `PagesMeta` is a type-only export: `dist/index.js` does not import Vite, and `import type` is erased. The editor process never loads this package.
 
 `compilerOptions.types` can list `"solidraw/jsx"` instead of the triple-slash reference. That option is an allowlist, so naming it turns off every other automatic `@types` package. The reference does not, which is why `examples/basic` uses `solidraw-env.d.ts` and leaves `"types": []` in place.
 
@@ -455,14 +455,14 @@ E2E tests edit `examples/basic/pages/*.tsx` and `examples/basic/components/*.tsx
 
 The CLI (`packages/solidraw`) starts Vite programmatically with `configFile: false` and `root` set to the project path. It loads `vite-plugin-solidraw` from the CLI install, not from the project.
 
-**One `solid-js`.** Before listen, the CLI resolves `solid-js` from the project directory (`createRequire` on that folder) and exits with an install hint if it is missing. Vite `resolve.dedupe` is `solid-js`, and a pre plugin resolves every `solid-js` and `solid-js/*` import — user components and `solid-js/universal` in the renderer — as if it were imported from the project. `optimizeDeps.exclude` includes `solid-js`, so the dev server serves that project's modules instead of prebundling a second copy that might have been installed next to the CLI to satisfy a peer dependency. The Vite cache directory is under the system temp dir, not the project's `node_modules`.
+**One `solid-js`.** Before listen, the CLI resolves `solid-js` from the project directory (`createRequire` on that folder) and exits with an install hint if it is missing. Vite `resolve.dedupe` is `solid-js`, and a pre plugin resolves every `solid-js` and `solid-js/*` import — user components, `solid-js/refresh`, and imports made from inside `@solidjs/universal` / `@solidjs/web` — as if it were imported from the project. `optimizeDeps.exclude` includes `solid-js`, and the plugin's own runtime includes (`@solidjs/web/performance-tracks`, `solid-js/attribution`, …) are removed from `optimizeDeps.include` because they live next to the CLI, not in the project. The dev server therefore serves that project's modules instead of prebundling a second copy that might have been installed next to the CLI to satisfy a peer dependency. The Vite cache directory is under the system temp dir, not the project's `node_modules`.
 
 ```mermaid
 flowchart LR
   subgraph vite [vite dev server started by the CLI]
     Plugin[vite-plugin-solidraw]
     Tag[transform: tag layout JSX with structural ids]
-    Solid[vite-plugin-solid universal → renderer]
+    Solid[@solidjs/vite-plugin universal → renderer]
     API[/__solidraw/api middleware/]
     Store[serialized atomic file store]
     HMR[handleHotUpdate → ws solidraw:scene-changed]
@@ -474,21 +474,21 @@ flowchart LR
   Disk[(your .tsx files)]
   Disk --> Tag --> Solid --> R --> UI
   UI -->|patch / structure request| API --> Store --> Disk
-  Disk -->|watcher| HMR -->|solid-refresh + incremental renderer| R
+  Disk -->|watcher| HMR -->|native refresh + incremental renderer| R
 ```
 
-**Compilation.** The plugin adds `vite-plugin-solid` (`hot: true`, `solid-refresh` via the `2.11.7` dependency) with `generate: "universal"` and `moduleName: "vite-plugin-solidraw/renderer"`, scoped to your project's `.tsx/.jsx`. The dev entry imports the scene module directly; the prebuilt React UI imports the **same** `renderer.js` singleton (see `build.mjs` — do not bundle the renderer into `client.js`).
+**Compilation.** The plugin adds `@solidjs/vite-plugin` 3.0.1 (`refresh` on, except in export mode) with `generate: "universal"` and `moduleName: "vite-plugin-solidraw/renderer"`, scoped to your project's `.tsx/.jsx`. JSX is compiled by Solid 2's native `@solidjs/compiler`; `performanceTracks` and `diagnostics` are off so the plugin injects no client modules. The dev entry imports the scene module directly; the prebuilt React UI imports the **same** `renderer.js` singleton (see `build.mjs` — do not bundle the renderer into `client.js`).
 
 **Code → canvas (HMR).** On each valid save in the scene import graph, `handleHotUpdate`:
 1. parses the new content — on failure, sends `solidraw:scene-error` and returns `[]` (canvas stays on the last good tree);
 2. dedupes duplicate content hashes (returns `[]` without re-applying);
-3. emits `solidraw:scene-changed` (metrics / `pendingSaveFile`) and returns `hmr.modules` so **vite-plugin-solid / solid-refresh** runs.
+3. emits `solidraw:scene-changed` (metrics / `pendingSaveFile`) and returns `hmr.modules` so **@solidjs/vite-plugin's native refresh** runs.
 
-The client keeps a **single Solid root** alive. **Child modules** hot-swap via solid-refresh; universal `insertNode` / `removeNode` / `setProperty` batch per microtask into tldraw ops (id reuse: key → signature → key+type). **Scene entry** saves additionally run `loadScene` + `refreshRootScene` + keyed `reconcile("hmr")` after `vite:afterUpdate` (static IIFE entry output). **`fallbackRemount`** (full `reconcile("fallback")`, metrics: `fallbackRemountCount`) runs only when `import.meta.hot.accept` on the scene entry receives no module.
+The client keeps a **single Solid root** alive. **Child modules** hot-swap via the native refresh transform (`solid-js/refresh`); universal `insertNode` / `removeNode` / `setProperty` batch per microtask into tldraw ops (id reuse: key → signature → key+type). **Scene entry** saves additionally run `loadScene` + `refreshRootScene` + keyed `reconcile("hmr")` after `vite:afterUpdate` (static IIFE entry output). **`fallbackRemount`** (full `reconcile("fallback")`, metrics: `fallbackRemountCount`) runs only when `import.meta.hot.accept` on the scene entry receives no module.
 
-**Component state (stock solid-refresh):** SoliDraw does not add React Fast Refresh–style hook preservation. When you save a file, **solid-refresh** remounts the components defined in that module, so **local state inside the edited component resets** (`createSignal`, `createStore`, etc.) — the same as standard Solid + Vite HMR. Signal state in **other** modules (components you did not edit) keeps running (see the Counter + Badge HMR e2e). Canvas shape ids for prop-only edits in the same file are still reconciled in place where solid-refresh allows.
+**Component state (stock Solid refresh):** SoliDraw does not add React Fast Refresh–style hook preservation. When you save a file, the **native refresh transform** remounts the components defined in that module, so **local state inside the edited component resets** (`createSignal`, `createStore`, etc.) — the same as standard Solid + Vite HMR. Signal state in **other** modules (components you did not edit) keeps running (see the Counter + Badge HMR e2e). Canvas shape ids for prop-only edits in the same file are still reconciled in place where the refresh swap allows.
 
-**solid-refresh granularity:** by default, editing a module re-runs every component declared in that file. Opt into finer swaps with `@refresh granular`. Unrelated component signal state survives edits to other **files** (see HMR e2e).
+**Refresh granularity:** editing a module re-runs every component declared in that file (the plugin's `refresh.granular` option is not enabled). Unrelated component signal state survives edits to other **files** (see HMR e2e).
 
 Metrics exposed on `window.__solidrawSyncMetrics()`: `hmrBatchCount`, `fallbackRemountCount`, per-save `shapesCreated` / `shapesUpdated` / `shapesDeleted`, `pendingSaveFile`, and `lastHotUpdateFiles` from `vite:beforeUpdate`.
 
@@ -512,4 +512,4 @@ Structural ids are scoped **per component function**: the default-export compone
 - Structural ids are per file; if two canvas edits race with a *structural* edit made in your editor before the canvas reconciles, the canvas edit could target the renumbered element. Prop-only edits are unaffected.
 - Toolbar create briefly shows the provisional tldraw shape until the JSX insert reconciles.
 - Dev server only: `vite build` of a SoliDraw project is not a supported workflow yet.
-- Editing a component's own source remounts that component and resets its local signals (stock **solid-refresh** / Solid HMR); there is no Fast Refresh–style hook preservation.
+- Editing a component's own source remounts that component and resets its local signals (stock **Solid refresh** / Solid HMR); there is no Fast Refresh–style hook preservation.

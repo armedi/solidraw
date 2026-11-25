@@ -12,7 +12,7 @@
  * T4b (one undoable history entry) attaches at `onConversionApplied`, called
  * once after the source has been written and the canvas has settled.
  */
-import { useCallback, useSyncExternalStore } from "react";
+import { useCallback, useSyncExternalStore, type ComponentType, type ReactNode } from "react";
 import {
   Box,
   DefaultContextMenu,
@@ -59,6 +59,12 @@ import { plainReportMessage, plainReportNote } from "./mermaid-convert-wording.t
 /** Exact user-facing label in every discovery surface. */
 export const MERMAID_CONVERT_LABEL = "Convert to editable shapes";
 export const MERMAID_CONVERT_ACTION_ID = "mermaid-convert";
+/**
+ * tldraw 5's published declaration types the return as React 19's ReactNode,
+ * which React 18's JSX element check rejects even though the component is a
+ * plain function component at runtime.
+ */
+const MenuGroup = TldrawUiMenuGroup as unknown as ComponentType<{ id: string; children?: ReactNode }>;
 const DIALOG_ID = "solidraw-mermaid-convert-confirm";
 const ERROR_TOAST_TITLE = "Cannot convert diagram";
 const FAILED_TOAST_TITLE = "Conversion failed";
@@ -189,7 +195,7 @@ export function MermaidConvertContextMenuItem() {
   const busy = useMermaidConvertPhase() !== "idle";
   if (!shapeId) return null;
   return (
-    <TldrawUiMenuGroup id="solidraw-mermaid">
+    <MenuGroup id="solidraw-mermaid">
       <TldrawUiMenuItem
         id={MERMAID_CONVERT_ACTION_ID}
         label={MERMAID_CONVERT_LABEL}
@@ -199,7 +205,7 @@ export function MermaidConvertContextMenuItem() {
           void runMermaidConvertAction(editor, shapeId, { dialogs, toasts });
         }}
       />
-    </TldrawUiMenuGroup>
+    </MenuGroup>
   );
 }
 
@@ -211,7 +217,7 @@ export function MermaidConvertMainMenuItem() {
   const busy = useMermaidConvertPhase() !== "idle";
   if (!shapeId) return null;
   return (
-    <TldrawUiMenuGroup id="solidraw-mermaid">
+    <MenuGroup id="solidraw-mermaid">
       <TldrawUiMenuItem
         id={MERMAID_CONVERT_ACTION_ID}
         label={MERMAID_CONVERT_LABEL}
@@ -221,7 +227,7 @@ export function MermaidConvertMainMenuItem() {
           void runMermaidConvertAction(editor, shapeId, { dialogs, toasts });
         }}
       />
-    </TldrawUiMenuGroup>
+    </MenuGroup>
   );
 }
 

@@ -11,6 +11,7 @@ describe("solidraw/jsx", () => {
     const plugin = body(path.resolve("packages/vite-plugin-solidraw/jsx.d.ts"));
     const cli = body(path.resolve("packages/solidraw/jsx.d.ts"));
     expect(cli).toBe(plugin);
-    expect(cli).toContain('declare module "solid-js"');
+    expect(cli).toContain("export namespace JSX");
+    expect(cli).not.toContain('declare module "solid-js"');
   });
 });

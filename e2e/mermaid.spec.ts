@@ -128,6 +128,9 @@ test("SVG links cannot hijack selection/drag; move/rotation/opacity and delete w
   await expect.poll(() =>
     page.evaluate(() => (window as any).__solidrawEditor.getSelectedShapeIds())
   ).toEqual([first.id]);
+  // tldraw 5 handles a double click on pointer down; dragging within the
+  // double-click window after the click above would be that double click.
+  await page.waitForTimeout(520);
   await dragOnCanvas(page, at, { x: at.x + 80, y: at.y + 40 });
   await expect.poll(() => read(FILE), { timeout: 20_000 }).not.toBe(original);
   await expectEditorSyncIdle(page);

@@ -944,6 +944,9 @@ export function wireCanvasToCode(editor: Editor, entryFile: string | null) {
     const written = new Map<string, string>();
     let anyRefused = false;
 
+    /** An insert was left for a later flush because its label editor is open. */
+    let deferredInserts = false;
+
     const refused = (error: string, reload = false) => {
       anyRefused = true;
       console.warn("[solidraw] source edit refused:", error);
@@ -1184,6 +1187,15 @@ export function wireCanvasToCode(editor: Editor, entryFile: string | null) {
         if (!props.rotation) delete props.rotation;
         if (props.opacity === 1) delete props.opacity;
         if (intent.tag === "text" && !String(props.text ?? "").trim()) {
+          // A new text shape is empty until its label editor commits. Flushing
+          // between creation and the first keystroke (flush() awaits before it
+          // reads the shapes) must not treat that as "the user cancelled": the
+          // insert would be dropped and the typed text never written. Wait for
+          // the edit to end instead.
+          if (editor.getEditingShapeId() === shape.id) {
+            deferredInserts = true;
+            continue;
+          }
           removeIntent(intent);
           continue;
         }
@@ -1323,6 +1335,8 @@ export function wireCanvasToCode(editor: Editor, entryFile: string | null) {
       flushing = false;
     }
     if (groupWraps.size > 0) schedule(120);
+    // The label editor writes its text on commit; retry until it has.
+    if (deferredInserts) schedule(120);
   }
 
   /**

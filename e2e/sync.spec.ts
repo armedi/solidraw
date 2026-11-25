@@ -342,8 +342,21 @@ test("default toolbar tools create shapes that become JSX elements", async ({ pa
   await page.getByTestId("tools.text").click();
   await page.mouse.click(t.x, t.y);
   await expect.poll(() => page.evaluate(() => !!(window as any).__solidrawEditor.getEditingShapeId())).toBe(true);
-  await page.waitForTimeout(200);
+  // tldraw 5's rich text editor mounts TipTap and focuses it on a timer after
+  // creation, so the plain-textarea auto-focus is not enough: type only once
+  // the ProseMirror element itself holds focus, or the keys go to the canvas.
+  const labelFocused = () => page.evaluate(() => !!document.activeElement?.classList.contains("ProseMirror"));
+  if (!await labelFocused()) await page.locator('[data-testid="rich-text-area"] [contenteditable="true"]').first().click();
+  await expect.poll(labelFocused).toBe(true);
   await page.keyboard.type("New label", { delay: 20 });
+  // The keystrokes must reach the editing shape before Escape commits it: an
+  // empty text shape is dropped on write-back, which would look like a
+  // canvas→source failure.
+  await expect.poll(() => page.evaluate(() => {
+    const ed = (window as any).__solidrawEditor;
+    const shape = ed.getShape(ed.getEditingShapeId() as any) as any;
+    return JSON.stringify(shape?.props?.richText ?? "").includes("New label");
+  })).toBe(true);
   await page.keyboard.press("Escape");
   await expect.poll(() => read(APP), { timeout: 10_000 }).toMatch(/<text[\s\S]*?text="New label"[\s\S]*?\/>\s*\n\s*<\/frame>/);
   expectParses(APP);

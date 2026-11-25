@@ -98,3 +98,31 @@ test("source reconciles update locks and remove locked nested shapes", async ({ 
   expect((await shapes(page))[K("0")]).toBeTruthy();
   await page.screenshot({ path: path.join(ARTIFACTS, "native-locked-source-removal.png") });
 });
+
+test("arrow labels round-trip from source text through canvas richText edits", async ({ page }) => {
+  save(FILE, scene(`<arrow x={40} y={40} start={{x:0,y:0}} end={{x:180,y:0}} text="Hello" />`));
+  await openEditor(page, { pageName: "Diagrams" });
+  const labelText = () => page.evaluate(() => {
+    const ed = (window as any).__solidrawEditor;
+    const arrow = ed.getCurrentPageShapes().find((s: any) => s.type === "arrow");
+    return (arrow.props.richText.content ?? [])
+      .flatMap((block: any) => block.content ?? [])
+      .map((span: any) => span.text ?? "")
+      .join("");
+  });
+  await expect.poll(labelText).toBe("Hello");
+  await page.evaluate(() => {
+    const ed = (window as any).__solidrawEditor;
+    const arrow = ed.getCurrentPageShapes().find((s: any) => s.type === "arrow");
+    ed.updateShape({
+      id: arrow.id,
+      type: "arrow",
+      props: { richText: { type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: "Edited" }] }] } },
+    });
+  });
+  await expect.poll(() => read(FILE)).toContain('text="Edited"');
+  await expectEditorSyncIdle(page);
+  expectParses(FILE);
+  await reloadEditor(page, { pageName: "Diagrams" });
+  await expect.poll(labelText).toBe("Edited");
+});

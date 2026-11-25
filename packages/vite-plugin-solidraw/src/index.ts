@@ -14,7 +14,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { IncomingMessage } from "node:http";
 import type { Plugin, ViteDevServer } from "vite";
-import solid from "vite-plugin-solid";
+import solid from "@solidjs/vite-plugin";
 import { api, type ApiContext, type ApiMethod } from "./server/api.ts";
 import { changeAffectsOpenedScene } from "./server/scene-import-graph.ts";
 import { staticImportReachable } from "./server/static-import-graph.ts";
@@ -319,8 +319,24 @@ if (import.meta.hot) {
         lastKnownPageSlugs = discoverPages(root, pagesDir, log).map((p) => p.slug);
         seedPageEntries(root, pagesDir, seedFileSnapshot);
 
+        /**
+         * Pre-transform every page module so the first `loadPageModule` import
+         * is warm. Only pages the client booted with have an
+         * `import.meta.hot.accept` boundary — the dev entry registers those
+         * once, from the page list it booted with — so a page that appears
+         * while the client is running (an added file, or the target of a
+         * rename) must stay cold. Warming it makes Vite fall back to a full
+         * reload, which throws the editor away mid-rename.
+         *
+         * The set only ever grows: one rename emits several watcher events
+         * (unlinkDir, addDir, add) and just the first sees the new slug as
+         * added, so recomputing it per event would warm the new module on the
+         * next event and reload.
+         */
+        const coldPageModules = new Set<string>();
         const warmPageModules = () => {
           for (const p of discoverPages(root, pagesDir)) {
+            if (coldPageModules.has(p.modulePath)) continue;
             const url = `/${p.modulePath}`;
             void s.transformRequest(url).catch(() => undefined);
           }
@@ -336,7 +352,11 @@ if (import.meta.hot) {
           let nextSlugs: string[];
           try {
             refreshPageEntries();
-            nextSlugs = discoverPages(root, pagesDir, log).map((p) => p.slug);
+            const nextPages = discoverPages(root, pagesDir, log);
+            nextSlugs = nextPages.map((p) => p.slug);
+            for (const p of nextPages) {
+              if (!prevSlugs.includes(p.slug)) coldPageModules.add(p.modulePath);
+            }
           } catch (e) {
             log(`[solidraw] page scan failed: ${e instanceof Error ? e.message : String(e)}`);
             return;
@@ -520,15 +540,16 @@ if (import.meta.hot) {
 
   const solidPlugin = solid({
     // Export mode may run with HMR disabled (`import.meta.hot` undefined), so
-    // it must not emit solid-refresh update handlers.
-    hot: !exportMode,
-    dev: true,
+    // it must not emit refresh update handlers.
+    refresh: !exportMode,
     include: [/\.[jt]sx$/],
     exclude: [/node_modules/, new RegExp(posix(dist).replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))],
     solid: { generate: "universal", moduleName: RENDERER_ID },
+    performanceTracks: false,
+    diagnostics: false,
   });
 
-  return [core, solidPlugin];
+  return [core, ...solidPlugin];
 }
 
 export { solidraw };

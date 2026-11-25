@@ -1,8 +1,13 @@
 import { expect, test } from "vitest";
-import type { TLShape } from "tldraw";
+import { DefaultDashStyle, DefaultFillStyle, toRichText, type TLShape } from "tldraw";
 import { shapeToPatchProps } from "../src/client/shape-patch.ts";
 import { shapeRecord } from "../src/renderer/shape-props.ts";
 import type { PlanEntry } from "../src/renderer/reconcile.ts";
+
+const plainText = (richText: unknown): string => {
+  const doc = richText as { content?: Array<{ content?: Array<{ text?: string }> }> } | undefined;
+  return (doc?.content ?? []).flatMap((block) => block.content ?? []).map((span) => span.text ?? "").join("");
+};
 
 test("25-point line JSX round-trips in fractional-index order, not object insertion order", () => {
   const points = Array.from({ length: 25 }, (_, i) => ({ x: i * 12, y: i % 2 ? 40 : 0 }));
@@ -17,4 +22,80 @@ test("25-point line JSX round-trips in fractional-index order, not object insert
   const shape = { ...record, props: { ...record.props, points: Object.fromEntries(Object.entries(indexed).reverse()) } } as unknown as TLShape;
   const patch = shapeToPatchProps(shape);
   expect(JSON.parse(String(patch.points))).toEqual(points);
+});
+
+test("arrow labels map to richText on the canvas and back to source text or richText", () => {
+  const entry: PlanEntry = {
+    key: "a.tsx#0", file: "a.tsx", sourceId: "0", parentKey: null, siblingIndex: 0,
+    node: {
+      type: "arrow", parent: null, children: [],
+      props: { x: 10, y: 20, start: { x: 0, y: 0 }, end: { x: 100, y: 0 }, text: "Hello" },
+    },
+  };
+  const record = shapeRecord(entry, "page:1");
+  expect(record.props.text).toBeUndefined();
+  expect(plainText(record.props.richText)).toBe("Hello");
+
+  const shape = { ...record, props: { ...record.props, richText: toRichText("Edited") } } as unknown as TLShape;
+  const patch = shapeToPatchProps(shape);
+  expect(patch.text).toBe("Edited");
+  expect(patch.richText).toBeUndefined();
+
+  const bold = {
+    type: "doc",
+    content: [{ type: "paragraph", content: [{ type: "text", text: "Bold", marks: [{ type: "bold" }] }] }],
+  };
+  const richEntry: PlanEntry = {
+    ...entry,
+    node: { ...entry.node, props: { ...entry.node.props, text: undefined, richText: bold } },
+  };
+  expect(shapeRecord(richEntry, "page:1").props.richText).toEqual(bold);
+
+  const markedShape = { ...record, props: { ...record.props, richText: bold } } as unknown as TLShape;
+  expect(JSON.parse(String(shapeToPatchProps(markedShape).richText))).toEqual(bold);
+});
+
+test("arrow labels cleared on the canvas write empty text to source", () => {
+  const entry: PlanEntry = {
+    key: "a.tsx#0", file: "a.tsx", sourceId: "0", parentKey: null, siblingIndex: 0,
+    node: {
+      type: "arrow", parent: null, children: [],
+      props: { x: 0, y: 0, start: { x: 0, y: 0 }, end: { x: 100, y: 0 }, text: "Label" },
+    },
+  };
+  const record = shapeRecord(entry, "page:1");
+  const patch = shapeToPatchProps({ ...record, props: { ...record.props, richText: toRichText("") } } as unknown as TLShape);
+  expect(patch.text).toBe("");
+  expect(patch.richText).toBeUndefined();
+});
+
+test("every fill style tldraw 5's panel offers survives canvas → source → canvas", () => {
+  // The expected set comes from tldraw itself, not from our own constant: a
+  // value the mapping does not accept is silently replaced by the fallback on
+  // the next reconcile, so the canvas edit would look applied and then revert.
+  const fills = DefaultFillStyle.values;
+  expect(fills).toContain("lined-fill");
+  for (const fill of fills) {
+    const entry: PlanEntry = {
+      key: "a.tsx#0", file: "a.tsx", sourceId: "0", parentKey: null, siblingIndex: 0,
+      node: { type: "rect", parent: null, children: [], props: { x: 0, y: 0, w: 100, h: 60, fill } },
+    };
+    const record = shapeRecord(entry, "page:1");
+    expect(record.props.fill, `source fill ${fill}`).toBe(fill);
+    expect(shapeToPatchProps({ ...record, type: "geo" } as unknown as TLShape).fill).toBe(fill);
+  }
+});
+
+test("every dash style tldraw 5's panel offers survives source → canvas → source", () => {
+  const dashes = DefaultDashStyle.values;
+  expect(dashes).toContain("none");
+  for (const dash of dashes) {
+    const entry: PlanEntry = {
+      key: "a.tsx#0", file: "a.tsx", sourceId: "0", parentKey: null, siblingIndex: 0,
+      node: { type: "rect", parent: null, children: [], props: { x: 0, y: 0, w: 100, h: 60, dash } },
+    };
+    const record = shapeRecord(entry, "page:1");
+    expect(record.props.dash, `source dash ${dash}`).toBe(dash);
+    expect(shapeToPatchProps({ ...record, type: "geo" } as unknown as TLShape).dash).toBe(dash);
+  }
 });

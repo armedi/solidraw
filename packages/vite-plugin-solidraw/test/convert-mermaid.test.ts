@@ -181,27 +181,37 @@ describe("Mermaid eligibility", () => {
 
   test("mirrors the actual universal-compiled module's text semantics", async () => {
     const require = createRequire(import.meta.url);
-    const solidRequire = createRequire(require.resolve("vite-plugin-solid"));
-    const babel = solidRequire("@babel/core");
-    const preset = solidRequire("babel-preset-solid");
+    const compiler = createRequire(require.resolve("@solidjs/vite-plugin"))("@solidjs/compiler");
     const jsx = `<mermaid>flowchart {"LR"}\n      {\`\n  A[<&gt;>]-->B\`}\n      {" &amp; "}\n    </mermaid>`;
     const source = setup(`export default () => ${jsx};`);
-    const compiled = babel.transformSync(source, { configFile: false, babelrc: false, presets: [[preset, { generate: "universal", moduleName: "renderer" }]] }).code;
+    const compiled = (
+      await compiler.transform(source, {
+        generate: "universal",
+        moduleName: "renderer",
+        dev: false,
+        hydratable: false,
+        filename: "mirror.tsx",
+        sourceMap: false,
+      })
+    ).code;
     const ast = parseModule(compiled);
     const imports = ast.program.body.filter((n: any) => n.type === "ImportDeclaration");
     const bindings = imports.flatMap((n: any) => n.specifiers.map((s: any) => `${s.imported.name}: ${s.local.name}`)).join(",");
     const body = compiled.slice(imports.at(-1)!.end).replace("export default", "return");
     const renderer = {
-      createElement: (type: string) => ({ type, props: {}, children: [] }),
+      createElement: (type: string, staticProps: Record<string, unknown> = {}) => ({ type, props: { ...staticProps }, children: [] }),
       createTextNode: (text: string) => ({ type: "#text", props: { text }, children: [] }),
       insertNode: (parent: any, child: any) => parent.children.push(child),
       setProp: (node: any, key: string, value: unknown) => node.props[key] = value,
     };
     const component = new Function("renderer", `const {${bindings}} = renderer; ${body}`)(renderer);
     const rendered = mermaidSourceOf(component());
-    expect(rendered).toBe("flowchart LR\n  A[<&gt;>]-->B &amp;");
-    expect(await api.checkMermaidConvertible(ctx, locator())).toEqual({ ok: true, source: rendered });
-  }, 30_000); // Cold-loading Babel / Solid's compiler can exceed 5 s on shared CI.
+    // Solid 2's native compiler decodes JSX text entities at compile time
+    // (`&gt;` → `>`, `&amp;` → `&`), unlike the 1.x Babel preset.
+    expect(rendered).toBe("flowchart LR\n  A[<>>]-->B &");
+    const checked = await api.checkMermaidConvertible(ctx, locator());
+    expect(checked).toEqual({ ok: true, source: rendered });
+  }, 30_000); // Cold-loading the native compiler can exceed 5 s on shared CI.
 });
 
 describe("source conversion transactions", () => {

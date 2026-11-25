@@ -44,21 +44,40 @@ function isSolidId(id: string): boolean {
   return bare === "solid-js" || bare.startsWith("solid-js/");
 }
 
+/**
+ * Ids the Solid 2 Vite plugin puts in `optimizeDeps.include` although they are
+ * installed next to the plugin, not in the project (`@solidjs/web` and its
+ * performance tracks, `solid-js/attribution`, `solid-js/refresh`). The
+ * optimizer resolves manual includes from the project root, where a SoliDraw
+ * project has none of them; they are served as source instead like solid-js.
+ */
+function isPluginRuntimeId(id: string): boolean {
+  const bare = id.includes(">") ? id.slice(id.lastIndexOf(">") + 1).trim() : id;
+  return (
+    isSolidId(bare) ||
+    bare === "@solidjs/signals" ||
+    bare.startsWith("@solidjs/signals/") ||
+    bare === "@solidjs/web" ||
+    bare.startsWith("@solidjs/web/")
+  );
+}
+
 export function projectSolidPlugin(projectRoot: string): Plugin {
   const fromProject = path.join(path.resolve(projectRoot), "package.json");
   return {
     name: "solidraw:project-solid",
     enforce: "pre",
-    // Serve the project's solid-js as source. vite-plugin-solid also lists it in
-    // optimizeDeps.include; an entry that is both included and excluded makes
-    // esbuild throw "cannot be marked as external", so drop those includes.
+    // Serve the project's solid-js as source. @solidjs/vite-plugin also lists
+    // it (and its own runtime packages) in optimizeDeps.include; an entry that
+    // is both included and excluded makes esbuild throw "cannot be marked as
+    // external", so drop those includes.
     config() {
-      return { optimizeDeps: { exclude: ["solid-js"] } };
+      return { optimizeDeps: { exclude: ["solid-js", "@solidjs/signals"] } };
     },
     configResolved(config) {
       const include = config.optimizeDeps.include;
       if (!include?.length) return;
-      config.optimizeDeps.include = include.filter((id) => !isSolidId(id));
+      config.optimizeDeps.include = include.filter((id) => !isPluginRuntimeId(id));
     },
     async resolveId(id, _importer, options) {
       if (!isSolidId(id) || id.includes("\0")) return null;
