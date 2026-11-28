@@ -639,4 +639,56 @@ export default function About() {
 
     assertProjectHasNoVite(project, "after packed export");
   });
+
+  test("packed CLI prints the bundled skill manual and ships it in the package", () => {
+    // The manual is loaded relative to the packed package root, so a `files`
+    // entry or pack.mjs copy that misses it shows up here as a missing file.
+    const { command, args, cwd, env } = packedCommand(["skill"]);
+    const stdout = execFileSync(command, args, { cwd, env, encoding: "utf8", timeout: 60_000 });
+    const repoManual = readFileSync(path.join(REPO, "packages/solidraw/SKILL.md"), "utf8");
+    expect(stdout).toBe(repoManual.replace(/\n*$/, "\n"));
+    expect(stdout).toContain("npx solidraw skill");
+    expect(stdout.endsWith("\n\n"), "exactly one trailing newline").toBe(false);
+
+    // The packed install carries the file itself, not just the build output.
+    const packedSkill = path.join(CLI_HOST, "node_modules/solidraw/SKILL.md");
+    expect(existsSync(packedSkill), `packed SKILL.md at ${packedSkill}`).toBe(true);
+    expect(readFileSync(packedSkill, "utf8")).toBe(repoManual);
+  });
+
+  test("packed CLI keeps Commander's help, version, and agent nudge", () => {
+    const runPacked = (args: string[]): { code: number; stdout: string; stderr: string } => {
+      const packed = packedCommand(args);
+      try {
+        const stdout = execFileSync(packed.command, packed.args, {
+          cwd: packed.cwd,
+          env: packed.env,
+          encoding: "utf8",
+          timeout: 60_000,
+          stdio: ["ignore", "pipe", "pipe"],
+        });
+        return { code: 0, stdout, stderr: "" };
+      } catch (error) {
+        const failed = error as { status?: number; stdout?: string; stderr?: string };
+        return { code: failed.status ?? 1, stdout: failed.stdout ?? "", stderr: failed.stderr ?? "" };
+      }
+    };
+
+    const bare = runPacked([]);
+    expect(bare.code, "a bare solidraw exits 1").toBe(1);
+    expect(bare.stdout, "bare help goes to stderr").toBe("");
+    expect(bare.stderr).toContain("Usage: solidraw [options] [command]");
+
+    for (const command of [["--help"], ["init", "--help"], ["open", "--help"], ["export", "--help"]]) {
+      const result = runPacked(command);
+      expect(result.code, command.join(" ")).toBe(0);
+      expect(result.stdout, command.join(" ")).toContain("npx solidraw skill");
+    }
+    expect(runPacked(["skill", "--help"]).stdout).not.toContain("npx solidraw skill");
+
+    const version = runPacked(["-V"]);
+    expect(version.code).toBe(0);
+    expect(version.stdout.trim()).toMatch(/^\d+\.\d+\.\d+/);
+    expect(runPacked(["-v"]).code, "-v was replaced by -V").toBe(1);
+  });
 });

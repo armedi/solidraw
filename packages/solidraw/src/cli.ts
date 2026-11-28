@@ -1,7 +1,7 @@
 import { readFileSync, writeSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { HELP, parseCliArgs } from "./args.js";
+import { buildProgram } from "./args.js";
 import { installSignalHandlers } from "./signals.js";
 
 const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")) as { version: string };
@@ -10,58 +10,82 @@ export function cliVersion(): string {
   return pkg.version;
 }
 
-export async function runCli(argv: string[]): Promise<void> {
-  const args = parseCliArgs(argv);
-  if (args.command === "help") {
-    console.log(HELP);
-    return;
-  }
-  if (args.command === "version") {
-    console.log(cliVersion());
-    return;
-  }
-  if (args.command === "init") {
-    // Scaffolding needs only Node and @clack/prompts; keep Vite, Playwright,
-    // and vite-plugin-solidraw out of its module graph.
-    const { runInit } = await import("./init.js");
-    await runInit(args);
-    return;
-  }
-  if (args.command === "export-stop") {
-    installSignalHandlers();
-    // The client is light (no Vite, Playwright, or plugin); it either talks to
-    // the shared daemon or loads the heavy module graph for a one-shot run.
-    const { stopExportDaemon } = await import("./export-daemon-client.js");
-    await stopExportDaemon();
-    return;
-  }
-  if (args.command === "export") {
-    // Installed before the export module graph (Vite and the plugin) is
-    // evaluated, so a signal during startup still exits 130/143 cleanly.
-    installSignalHandlers();
-    const { runExportCommand } = await import("./export-daemon-client.js");
-    await runExportCommand(args);
-    return;
-  }
+/**
+ * The bundled agent manual. It lives at the package root, so `../SKILL.md`
+ * resolves from both `src/cli.ts` (tests) and `dist/cli.js` (built and packed),
+ * the same way `../package.json` does.
+ */
+export function cliSkillText(): string {
+  return readFileSync(new URL("../SKILL.md", import.meta.url), "utf8").replace(/\n*$/, "\n");
+}
 
-  // Vite and the editor are only needed once `open` is running; keeping this
-  // import dynamic leaves startup signal handling cheap and predictable.
-  const { startServer } = await import("./server.js");
-  const server = await startServer({
-    dir: args.dir,
-    port: args.port,
-    host: args.host,
-    open: args.open,
+export function printSkill(): void {
+  // `solidraw skill | head` closes the pipe early; an EPIPE there is not a
+  // failure. The error can surface as an event (pipes) or as a throw from a
+  // non-blocking stream already known to be broken.
+  process.stdout.on("error", (err: NodeJS.ErrnoException) => {
+    if (err.code !== "EPIPE") throw err;
   });
-  const shutdown = async () => {
-    try {
-      await server.close();
-    } finally {
-      process.exit(0);
-    }
-  };
-  process.on("SIGINT", () => void shutdown());
-  process.on("SIGTERM", () => void shutdown());
+  try {
+    process.stdout.write(cliSkillText());
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== "EPIPE") throw err;
+  }
+}
+
+export async function runCli(argv: string[]): Promise<void> {
+  // Nothing is awaited before parseAsync: Commander handles help, version, and
+  // usage errors during parsing, so none of those paths loads a subcommand
+  // module. Each handler below keeps its own import dynamic, so `init` never
+  // loads Vite, Playwright, or vite-plugin-solidraw, and `skill` loads nothing
+  // but Node builtins.
+  await buildProgram(cliVersion(), {
+    skill: () => printSkill(),
+
+    init: async (args) => {
+      // Scaffolding needs only Node and @clack/prompts; keep Vite, Playwright,
+      // and vite-plugin-solidraw out of its module graph.
+      const { runInit } = await import("./init.js");
+      await runInit(args);
+    },
+
+    export: async (args) => {
+      installSignalHandlers();
+      if (args.command === "export-stop") {
+        // The client is light (no Vite, Playwright, or plugin): it either talks
+        // to the shared daemon or loads the heavy module graph for a one-shot.
+        const { stopExportDaemon } = await import("./export-daemon-client.js");
+        await stopExportDaemon();
+        return;
+      }
+      // The signal handlers are installed before the export module graph (Vite
+      // and the plugin) is evaluated, so a signal during startup still exits
+      // 130/143 cleanly.
+      const { runExportCommand } = await import("./export-daemon-client.js");
+      await runExportCommand(args);
+    },
+
+    open: async (args) => {
+      // Vite and the editor are only needed once `open` is running; keeping
+      // this import dynamic leaves startup signal handling cheap.
+      const { startServer } = await import("./server.js");
+      const server = await startServer({
+        dir: args.dir,
+        port: args.port,
+        host: args.host,
+        open: args.open,
+      });
+      const shutdown = async () => {
+        try {
+          await server.close();
+        } finally {
+          process.exit(0);
+        }
+      };
+      process.on("SIGINT", () => void shutdown());
+      process.on("SIGTERM", () => void shutdown());
+    },
+  }).parseAsync(argv, { from: "user" });
 }
 
 /** A failing run must report its last line even when stderr is a pipe. */

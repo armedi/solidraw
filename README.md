@@ -151,7 +151,7 @@ npx solidraw open path/to/project
 npx solidraw open path/to/project --no-open
 ```
 
-`solidraw export` renders pages or elements to image files without opening an editor window; see [Export](#export). `solidraw init` scaffolds a new project; see [Create a project](#create-a-project).
+`solidraw export` renders pages or elements to image files without opening an editor window; see [Export](#export). `solidraw init` scaffolds a new project; see [Create a project](#create-a-project). `solidraw skill` prints a self-contained manual for agents; see [Agent skill](#agent-skill).
 
 ### Flags
 
@@ -162,9 +162,11 @@ npx solidraw open path/to/project --no-open
 | `--host [host]` | Bind address. `--host` with no value listens on all interfaces, same as Vite. |
 | `--open` / `--no-open` | Open the editor in a browser (default) / start the server only |
 | `-h, --help` | Help |
-| `-v, --version` | Print the CLI version |
+| `-V, --version` | Print the CLI version |
 
-A bare `solidraw` prints help. `open` is an explicit command; `solidraw path/to/project` is not supported.
+The CLI uses [Commander](https://github.com/tj/commander.js) defaults: `-V, --version` and `-h, --help` (on the root command and every subcommand), and Commander's own error formatting. A bare `solidraw` prints help to stderr and exits `1`. `open` is an explicit command; `solidraw path/to/project` is not supported.
+
+`solidraw --help`, `solidraw init --help`, `solidraw open --help`, and `solidraw export --help` also point agents at `npx solidraw skill`; see [Agent skill](#agent-skill).
 
 On startup the CLI prints the local URL the same way Vite does:
 
@@ -206,8 +208,8 @@ The three scripts are `dev` (`solidraw open`), `export` (`solidraw export`), and
 | `--overwrite` / `--no-overwrite` | Directory not empty: remove its files (`.git` is kept) / exit with an error. With neither, prompts; a non-interactive run exits with an error that says to pass `--overwrite` |
 | `--immediate` / `--no-immediate` | Install dependencies and start `dev` right after scaffolding / only print the next steps (`cd <dir>`, install, dev). With neither, prompts (default No) or prints the next steps |
 | `-i, --interactive` / `--no-interactive` | Force prompts on / off (default: interactive when stdin is a TTY and `CI` is unset) |
-| `-h, --help` | Help |
-| `-v, --version` | Print the CLI version |
+| `-h, --help` | Help for `init` |
+| `-V, --version` | Print the CLI version (accepted on any command) |
 
 When the directory is not empty, the overwrite prompt offers Cancel operation / Remove existing files and continue / Ignore files and continue; a directory containing only `.git` counts as empty. The install prompt is `Install with <pm> and start now?`. With two opposite flags, the last one wins.
 
@@ -305,6 +307,24 @@ Each page module carries a stable **`@solidraw-page-id`** in a source comment (w
 
 See `examples/basic/pages/canvas.tsx`, `examples/basic/solidraw-env.d.ts`, `examples/basic/components/`, and `e2e/pages.spec.ts`.
 
+## Agent skill
+
+`solidraw skill` prints a self-contained manual to stdout and exits `0`. It covers the mental model (Solid JSX rendered onto a tldraw canvas, files as the source of truth), how to place a project, the scaffold → export → inspect loop, native shapes vs `<mermaid>`, literal props vs Solid abstractions, a canonical TSX page, and the scene-authoring sharp edges.
+
+```bash
+npx solidraw skill
+```
+
+The manual ships inside the package at `packages/solidraw/SKILL.md` and is listed in `files` and in `pack.mjs`, so it is present in a packed install. `solidraw --help`, `init --help`, `open --help`, and `export --help` all point agents at it; `skill --help` does not, to keep it out of the way.
+
+Install the thin pointer skill into an agent's skills directory; it says to run `npx solidraw skill` before editing scenes:
+
+```bash
+npx skills add armedi/solidraw
+```
+
+The pointer lives at `skills/solidraw/SKILL.md` in this repository. It makes no assumption about directory names or project nesting.
+
 ## Export
 
 `solidraw export` renders pages, or selected elements on them, to PNG or SVG through tldraw's image pipeline. It renders through a private Vite server on `127.0.0.1` in a headless Chromium tab, writes the files, and exits. The project directory is never modified.
@@ -382,6 +402,10 @@ With no selectors at all, the first page in project order is exported in full.
 | `-d, --dark` | off | Dark-theme export |
 | `--no-daemon` | off | Run in this process instead of the shared daemon (same as `SOLIDRAW_EXPORT_DAEMON=0`) |
 | `--stop` | — | Stop the shared export daemon for this install and exit; not a job |
+| `-h, --help` | — | Help for `export` |
+| `-V, --version` | — | Print the CLI version |
+
+`--stop` is exclusive: it cannot be combined with any other export option or with `[dir]`, and it prints one line on stderr and nothing on stdout.
 
 The default output directory is unique per invocation and retained after exit. `-o` is resolved against the process cwd and may point inside the project (you asked for it); the export never writes to the project otherwise. Existing files of the same name are overwritten.
 
@@ -433,8 +457,9 @@ Exporting a single frame alone clips to the frame's bounds with no padding and n
 
 | Path | What |
 |------|------|
-| `packages/solidraw/` | CLI (`npx solidraw open`, `npx solidraw export`). Depends on Vite and the plugin; user projects do not |
+| `packages/solidraw/` | CLI (`npx solidraw open`, `npx solidraw export`, `npx solidraw skill`). Depends on Vite and the plugin; user projects do not |
 | `packages/vite-plugin-solidraw/` | Plugin, renderer, client, server AST tools |
+| `skills/solidraw/` | Thin pointer skill (`npx skills add armedi/solidraw`) that defers to `npx solidraw skill` |
 | `examples/basic/` | Reference user project (`solid-js` + the CLI). `pnpm dev` runs `solidraw open` |
 | `e2e/` | Playwright tests, including a packed-CLI consumer project outside the workspace |
 
