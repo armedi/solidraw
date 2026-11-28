@@ -1,3 +1,5 @@
+import { Command, InvalidArgumentError, Option } from "commander";
+
 export type HostFlag = string | true;
 
 export type OpenArgs = {
@@ -32,6 +34,9 @@ export type ExportArgs = {
 /** `solidraw export --stop`: stop the shared daemon, no job involved. */
 export type ExportStopArgs = { command: "export-stop" };
 
+/** `solidraw skill`: print the bundled agent manual. */
+export type SkillArgs = { command: "skill" };
+
 /** `solidraw init`: scaffold a new project. Unset flags are `undefined`, so init can tell "not passed" from "--no-…". */
 export type InitArgs = {
   command: "init";
@@ -45,76 +50,24 @@ export type InitArgs = {
   interactive?: boolean;
 };
 
-export type CliArgs =
-  | { command: "help" }
-  | { command: "version" }
-  | InitArgs
-  | OpenArgs
-  | ExportArgs
-  | ExportStopArgs;
+export type CliArgs = InitArgs | OpenArgs | ExportArgs | ExportStopArgs | SkillArgs;
 
-export const HELP = `solidraw — SoliDraw editor and image export for a Solid project
+/** Where a command's work happens. A handler runs only for its own command. */
+export type CliHandlers = {
+  init(args: InitArgs): void | Promise<void>;
+  open(args: OpenArgs): void | Promise<void>;
+  export(args: ExportArgs | ExportStopArgs): void | Promise<void>;
+  skill(): void | Promise<void>;
+};
 
-Usage:
-  solidraw init [dir] [options]
-  solidraw open [dir] [options]
-  solidraw export [dir] [options]
+/**
+ * The nudge shown by root and per-command help, so agents find the manual that
+ * `--help` deliberately leaves out. `skill --help` omits it.
+ */
+export const AGENT_NUDGE = `Agents: run \`npx solidraw skill\` first. It prints the workflows, project
+rules, and scene authoring guidance that --help leaves out.`;
 
-Commands:
-  init      Scaffold a new SoliDraw project
-  open      Start the SoliDraw editor server (default: opens the browser)
-  export    Export pages or elements to image files
-
-  dir    Project directory (open/export default: current working directory;
-         init default: solidraw-project)
-
-init options:
-      --overwrite         Empty a non-empty target directory (keeps .git) without asking
-      --no-overwrite      Exit with an error if the target directory is not empty
-      --immediate         Install dependencies and start the dev server after scaffolding
-      --no-immediate      Only print the next steps
-  -i, --interactive       Prompt for missing choices (default: when stdin is a TTY and CI is unset)
-      --no-interactive    Never prompt; use defaults
-  -h, --help              Show this help
-  -v, --version           Print the version
-
-open options:
-  -p, --port <port>   Port to listen on (default: 5173).
-                      When set, that port is required: SoliDraw exits if it is taken.
-      --host [host]   Bind address. --host with no value listens on all interfaces.
-      --open          Open the editor in a browser (default)
-      --no-open       Start the server without opening a browser
-  -h, --help          Show this help
-  -v, --version       Print the version
-
-export options:
-      --page <selector>     Page slug, display name, or zero-based index. Repeatable.
-      --element <selector>  Element id, or page-slug#element-id. Repeatable.
-                            Use page-slug#* for every top-level element on a page.
-      --split <mode>        page (default): one image per selected page.
-                            element: one image per selected element.
-  -f, --format <format>     png (default) or svg
-  -o, --output <dir>        Output directory (default: <tmp>/solidraw-export/<unique>/)
-  -n, --name <basename>     Output basename override
-  -t, --transparent         Transparent background
-      --padding <px>        Content padding in pixels (default: 32)
-      --scale <factor>      PNG resolution multiplier (default: 1); PNG output only
-  -d, --dark                Dark theme export
-      --no-daemon           Run the export in this process instead of the shared daemon
-      --stop                Stop the shared export daemon for this install and exit
-  -h, --help                Show this help
-  -v, --version             Print the version
-
-The project needs solid-js installed. SoliDraw bundles Vite and the editor;
-the project does not install them.
-
-Export reuses one warm background daemon per install; --no-daemon (or
-SOLIDRAW_EXPORT_DAEMON=0) runs it in-process. SOLIDRAW_EXPORT_IDLE_MS sets the
-daemon's idle lifetime in milliseconds (default 1800000; 0 = until --stop).
-Export prints absolute output file paths to stdout, one per line. Progress,
-warnings, and errors go to stderr.
-
-Examples:
+const EXAMPLES = `Examples:
   npx solidraw init
   npx solidraw init my-drawing --immediate
   npx solidraw init . --overwrite --no-interactive
@@ -124,309 +77,245 @@ Examples:
   npx solidraw export --page home --page about
   npx solidraw export --element home#header --element about#footer
   npx solidraw export --element 'home#*' --split element -f svg
-`;
-
-function takeValue(argv: string[], i: number, flag: string): string {
-  const v = argv[i + 1];
-  if (v === undefined || v.startsWith("-")) {
-    throw new Error(`solidraw: ${flag} requires a value\n\n${HELP}`);
-  }
-  return v;
-}
-
-function requireValue(argv: string[], i: number, flag: string): string {
-  const v = takeValue(argv, i, flag);
-  if (v === "") throw new Error(`solidraw: ${flag} requires a value\n\n${HELP}`);
-  return v;
-}
-
-/** The value of `--flag=value`; an empty value is a missing one. */
-function parseSelectorValue(raw: string, flag: string): string {
-  if (raw === "") throw new Error(`solidraw: ${flag} requires a value\n\n${HELP}`);
-  return raw;
-}
-
-function parsePort(raw: string): number {
-  if (!/^\d+$/.test(raw)) throw new Error(`solidraw: invalid port ${raw}`);
-  const port = Number(raw);
-  if (port < 0 || port > 65535) throw new Error(`solidraw: invalid port ${raw}`);
-  return port;
-}
+  npx solidraw skill`;
 
 const CONTROL_CHARACTERS = /[\u0000-\u001f\u007f]/;
 
+/**
+ * A value flag's value. Commander consumes the next argv entry even when it is
+ * another flag, so `--output --dark` would otherwise name a directory
+ * `--dark`. Reject anything that looks like an option, and an empty value.
+ */
+function flagValue(flag: string) {
+  return (raw: string): string => {
+    if (raw === "" || looksLikeFlag(raw)) {
+      throw new InvalidArgumentError(`${flag} requires a value`);
+    }
+    return raw;
+  };
+}
+
+/** `--dark` and `-d` are flags; `-1` and `-0.5` are values. */
+function looksLikeFlag(raw: string): boolean {
+  return raw.startsWith("--") || /^-[A-Za-z]/.test(raw);
+}
+
+/** A repeatable value flag keeps every value, in argv order. */
+function repeatable(flag: string) {
+  const one = flagValue(flag);
+  return (raw: string, previous: string[] | undefined): string[] => [...(previous ?? []), one(raw)];
+}
+
+function parsePort(raw: string): number {
+  // `--port -1` (a following flag) is a missing value; `--port=` is an empty,
+  // invalid port. The two are different mistakes.
+  if (raw.startsWith("-")) throw new InvalidArgumentError("--port requires a value");
+  if (!/^\d+$/.test(raw)) throw new InvalidArgumentError(`invalid port ${raw}`);
+  const port = Number(raw);
+  if (port > 65535) throw new InvalidArgumentError(`invalid port ${raw}`);
+  return port;
+}
+
 function parseOutputName(raw: string): string {
+  if (raw === "" || looksLikeFlag(raw)) {
+    throw new InvalidArgumentError("--name requires a value");
+  }
   if (
-    raw === "" ||
     raw === "." ||
     raw === ".." ||
     raw.includes("/") ||
     raw.includes("\\") ||
     CONTROL_CHARACTERS.test(raw)
   ) {
-    throw new Error(
-      `solidraw: --name must be a plain filename without path separators or control characters, got ${JSON.stringify(raw)}`,
+    throw new InvalidArgumentError(
+      `--name must be a plain filename without path separators or control characters, got ${JSON.stringify(raw)}`,
     );
   }
   return raw;
 }
 
 function parsePadding(raw: string): number {
-  if (raw.trim() === "") throw new Error(`solidraw: --padding requires a value\n\n${HELP}`);
+  if (raw.trim() === "" || looksLikeFlag(raw)) throw new InvalidArgumentError("--padding requires a value");
   const n = Number(raw);
   if (!Number.isFinite(n) || n < 0) {
-    throw new Error(`solidraw: --padding must be a non-negative number, got ${raw}`);
+    throw new InvalidArgumentError(`--padding must be a non-negative number, got ${raw}`);
   }
   return n;
 }
 
 function parseScale(raw: string): number {
-  if (raw.trim() === "") throw new Error(`solidraw: --scale requires a value\n\n${HELP}`);
+  if (raw.trim() === "" || looksLikeFlag(raw)) throw new InvalidArgumentError("--scale requires a value");
   const n = Number(raw);
   if (!Number.isFinite(n) || n <= 0) {
-    throw new Error(`solidraw: --scale must be a positive number, got ${raw}`);
+    throw new InvalidArgumentError(`--scale must be a positive number, got ${raw}`);
   }
   return n;
 }
 
-function parseOpen(argv: string[]): OpenArgs {
-  let open = true;
-  let port: number | undefined;
-  let host: HostFlag | undefined;
-  const positionals: string[] = [];
+type InitOptions = {
+  overwrite?: boolean;
+  immediate?: boolean;
+  interactive?: boolean;
+};
 
-  for (let i = 0; i < argv.length; i++) {
-    const a = argv[i]!;
-    if (a === "--open") {
-      open = true;
-    } else if (a === "--no-open") {
-      open = false;
-    } else if (a === "--port" || a === "-p") {
-      port = parsePort(requireValue(argv, i, a));
-      i++;
-    } else if (a.startsWith("--port=")) {
-      port = parsePort(a.slice("--port=".length));
-    } else if (a === "--host") {
-      const next = argv[i + 1];
-      if (next === undefined || next.startsWith("-")) host = true;
-      else {
-        host = next;
-        i++;
-      }
-    } else if (a.startsWith("--host=")) {
-      const value = a.slice("--host=".length);
-      host = value === "" ? true : value;
-    } else if (a === "--") {
-      positionals.push(...argv.slice(i + 1));
-      break;
-    } else if (a.startsWith("-")) {
-      throw new Error(`solidraw: unknown option ${a} for 'open'\n\n${HELP}`);
-    } else {
-      positionals.push(a);
-    }
-  }
-
-  if (positionals.length > 1) {
-    throw new Error(`solidraw: expected at most one directory, got ${positionals.join(" ")}\n\n${HELP}`);
-  }
-
-  return { command: "open", dir: positionals[0] ?? ".", port, host, open };
+function toInitArgs(dir: string | undefined, options: InitOptions): InitArgs {
+  return {
+    command: "init",
+    dir,
+    overwrite: options.overwrite,
+    immediate: options.immediate,
+    interactive: options.interactive,
+  };
 }
 
-function parseInit(argv: string[]): InitArgs {
-  let overwrite: boolean | undefined;
-  let immediate: boolean | undefined;
-  let interactive: boolean | undefined;
-  const positionals: string[] = [];
+type OpenOptions = {
+  port?: number;
+  host?: string | true;
+  open?: boolean;
+};
 
-  for (let i = 0; i < argv.length; i++) {
-    const a = argv[i]!;
-    if (a === "--overwrite") {
-      overwrite = true;
-    } else if (a === "--no-overwrite") {
-      overwrite = false;
-    } else if (a === "--immediate") {
-      immediate = true;
-    } else if (a === "--no-immediate") {
-      immediate = false;
-    } else if (a === "-i" || a === "--interactive") {
-      interactive = true;
-    } else if (a === "--no-interactive") {
-      interactive = false;
-    } else if (a === "--") {
-      positionals.push(...argv.slice(i + 1));
-      break;
-    } else if (a.startsWith("-")) {
-      throw new Error(`solidraw: unknown option ${a} for 'init'\n\n${HELP}`);
-    } else {
-      positionals.push(a);
-    }
-  }
-
-  if (positionals.length > 1) {
-    throw new Error(`solidraw: expected at most one directory, got ${positionals.join(" ")}\n\n${HELP}`);
-  }
-
-  return { command: "init", dir: positionals[0], overwrite, immediate, interactive };
+function toOpenArgs(dir: string | undefined, options: OpenOptions): OpenArgs {
+  // `--host=` parses as an empty string; the original parser treated it as the
+  // bare flag, so keep that meaning. `--open` has no default so that its help
+  // line stays readable; omitted means true.
+  const host = options.host === "" ? true : options.host;
+  return { command: "open", dir: dir ?? ".", port: options.port, host, open: options.open ?? true };
 }
 
-function parseExport(argv: string[]): ExportArgs | ExportStopArgs {
-  // `--stop` is a lifecycle command, not a job: it is resolved before any
-  // export validation and refuses to be combined with a job's options.
-  const separator = argv.indexOf("--");
-  const flagPart = separator === -1 ? argv : argv.slice(0, separator);
-  if (flagPart.includes("--stop")) {
-    const others = flagPart.filter((token) => token !== "--stop");
-    if (separator !== -1) others.push(...argv.slice(separator));
-    if (others.length > 0) {
-      throw new Error(
-        `solidraw: --stop cannot be combined with other export options (got ${JSON.stringify(others[0])})\n\n${HELP}`,
-      );
-    }
-    return { command: "export-stop" };
-  }
+type ExportOptions = {
+  page?: string[];
+  element?: string[];
+  split: "page" | "element";
+  format: "png" | "svg";
+  output?: string;
+  name?: string;
+  transparent?: boolean;
+  padding: number;
+  scale: number;
+  dark?: boolean;
+  daemon?: boolean;
+  stop?: boolean;
+};
 
-  const pages: string[] = [];
-  const elements: string[] = [];
-  let split: "page" | "element" = "page";
-  let format: "png" | "svg" = "png";
-  let svgFormat = false;
-  let output: string | undefined;
-  let name: string | undefined;
-  let transparent = false;
-  let padding: number | undefined;
-  let scale: number | undefined;
-  let dark = false;
-  let daemon = true;
-  const positionals: string[] = [];
-
-  const setSplit = (value: string) => {
-    if (value !== "page" && value !== "element") {
-      throw new Error(`solidraw: --split must be 'page' or 'element', got ${JSON.stringify(value)}`);
-    }
-    split = value;
-  };
-  const setFormat = (value: string) => {
-    if (value !== "png" && value !== "svg") {
-      throw new Error(`solidraw: --format must be 'png' or 'svg', got ${JSON.stringify(value)}`);
-    }
-    format = value;
-    svgFormat = value === "svg";
-  };
-
-  for (let i = 0; i < argv.length; i++) {
-    const a = argv[i]!;
-    if (a === "--page") {
-      pages.push(requireValue(argv, i, a));
-      i++;
-    } else if (a.startsWith("--page=")) {
-      pages.push(parseSelectorValue(a.slice("--page=".length), "--page"));
-    } else if (a === "--element") {
-      elements.push(requireValue(argv, i, a));
-      i++;
-    } else if (a.startsWith("--element=")) {
-      elements.push(parseSelectorValue(a.slice("--element=".length), "--element"));
-    } else if (a === "--split") {
-      setSplit(requireValue(argv, i, a));
-      i++;
-    } else if (a.startsWith("--split=")) {
-      setSplit(a.slice("--split=".length));
-    } else if (a === "--format" || a === "-f") {
-      setFormat(requireValue(argv, i, a));
-      i++;
-    } else if (a.startsWith("--format=")) {
-      setFormat(a.slice("--format=".length));
-    } else if (a === "--output" || a === "-o") {
-      output = requireValue(argv, i, a);
-      i++;
-    } else if (a.startsWith("--output=")) {
-      output = parseSelectorValue(a.slice("--output=".length), "--output");
-    } else if (a === "--name" || a === "-n") {
-      name = parseOutputName(requireValue(argv, i, a));
-      i++;
-    } else if (a.startsWith("--name=")) {
-      name = parseOutputName(a.slice("--name=".length));
-    } else if (a === "--transparent" || a === "-t") {
-      transparent = true;
-    } else if (a === "--padding") {
-      padding = parsePadding(requireValue(argv, i, a));
-      i++;
-    } else if (a.startsWith("--padding=")) {
-      padding = parsePadding(a.slice("--padding=".length));
-    } else if (a === "--scale") {
-      scale = parseScale(requireValue(argv, i, a));
-      i++;
-    } else if (a.startsWith("--scale=")) {
-      scale = parseScale(a.slice("--scale=".length));
-    } else if (a === "--dark" || a === "-d") {
-      dark = true;
-    } else if (a === "--no-daemon") {
-      daemon = false;
-    } else if (a === "--") {
-      positionals.push(...argv.slice(i + 1));
-      break;
-    } else if (a.startsWith("-")) {
-      throw new Error(`solidraw: unknown option ${a} for 'export'\n\n${HELP}`);
-    } else {
-      positionals.push(a);
-    }
-  }
-
-  if (positionals.length > 1) {
-    throw new Error(`solidraw: expected at most one directory, got ${positionals.join(" ")}\n\n${HELP}`);
-  }
-  if (scale !== undefined && svgFormat) {
-    throw new Error("solidraw: --scale applies to PNG output only");
-  }
-
+function toExportArgs(dir: string | undefined, options: ExportOptions): ExportArgs {
   return {
     command: "export",
-    dir: positionals[0] ?? ".",
-    pages,
-    elements,
-    split,
-    format,
-    output,
-    name,
-    transparent,
-    padding: padding ?? 32,
-    scale: scale ?? 1,
-    dark,
-    daemon,
+    dir: dir ?? ".",
+    pages: options.page ?? [],
+    elements: options.element ?? [],
+    split: options.split,
+    format: options.format,
+    output: options.output,
+    name: options.name,
+    transparent: options.transparent === true,
+    padding: options.padding,
+    scale: options.scale,
+    dark: options.dark === true,
+    daemon: options.daemon ?? true,
   };
 }
 
-/** `-h/--help` or `-v/--version` anywhere before a `--` short-circuits parsing. */
-function earlyFlag(argv: string[]): "help" | "version" | undefined {
-  let version = false;
-  for (const a of argv) {
-    if (a === "--") break;
-    if (a === "--help" || a === "-h") return "help";
-    if (a === "--version" || a === "-v") version = true;
-  }
-  return version ? "version" : undefined;
+/** Options the user actually passed, as their canonical long flags. */
+function explicitOptions(command: Command): string[] {
+  return command.options
+    .filter((option) => command.getOptionValueSource(option.attributeName()) === "cli")
+    .map((option) => option.long ?? `--${option.attributeName()}`);
 }
 
 /**
- * Parse the command line. A bare invocation shows help; the tool is
- * unreleased, so there is no legacy direct-directory form.
+ * Build the CLI. Commander owns parsing, help, version, error formatting and
+ * exit codes; the handlers own what each command does.
+ *
+ * `configure` runs on the root command before any subcommand exists. Commander
+ * copies `exitOverride` and the output configuration to a subcommand when it is
+ * created, so a test that captures output or overrides the exit must configure
+ * the root here; applying them after this function returns would leave the
+ * subcommands calling `process.exit()` and writing to the real streams.
  */
-export function parseCliArgs(argv: string[]): CliArgs {
-  const early = earlyFlag(argv);
-  if (early !== undefined) return { command: early };
-
-  const [command, ...rest] = argv;
-  if (command === undefined) return { command: "help" };
-  if (command === "init") return parseInit(rest);
-  if (command === "open") return parseOpen(rest);
-  if (command === "export") return parseExport(rest);
-
-  if (command.startsWith("-")) {
-    throw new Error(
-      `solidraw: unknown option ${command}. Use 'solidraw init [dir]', 'solidraw open [dir]', or 'solidraw export [dir]'.\n\n${HELP}`,
+export function buildProgram(version: string, handlers: CliHandlers, configure?: (program: Command) => void): Command {
+  const program = new Command();
+  program.name("solidraw");
+  configure?.(program);
+  program
+    .description("SoliDraw editor and image export for a Solid project")
+    .version(version)
+    .addHelpText(
+      "after",
+      `\nThe project needs solid-js installed. SoliDraw bundles Vite and the editor;\nthe project does not install them.\n\nBy default export reuses one warm background daemon per install; --no-daemon\n(or SOLIDRAW_EXPORT_DAEMON=0) runs it in-process. SOLIDRAW_EXPORT_IDLE_MS sets\nthe daemon's idle lifetime in milliseconds (default 1800000; 0 = until --stop).\n\nExport prints absolute output file paths to stdout, one per line. Progress,\nwarnings, and errors go to stderr.\n\n${EXAMPLES}\n\n${AGENT_NUDGE}\n`,
     );
-  }
-  throw new Error(
-    `solidraw: unknown command ${JSON.stringify(command)}. Use 'solidraw init [dir]', 'solidraw open [dir]', or 'solidraw export [dir]'.\n\n${HELP}`,
-  );
+
+  program
+    .command("init")
+    .description("Scaffold a new SoliDraw project")
+    .argument("[dir]", "target directory (default: solidraw-project)")
+    .option("--overwrite", "empty a non-empty target directory (keeps .git) without asking")
+    .option("--no-overwrite", "exit with an error if the target directory is not empty")
+    .option("--immediate", "install dependencies and start the dev server after scaffolding")
+    .option("--no-immediate", "only print the next steps")
+    .option("-i, --interactive", "prompt for missing choices (default: when stdin is a TTY and CI is unset)")
+    .option("--no-interactive", "never prompt; use defaults")
+    .addHelpText("after", `\n${AGENT_NUDGE}\n`)
+    .action((dir: string | undefined, options: InitOptions) => handlers.init(toInitArgs(dir, options)));
+
+  program
+    .command("open")
+    .description("Start the SoliDraw editor server (default: opens the browser)")
+    .argument("[dir]", "project directory (default: current working directory)")
+    .option("-p, --port <port>", "port to listen on (default: 5173); when set, that port is required", parsePort)
+    .option("--host [host]", "bind address; no value listens on all interfaces")
+    .option("--open", "open the editor in a browser (default)")
+    .option("--no-open", "start the server without opening a browser")
+    .addHelpText("after", `\n${AGENT_NUDGE}\n`)
+    .action((dir: string | undefined, options: OpenOptions) => handlers.open(toOpenArgs(dir, options)));
+
+  program
+    .command("export")
+    .description("Export pages or elements to image files")
+    .argument("[dir]", "project directory (default: current working directory)")
+    .option("--page <selector>", "page slug, display name, or zero-based index; repeatable", repeatable("--page"))
+    .option(
+      "--element <selector>",
+      "element id or <page-slug>#<id>; <page-slug>#* for all elements; repeatable",
+      repeatable("--element"),
+    )
+    .addOption(
+      new Option("--split <mode>", "one image per page (page), or one per selected element (element)")
+        .choices(["page", "element"])
+        .default("page"),
+    )
+    .addOption(new Option("-f, --format <format>", "output format").choices(["png", "svg"]).default("png"))
+    .option("-o, --output <dir>", "output directory (default: <tmp>/solidraw-export/<unique>/)", flagValue("--output"))
+    .option("-n, --name <basename>", "output basename override", parseOutputName)
+    .option("-t, --transparent", "transparent background")
+    .option("--padding <px>", "content padding in pixels", parsePadding, 32)
+    .option("--scale <factor>", "PNG resolution multiplier; PNG output only", parseScale, 1)
+    .option("-d, --dark", "dark theme export")
+    .option("--no-daemon", "run the export in this process instead of the shared daemon")
+    .option("--stop", "stop the shared export daemon for this install and exit")
+    .addHelpText("after", `\n${AGENT_NUDGE}\n`)
+    .action((dir: string | undefined, options: ExportOptions, command: Command) => {
+      if (options.stop === true) {
+        // `--stop` is a lifecycle command, not a job: it is resolved before any
+        // export validation and refuses to be combined with a job's options.
+        const other = explicitOptions(command).find((flag) => flag !== "--stop");
+        if (other !== undefined) {
+          command.error(`error: --stop cannot be combined with other export options (got ${JSON.stringify(other)})`);
+        }
+        if (dir !== undefined) {
+          command.error(`error: --stop cannot be combined with other export options (got ${JSON.stringify(dir)})`);
+        }
+        return handlers.export({ command: "export-stop" });
+      }
+      if (command.getOptionValueSource("scale") === "cli" && options.format === "svg") {
+        command.error("error: --scale applies to PNG output only");
+      }
+      return handlers.export(toExportArgs(dir, options));
+    });
+
+  program
+    .command("skill")
+    .description("Print the SoliDraw manual for agents")
+    .action(() => handlers.skill());
+
+  return program;
 }

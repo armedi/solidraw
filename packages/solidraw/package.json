@@ -27,6 +27,7 @@
     "bin",
     "dist",
     "jsx.d.ts",
+    "SKILL.md",
     "template"
   ],
   "scripts": {
@@ -36,6 +37,7 @@
   },
   "dependencies": {
     "@clack/prompts": "1.9.0",
+    "commander": "15.1.0",
     "playwright-core": "1.64.0",
     "vite": "8.3.8",
     "vite-plugin-solidraw": "workspace:*"
