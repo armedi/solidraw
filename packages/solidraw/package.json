@@ -1,6 +1,6 @@
 {
   "name": "solidraw",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Open a Solid project in the SoliDraw editor. The project only needs solid-js.",
   "type": "module",
   "license": "MIT",
