@@ -1,4 +1,15 @@
+import { statSync } from "node:fs";
+import path from "node:path";
 import { Command, InvalidArgumentError, Option } from "commander";
+
+const CANVAS_DIR = ".solidraw";
+const PROJECT_DIR_HELP = `project directory (default: ./${CANVAS_DIR} if it is a directory, otherwise .)`;
+
+function projectDir(explicit: string | undefined): string {
+  if (explicit !== undefined) return explicit;
+  const nested = statSync(path.join(process.cwd(), CANVAS_DIR), { throwIfNoEntry: false });
+  return nested?.isDirectory() ? CANVAS_DIR : ".";
+}
 
 export type HostFlag = string | true;
 
@@ -158,7 +169,7 @@ function toOpenArgs(dir: string | undefined, options: OpenOptions): OpenArgs {
   // bare flag, so keep that meaning. `--open` has no default so that its help
   // line stays readable; omitted means true.
   const host = options.host === "" ? true : options.host;
-  return { command: "open", dir: dir ?? ".", port: options.port, host, open: options.open ?? true };
+  return { command: "open", dir: projectDir(dir), port: options.port, host, open: options.open ?? true };
 }
 
 type ExportOptions = {
@@ -179,7 +190,7 @@ type ExportOptions = {
 function toExportArgs(dir: string | undefined, options: ExportOptions): ExportArgs {
   return {
     command: "export",
-    dir: dir ?? ".",
+    dir: projectDir(dir),
     pages: options.page ?? [],
     elements: options.element ?? [],
     split: options.split,
@@ -237,7 +248,7 @@ export function buildProgram(version: string, handlers: CliHandlers, configure?:
   program
     .command("open")
     .description("Start the SoliDraw editor server (default: opens the browser)")
-    .argument("[dir]", "project directory (default: current working directory)")
+    .argument("[dir]", PROJECT_DIR_HELP)
     .option("-p, --port <port>", "port to listen on (default: 5173); when set, that port is required", parsePort)
     .option("--host [host]", "bind address; no value listens on all interfaces")
     .option("--open", "open the editor in a browser (default)")
@@ -248,7 +259,7 @@ export function buildProgram(version: string, handlers: CliHandlers, configure?:
   program
     .command("export")
     .description("Export pages or elements to image files")
-    .argument("[dir]", "project directory (default: current working directory)")
+    .argument("[dir]", PROJECT_DIR_HELP)
     .option("--page <selector>", "page slug, display name, or zero-based index; repeatable", repeatable("--page"))
     .option(
       "--element <selector>",

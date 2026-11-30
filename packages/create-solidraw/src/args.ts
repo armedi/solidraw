@@ -1,5 +1,7 @@
 import { parseArgs } from "node:util";
 
+export const DEFAULT_TARGET_DIR = ".solidraw";
+
 /**
  * `create-solidraw`: scaffold a new project. Unset flags stay `undefined` so
  * init can tell "not passed" from an explicit `--no-…`; the last of two
@@ -27,7 +29,7 @@ export const HELP = `Usage: create-solidraw [dir] [options]
 Scaffold a new SoliDraw project. The project only needs solid-js.
 
 Arguments:
-  dir                  target directory (default: solidraw-project)
+  dir                  target directory (default: ${DEFAULT_TARGET_DIR})
 
 Options:
   --overwrite          empty a non-empty target directory (keeps .git) without asking

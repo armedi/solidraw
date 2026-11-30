@@ -18,8 +18,9 @@ shape. Read this before editing a scene or running a command.
 ## Project layout
 
 A project is any directory with a `package.json` and a `pages/` folder: a
-standalone repo or a subdirectory of an existing one. Ask the user where it
-goes, and pass that directory to `open [dir]` / `export [dir]` explicitly.
+standalone repo or a subdirectory of an existing one. `open [dir]` and
+`export [dir]` use the explicit directory if supplied, then `./.solidraw` if
+it is a directory, then the current directory.
 
 ```
 <project>/
@@ -47,11 +48,12 @@ npm create solidraw@latest <dir> -- --no-interactive --no-immediate
 ```
 
 - Flags go after `--`; they are `create-solidraw` flags, not `solidraw` flags.
+- Omit `<dir>` to scaffold into `.solidraw/` with package name `solidraw-canvas`.
 - Inside an existing repository, always target a **new subdirectory**. Targeting
   `.` would replace the parent project's `package.json`.
 - `--overwrite` empties a non-empty target (keeping `.git`). Pass it only when
   the user wants that directory wiped; without it, a non-empty target is an error.
-- Then install dependencies in `<dir>`.
+- Then install dependencies in the scaffold directory.
 
 ### Visual feedback loop (required before reporting a scene as done)
 

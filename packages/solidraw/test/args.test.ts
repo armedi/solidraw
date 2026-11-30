@@ -1,5 +1,8 @@
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { Command, CommanderError } from "commander";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { AGENT_NUDGE, buildProgram, type CliArgs, type ExportArgs, type OpenArgs } from "../src/args.ts";
 
 /** A parsed run: the dispatched args, the captured streams, and Commander's exit. */
@@ -72,6 +75,25 @@ function failure(argv: string[]): { stderr: string; stdout: string; errorCode: s
 }
 
 const openDefaults = { command: "open", dir: ".", port: undefined, host: undefined, open: true };
+
+it.each(["open", "export"])("%s only discovers .solidraw when no directory is given", (command) => {
+  const cwd = mkdtempSync(path.join(tmpdir(), "solidraw-project-root-"));
+  const nested = path.join(cwd, ".solidraw");
+  const cwdSpy = vi.spyOn(process, "cwd").mockReturnValue(cwd);
+  try {
+    writeFileSync(nested, "");
+    expect(parse([command])).toMatchObject({ dir: "." });
+    rmSync(nested);
+    mkdirSync(nested);
+    expect(parse([command])).toMatchObject({ dir: ".solidraw" });
+    expect(parse([command, "."])).toMatchObject({ dir: "." });
+    expect(parse([command, "another-canvas"])).toMatchObject({ dir: "another-canvas" });
+  } finally {
+    cwdSpy.mockRestore();
+    rmSync(cwd, { recursive: true, force: true });
+  }
+});
+
 const exportDefaults = {
   command: "export",
   dir: ".",

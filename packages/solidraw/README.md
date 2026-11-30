@@ -52,6 +52,8 @@ export default function Page() {
 
 Run `npx solidraw <command> --help` for every flag.
 
+`open` and `export` use an explicit directory first, then `./.solidraw` if it is a directory, then `.`. Pass `.` to select the current directory explicitly.
+
 Export needs a Chromium. It uses `SOLIDRAW_CHROMIUM`, a Playwright browser, or a system Chrome/Edge. To install one:
 
 ```bash

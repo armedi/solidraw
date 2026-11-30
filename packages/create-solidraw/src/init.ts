@@ -4,10 +4,10 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, wri
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import * as prompts from "@clack/prompts";
-import type { InitArgs } from "./args.js";
+import { DEFAULT_TARGET_DIR, type InitArgs } from "./args.js";
 import { createSolidrawVersion } from "./manifest.js";
 
-export const DEFAULT_TARGET_DIR = "solidraw-project";
+const DEFAULT_PACKAGE_NAME = "solidraw-canvas";
 const TEMPLATE_DIR = fileURLToPath(new URL("../template/", import.meta.url));
 const RENAME_FILES: Record<string, string> = { _gitignore: ".gitignore" };
 
@@ -175,10 +175,10 @@ export async function runInit(args: InitArgs, ctx: InitContext = {}): Promise<vo
   if (targetDir === "") {
     if (interactive) {
       const answer = await prompts.text({
-        message: "Project name:",
+        message: "Project directory:",
         defaultValue: DEFAULT_TARGET_DIR,
         placeholder: DEFAULT_TARGET_DIR,
-        validate: (value) => (!value || formatTargetDir(value).length > 0 ? undefined : "Invalid project name"),
+        validate: (value) => (!value || formatTargetDir(value).length > 0 ? undefined : "Invalid project directory"),
       });
       if (prompts.isCancel(answer)) cancelled();
       targetDir = formatTargetDir(answer) || DEFAULT_TARGET_DIR;
@@ -216,13 +216,14 @@ export async function runInit(args: InitArgs, ctx: InitContext = {}): Promise<vo
     }
   }
 
-  const candidate = path.basename(root);
+  const basename = path.basename(root);
+  const candidate = basename === DEFAULT_TARGET_DIR ? DEFAULT_PACKAGE_NAME : basename;
   let packageName: string;
   if (isValidPackageName(candidate)) {
     packageName = candidate;
   } else {
     const suggestedName = toValidPackageName(candidate);
-    const suggested = isValidPackageName(suggestedName) ? suggestedName : DEFAULT_TARGET_DIR;
+    const suggested = isValidPackageName(suggestedName) ? suggestedName : DEFAULT_PACKAGE_NAME;
     if (interactive) {
       const answer = await prompts.text({
         message: "Package name:",

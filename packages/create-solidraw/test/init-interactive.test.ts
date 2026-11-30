@@ -73,7 +73,7 @@ describe("interactive prompts", () => {
       vi.mocked(text).mock.invocationCallOrder[0]!,
     );
     expect(text).toHaveBeenCalledWith(
-      expect.objectContaining({ message: "Project name:", defaultValue: "solidraw-project" }),
+      expect.objectContaining({ message: "Project directory:", defaultValue: ".solidraw" }),
     );
     expect(existsSync(path.join(cwd, "drawing", "package.json"))).toBe(true);
     expect(confirm).toHaveBeenCalledWith(
@@ -200,15 +200,16 @@ describe("interactivity detection", () => {
     expect(text).not.toHaveBeenCalled();
     expect(select).not.toHaveBeenCalled();
     expect(confirm).not.toHaveBeenCalled();
-    expect(existsSync(path.join(cwd, "solidraw-project", "package.json"))).toBe(true);
+    expect(existsSync(path.join(cwd, ".solidraw", "package.json"))).toBe(true);
   });
 
-  it("prompts when --interactive wins over CI", async () => {
+  it("accepts the default directory without a second naming prompt when --interactive wins over CI", async () => {
     captureStdout();
 
     await runInit({ interactive: true }, { cwd, env: { CI: "1" } });
 
-    expect(text).toHaveBeenCalled();
+    expect(text).toHaveBeenCalledTimes(1);
+    expect(readJson(path.join(cwd, ".solidraw", "package.json")).name).toBe("solidraw-canvas");
     expect(confirm).toHaveBeenCalled();
   });
 
@@ -220,6 +221,6 @@ describe("interactivity detection", () => {
     expect(text).not.toHaveBeenCalled();
     expect(select).not.toHaveBeenCalled();
     expect(confirm).not.toHaveBeenCalled();
-    expect(existsSync(path.join(cwd, "solidraw-project", "package.json"))).toBe(true);
+    expect(existsSync(path.join(cwd, ".solidraw", "package.json"))).toBe(true);
   });
 });

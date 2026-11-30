@@ -147,14 +147,14 @@ describe("scaffolding", () => {
     expect(idOf("first")).not.toBe(idOf("second"));
   });
 
-  it("falls back to solidraw-project when no directory is given", async () => {
+  it("scaffolds .solidraw with a distinct package name when no directory is given", async () => {
     const cwd = tempDir();
     captureStdout();
 
     await runInit({}, { cwd, stdinIsTTY: false });
 
-    const root = path.join(cwd, "solidraw-project");
-    expect(readJson(path.join(root, "package.json")).name).toBe("solidraw-project");
+    const root = path.join(cwd, ".solidraw");
+    expect(readJson(path.join(root, "package.json")).name).toBe("solidraw-canvas");
     expect(listFiles(root)).toContain("pages/index.tsx");
   });
 

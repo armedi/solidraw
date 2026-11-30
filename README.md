@@ -144,7 +144,7 @@ npm install solid-js
 npx solidraw open
 ```
 
-`solidraw open` uses the current directory and opens the editor in a browser. Pass a path to open another project, and `--no-open` to start the server only:
+`solidraw open` opens the editor in a browser. It uses the directory you pass, or `./.solidraw` if that directory exists, or the current directory. Pass `.` to select the current directory explicitly, and `--no-open` to start the server only:
 
 ```bash
 npx solidraw open path/to/project
@@ -157,7 +157,7 @@ npx solidraw open path/to/project --no-open
 
 | Flag | Meaning |
 |------|---------|
-| `[dir]` | Project directory (default: current working directory) |
+| `[dir]` | Project directory (default: `./.solidraw` if it is a directory, otherwise `.`) |
 | `-p, --port <port>` | Port (default `5173`). When you pass a port, SoliDraw binds that port only and exits if it is taken. |
 | `--host [host]` | Bind address. `--host` with no value listens on all interfaces, same as Vite. |
 | `--open` / `--no-open` | Open the editor in a browser (default) / start the server only |
@@ -182,7 +182,7 @@ The `solid-js` line is the package the editor and your components share. If that
 `npm create solidraw@latest [dir]` runs the separate `create-solidraw` initializer, which scaffolds a starter from a template bundled inside that package. Nothing is downloaded except your dependencies at install time.
 
 ```bash
-npm create solidraw@latest                                 # asks for a name (default: solidraw-project)
+npm create solidraw@latest                                 # asks for a directory (default: .solidraw)
 npm create solidraw@latest my-drawing -- --no-immediate    # scaffold, then print the next steps
 npm create solidraw@latest my-drawing -- --immediate       # scaffold, install, and start the editor
 npm create solidraw@latest . -- --overwrite --no-interactive  # scaffold into the current directory, clearing it
@@ -190,7 +190,7 @@ npm create solidraw@latest . -- --overwrite --no-interactive  # scaffold into th
 
 npm treats everything after `--` as arguments to the initializer; without it `npm` swallows the flags. `pnpm create solidraw my-drawing --immediate` and `npx create-solidraw@latest my-drawing --immediate` need no separator.
 
-`dir` defaults to `solidraw-project`; interactive runs ask `Project name:` with that default. `.` scaffolds into the current directory.
+`dir` defaults to `.solidraw`; interactive runs ask `Project directory:` with that default. `.` scaffolds into the current directory.
 
 ```text
 my-drawing/
@@ -206,7 +206,7 @@ The three scripts are `dev` (`solidraw open`), `export` (`solidraw export`), and
 
 | Flag | Meaning |
 |------|---------|
-| `[dir]` | Target directory (default `solidraw-project`) |
+| `[dir]` | Target directory (default `.solidraw`) |
 | `--overwrite` / `--no-overwrite` | Directory not empty: remove its files (`.git` is kept) / exit with an error. With neither, prompts; a non-interactive run exits with an error that says to pass `--overwrite` |
 | `--immediate` / `--no-immediate` | Install dependencies and start `dev` right after scaffolding / only print the next steps (`cd <dir>`, install, dev). With neither, prompts (default No) or prints the next steps |
 | `-i, --interactive` / `--no-interactive` | Force prompts on / off (default: interactive when stdin is a TTY and `CI` is unset) |
@@ -215,7 +215,7 @@ The three scripts are `dev` (`solidraw open`), `export` (`solidraw export`), and
 
 When the directory is not empty, the overwrite prompt offers Cancel operation / Remove existing files and continue / Ignore files and continue; a directory containing only `.git` counts as empty. The install prompt is `Install with <pm> and start now?`. With two opposite flags, the last one wins.
 
-The package name is the directory's name. If that is not a valid npm package name, an interactive run asks `Package name:` with a cleaned-up suggestion; a non-interactive run uses the cleaned-up name (`My Drawing` → `my-drawing`).
+The `.solidraw` directory uses the private package name `solidraw-canvas`. For other directories, the package name comes from the directory name. If that is not a valid npm package name, an interactive run asks `Package name:` with a cleaned-up suggestion; a non-interactive run uses the cleaned-up name (`My Drawing` → `my-drawing`).
 
 The package manager is the one that launched the CLI, from `npm_config_user_agent` (npm, pnpm, yarn, bun, deno, …), default npm. Commands are formatted per manager: `npm run dev`, `pnpm dev`, `yarn dev`, `bun dev`, `deno task dev`.
 
@@ -335,7 +335,7 @@ The pointer lives at `skills/solidraw/SKILL.md` in this repository. It makes no 
 npx solidraw export [dir] [options]
 ```
 
-`dir` defaults to the current directory and is resolved to an absolute path, so the export does not depend on the cwd. Output paths are absolute.
+`export` uses the same directory lookup as `open`: an explicit `dir`, then `./.solidraw` if it is a directory, then `.`. Relative `--output` paths are resolved from the directory where you run the command. Output paths are absolute.
 
 ### Shared daemon
 
