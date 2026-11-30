@@ -1,13 +1,29 @@
 {
   "name": "create-solidraw",
   "version": "0.1.0",
-  "description": "Placeholder for the SoliDraw project initializer.",
+  "description": "Scaffold a new SoliDraw project. The project only needs solid-js.",
   "type": "module",
   "license": "UNLICENSED",
   "bin": {
     "create-solidraw": "./bin/create-solidraw.js"
   },
   "files": [
-    "bin"
-  ]
+    "bin",
+    "dist",
+    "template"
+  ],
+  "scripts": {
+    "build": "node build.mjs",
+    "prepack": "node build.mjs",
+    "typecheck": "tsc --noEmit -p tsconfig.json"
+  },
+  "devDependencies": {
+    "@clack/prompts": "1.9.0",
+    "@types/node": "^22.10.0",
+    "esbuild": "^0.28.2",
+    "typescript": "^5.9.3"
+  },
+  "engines": {
+    "node": ">=22.12.0"
+  }
 }

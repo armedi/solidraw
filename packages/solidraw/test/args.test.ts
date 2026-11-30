@@ -1,6 +1,6 @@
 import { Command, CommanderError } from "commander";
 import { describe, expect, it } from "vitest";
-import { AGENT_NUDGE, buildProgram, type CliArgs, type ExportArgs, type InitArgs, type OpenArgs } from "../src/args.ts";
+import { AGENT_NUDGE, buildProgram, type CliArgs, type ExportArgs, type OpenArgs } from "../src/args.ts";
 
 /** A parsed run: the dispatched args, the captured streams, and Commander's exit. */
 type Run = {
@@ -27,7 +27,6 @@ function run(argv: string[]): Run {
   const program = buildProgram(
     "9.9.9-test",
     {
-      init: capture,
       open: capture,
       export: capture,
       skill: () => capture({ command: "skill" }),
@@ -101,12 +100,6 @@ function exportArgs(argv: string[]): ExportArgs {
   return args;
 }
 
-function init(argv: string[]): InitArgs {
-  const args = parse(argv);
-  if (args.command !== "init") throw new Error(`expected init, got ${args.command}`);
-  return args;
-}
-
 describe("help and version", () => {
   it("prints root help to stderr and exits 1 for a bare invocation", () => {
     const result = run([]);
@@ -135,7 +128,6 @@ describe("help and version", () => {
 
   it("prints help for every subcommand", () => {
     for (const [command, usage] of [
-      ["init", "Usage: solidraw init [options] [dir]"],
       ["open", "Usage: solidraw open [options] [dir]"],
       ["export", "Usage: solidraw export [options] [dir]"],
       ["skill", "Usage: solidraw skill [options]"],
@@ -152,21 +144,39 @@ describe("help and version", () => {
 
   it("documents the commands in root help", () => {
     const { stdout } = run(["--help"]);
-    for (const command of ["init [options] [dir]", "open [options] [dir]", "export [options] [dir]", "skill"]) {
+    for (const command of ["open [options] [dir]", "export [options] [dir]", "skill"]) {
       expect(stdout).toContain(command);
     }
   });
 
-  it("prints the version for -V and --version, and rejects the old -v", () => {
-    for (const argv of [["-V"], ["--version"], ["init", "-V"], ["open", "--version"], ["export", "-V"], ["skill", "-V"]]) {
-      const result = run(argv);
-      expect(result.errorCode).toBe("commander.version");
-      expect(result.exitCode).toBe(0);
-      expect(result.stdout).toBe("9.9.9-test\n");
+  it("prints the version for -v, -V, and --version at the root and on every subcommand", () => {
+    for (const flag of ["-v", "-V", "--version"]) {
+      for (const prefix of [[], ["open"], ["export"], ["skill"]]) {
+        const result = run([...prefix, flag]);
+        expect(result.errorCode, `${prefix.join(" ")} ${flag}`).toBe("commander.version");
+        expect(result.exitCode).toBe(0);
+        expect(result.stdout).toBe("9.9.9-test\n");
+        expect(result.args).toBeUndefined();
+      }
     }
-    const legacy = failure(["-v"]);
-    expect(legacy.errorCode).toBe("commander.unknownOption");
-    expect(legacy.stderr).toContain("unknown option '-v'");
+  });
+
+  it("documents -v, --version in root help and keeps -V hidden", () => {
+    const { stdout } = run(["--help"]);
+    expect(stdout).toContain("-v, --version");
+    expect(stdout).not.toMatch(/-V\b/);
+    // Commander lists the version option only on the command that owns it;
+    // subcommands still accept it because the root claims it first.
+    for (const command of ["open", "export", "skill"]) {
+      const help = run([command, "--help"]).stdout;
+      expect(help, command).not.toMatch(/-V\b/);
+    }
+  });
+
+  it("no longer has an init command", () => {
+    const result = failure(["init"]);
+    expect(result.errorCode).toBe("commander.unknownCommand");
+    expect(result.stderr).toContain("unknown command 'init'");
   });
 
   it("nudges agents towards `solidraw skill` from root help", () => {
@@ -177,8 +187,8 @@ describe("help and version", () => {
     expect(stdout.indexOf(AGENT_NUDGE)).toBeGreaterThan(stdout.indexOf("skill"));
   });
 
-  it("nudges agents from init, open, and export help, but not skill help", () => {
-    for (const command of ["init", "open", "export"]) {
+  it("nudges agents from open and export help, but not skill help", () => {
+    for (const command of ["open", "export"]) {
       const { stdout } = run([command, "--help"]);
       expect(stdout, command).toContain(AGENT_NUDGE);
       expect(stdout, command).toContain("npx solidraw skill");
@@ -193,22 +203,6 @@ describe("help and version", () => {
 });
 
 describe("documented flags", () => {
-  it("documents init's tri-state flags and help", () => {
-    const { stdout } = run(["init", "--help"]);
-    for (const flag of [
-      "--overwrite",
-      "--no-overwrite",
-      "--immediate",
-      "--no-immediate",
-      "-i, --interactive",
-      "--no-interactive",
-      "-h, --help",
-    ]) {
-      expect(stdout).toContain(flag);
-    }
-    expect(stdout).toContain("default: solidraw-project");
-  });
-
   it("documents open's flags and defaults", () => {
     const { stdout } = run(["open", "--help"]);
     for (const flag of ["-p, --port <port>", "--host [host]", "--open", "--no-open", "-h, --help"]) {
@@ -255,9 +249,6 @@ describe("documented flags", () => {
   it("contains the documented examples", () => {
     const { stdout } = run(["--help"]);
     for (const example of [
-      "npx solidraw init",
-      "npx solidraw init my-drawing --immediate",
-      "npx solidraw init . --overwrite --no-interactive",
       "npx solidraw open",
       "npx solidraw open ./my-app --port 3000 --no-open",
       "npx solidraw export",
@@ -287,7 +278,7 @@ describe("commands", () => {
   });
 
   it("takes at most one directory", () => {
-    for (const command of ["init", "open", "export"]) {
+    for (const command of ["open", "export"]) {
       const { stderr, errorCode } = failure([command, "a", "b"]);
       expect(errorCode).toBe("commander.excessArguments");
       expect(stderr).toContain("too many arguments");
@@ -342,85 +333,6 @@ describe("open", () => {
     expect(failure(["open", "--port", "nope"]).stderr).toContain("invalid port");
     expect(failure(["open", "--port="]).stderr).toContain("invalid port");
     expect(failure(["open", "--port=70000"]).stderr).toContain("invalid port");
-  });
-});
-
-describe("init", () => {
-  it("leaves dir and every flag undefined when omitted", () => {
-    expect(parse(["init"])).toEqual({
-      command: "init",
-      dir: undefined,
-      overwrite: undefined,
-      immediate: undefined,
-      interactive: undefined,
-    });
-  });
-
-  it("takes the directory", () => {
-    expect(init(["init", "my-app"]).dir).toBe("my-app");
-  });
-
-  it("parses each flag and lets the last of two opposite flags win", () => {
-    expect(init(["init", "--overwrite"]).overwrite).toBe(true);
-    expect(init(["init", "--no-overwrite"]).overwrite).toBe(false);
-    expect(init(["init", "--overwrite", "--no-overwrite"]).overwrite).toBe(false);
-    expect(init(["init", "--no-overwrite", "--overwrite"]).overwrite).toBe(true);
-
-    expect(init(["init", "--immediate"]).immediate).toBe(true);
-    expect(init(["init", "--no-immediate"]).immediate).toBe(false);
-    expect(init(["init", "--immediate", "--no-immediate"]).immediate).toBe(false);
-    expect(init(["init", "--no-immediate", "--immediate"]).immediate).toBe(true);
-
-    expect(init(["init", "-i"]).interactive).toBe(true);
-    expect(init(["init", "--interactive"]).interactive).toBe(true);
-    expect(init(["init", "--no-interactive"]).interactive).toBe(false);
-    expect(init(["init", "-i", "--no-interactive"]).interactive).toBe(false);
-    expect(init(["init", "--no-interactive", "--interactive"]).interactive).toBe(true);
-    expect(init(["init", "--no-interactive", "-i"]).interactive).toBe(true);
-  });
-
-  it("keeps the omitted flags undefined while others are set", () => {
-    expect(init(["init", "my-app", "--overwrite"])).toEqual({
-      command: "init",
-      dir: "my-app",
-      overwrite: true,
-      immediate: undefined,
-      interactive: undefined,
-    });
-    expect(init(["init", "--immediate", "my-app"])).toEqual({
-      command: "init",
-      dir: "my-app",
-      overwrite: undefined,
-      immediate: true,
-      interactive: undefined,
-    });
-  });
-
-  it("takes the directory before or after flags", () => {
-    expect(
-      init(["init", "--overwrite", "my-app", "--no-immediate", "-i"]),
-    ).toEqual({
-      command: "init",
-      dir: "my-app",
-      overwrite: true,
-      immediate: false,
-      interactive: true,
-    });
-  });
-
-  it("treats words after -- as positional", () => {
-    expect(parse(["init", "--", "--overwrite"])).toEqual({
-      command: "init",
-      dir: "--overwrite",
-      overwrite: undefined,
-      immediate: undefined,
-      interactive: undefined,
-    });
-  });
-
-  it("rejects unknown options", () => {
-    expect(failure(["init", "--port", "3000"]).stderr).toContain("unknown option '--port'");
-    expect(failure(["init", "--nope"]).stderr).toContain("unknown option '--nope'");
   });
 });
 

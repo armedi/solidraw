@@ -34,13 +34,23 @@ importers:
         specifier: workspace:*
         version: link:../../packages/solidraw
 
-  packages/create-solidraw: {}
-
-  packages/solidraw:
-    dependencies:
+  packages/create-solidraw:
+    devDependencies:
       '@clack/prompts':
         specifier: 1.9.0
         version: 1.9.0
+      '@types/node':
+        specifier: ^22.10.0
+        version: 22.20.5
+      esbuild:
+        specifier: ^0.28.2
+        version: 0.28.2
+      typescript:
+        specifier: ^5.9.3
+        version: 5.9.3
+
+  packages/solidraw:
+    dependencies:
       commander:
         specifier: 15.1.0
         version: 15.1.0

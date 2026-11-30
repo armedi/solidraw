@@ -5,31 +5,32 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import * as prompts from "@clack/prompts";
 import type { InitArgs } from "./args.js";
+import { createSolidrawVersion } from "./manifest.js";
 
 export const DEFAULT_TARGET_DIR = "solidraw-project";
-/** pack.mjs strips devDependencies from the published package.json, so the TypeScript range is baked in here. */
-export const TYPESCRIPT_VERSION = "^5.9.3";
 const TEMPLATE_DIR = fileURLToPath(new URL("../template/", import.meta.url));
 const RENAME_FILES: Record<string, string> = { _gitignore: ".gitignore" };
 
 export type ScaffoldFile = { path: string; contents: string };
 
-type CliManifest = { version: string; solidVersion: string };
+/**
+ * A user cancel (Ctrl+C, Escape, or "Cancel operation"). The CLI turns it into
+ * exit code 1 without printing again; `prompts.cancel` already said so.
+ */
+export class CancelledError extends Error {
+  constructor() {
+    super("Operation cancelled");
+    this.name = "CancelledError";
+  }
+}
 
-function readCliManifest(): CliManifest {
-  const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")) as {
-    version?: unknown;
-    peerDependencies?: Record<string, string>;
-  };
-  const version = typeof pkg.version === "string" && pkg.version !== "" ? pkg.version : undefined;
-  if (version === undefined) {
-    throw new Error("solidraw init: could not read the solidraw version from package.json");
-  }
-  const solidVersion = pkg.peerDependencies?.["solid-js"];
-  if (solidVersion === undefined || solidVersion === "") {
-    throw new Error('solidraw init: could not read the "solid-js" peer dependency from package.json');
-  }
-  return { version, solidVersion };
+/**
+ * Every prompt cancel ends here, before anything is written. Declared as a
+ * function so its `never` return narrows `answer` after the call.
+ */
+function cancelled(): never {
+  prompts.cancel("Operation cancelled");
+  throw new CancelledError();
 }
 
 export function formatTargetDir(dir: string): string {
@@ -114,29 +115,28 @@ function readTemplateFiles(dir: string, prefix: string, out: ScaffoldFile[]): vo
   }
 }
 
-function scaffoldPackageJson(contents: string, packageName: string, manifest: CliManifest): string {
+/**
+ * The template's `package.json` owns `solid-js` and `typescript`; the
+ * initializer only names the project and pins `solidraw` to its own version
+ * (which `scripts/package-versions.mjs` keeps in lockstep with the CLI).
+ */
+function scaffoldPackageJson(contents: string, packageName: string, version: string): string {
   const pkg = JSON.parse(contents) as {
     name?: string;
-    dependencies?: Record<string, string>;
     devDependencies?: Record<string, string>;
   };
   pkg.name = packageName;
-  pkg.dependencies = { ...pkg.dependencies, "solid-js": manifest.solidVersion };
-  pkg.devDependencies = {
-    ...pkg.devDependencies,
-    solidraw: `^${manifest.version}`,
-    typescript: TYPESCRIPT_VERSION,
-  };
+  pkg.devDependencies = { solidraw: `^${version}`, ...pkg.devDependencies };
   return JSON.stringify(pkg, null, 2) + "\n";
 }
 
 export function prepareScaffold(packageName: string): ScaffoldFile[] {
-  const manifest = readCliManifest();
+  const version = createSolidrawVersion();
   const files: ScaffoldFile[] = [];
   readTemplateFiles(TEMPLATE_DIR, "", files);
   for (const file of files) {
     if (file.path === "package.json") {
-      file.contents = scaffoldPackageJson(file.contents, packageName, manifest);
+      file.contents = scaffoldPackageJson(file.contents, packageName, version);
     } else if (file.path === "pages/index.tsx") {
       file.contents = `/** @solidraw-page-id ${mintPageId()} */\n${file.contents}`;
     }
@@ -167,9 +167,9 @@ export async function runInit(args: InitArgs, ctx: InitContext = {}): Promise<vo
   const env = ctx.env ?? process.env;
   const interactive = args.interactive ?? ((ctx.stdinIsTTY ?? process.stdin.isTTY) === true && !env.CI);
 
-  const cancel = (): void => {
-    prompts.cancel("Operation cancelled");
-  };
+  // The intro gives the clack rail a matching top cap for `outro`; without it
+  // the closing line renders without an opening one.
+  prompts.intro("create-solidraw");
 
   let targetDir = args.dir === undefined ? "" : formatTargetDir(args.dir);
   if (targetDir === "") {
@@ -180,10 +180,7 @@ export async function runInit(args: InitArgs, ctx: InitContext = {}): Promise<vo
         placeholder: DEFAULT_TARGET_DIR,
         validate: (value) => (!value || formatTargetDir(value).length > 0 ? undefined : "Invalid project name"),
       });
-      if (prompts.isCancel(answer)) {
-        cancel();
-        return;
-      }
+      if (prompts.isCancel(answer)) cancelled();
       targetDir = formatTargetDir(answer) || DEFAULT_TARGET_DIR;
     } else {
       targetDir = DEFAULT_TARGET_DIR;
@@ -192,7 +189,7 @@ export async function runInit(args: InitArgs, ctx: InitContext = {}): Promise<vo
   const root = path.resolve(cwd, targetDir);
 
   if (existsSync(root) && !statSync(root).isDirectory()) {
-    throw new Error(`solidraw init: ${targetDir} exists and is not a directory`);
+    throw new Error(`create-solidraw: ${targetDir} exists and is not a directory`);
   }
 
   let overwrite: "yes" | "ignore" | undefined;
@@ -203,7 +200,7 @@ export async function runInit(args: InitArgs, ctx: InitContext = {}): Promise<vo
       overwrite = "yes";
     } else if (args.overwrite === false || !interactive) {
       throw new Error(
-        `solidraw init: ${where} is not empty. Pass --overwrite to remove its files (.git is kept), or choose another directory.`,
+        `create-solidraw: ${where} is not empty. Pass --overwrite to remove its files (.git is kept), or choose another directory.`,
       );
     } else {
       const answer = await prompts.select({
@@ -214,10 +211,7 @@ export async function runInit(args: InitArgs, ctx: InitContext = {}): Promise<vo
           { label: "Ignore files and continue", value: "ignore" },
         ],
       });
-      if (prompts.isCancel(answer) || answer === "no") {
-        cancel();
-        return;
-      }
+      if (prompts.isCancel(answer) || answer === "no") cancelled();
       overwrite = answer;
     }
   }
@@ -236,10 +230,7 @@ export async function runInit(args: InitArgs, ctx: InitContext = {}): Promise<vo
         placeholder: suggested,
         validate: (value) => (!value || isValidPackageName(value) ? undefined : "Invalid package.json name"),
       });
-      if (prompts.isCancel(answer)) {
-        cancel();
-        return;
-      }
+      if (prompts.isCancel(answer)) cancelled();
       packageName = answer || suggested;
     } else {
       packageName = suggested;
@@ -252,10 +243,7 @@ export async function runInit(args: InitArgs, ctx: InitContext = {}): Promise<vo
     immediate = args.immediate;
   } else if (interactive) {
     const answer = await prompts.confirm({ message: `Install with ${pm} and start now?`, initialValue: false });
-    if (prompts.isCancel(answer)) {
-      cancel();
-      return;
-    }
+    if (prompts.isCancel(answer)) cancelled();
     immediate = answer;
   } else {
     immediate = false;
@@ -283,22 +271,22 @@ export async function runInit(args: InitArgs, ctx: InitContext = {}): Promise<vo
   const install = installCommand(pm);
   const installResult = spawn(install);
   if (installResult.error) {
-    throw new Error(`solidraw init: could not run ${install.join(" ")}: ${installResult.error.message}`);
+    throw new Error(`create-solidraw: could not run ${install.join(" ")}: ${installResult.error.message}`);
   }
   if (installResult.status !== 0) {
     if (typeof installResult.status === "number") {
-      throw new Error(`solidraw init: ${install.join(" ")} exited with code ${installResult.status}`);
+      throw new Error(`create-solidraw: ${install.join(" ")} exited with code ${installResult.status}`);
     }
-    throw new Error(`solidraw init: ${install.join(" ")} was terminated by ${installResult.signal}`);
+    throw new Error(`create-solidraw: ${install.join(" ")} was terminated by ${installResult.signal}`);
   }
 
   prompts.log.step("Starting dev server...");
   const dev = runCommand(pm, "dev");
   const devResult = spawn(dev);
   if (devResult.error) {
-    throw new Error(`solidraw init: could not run ${dev.join(" ")}: ${devResult.error.message}`);
+    throw new Error(`create-solidraw: could not run ${dev.join(" ")}: ${devResult.error.message}`);
   }
   if (typeof devResult.status === "number" && devResult.status !== 0) {
-    throw new Error(`solidraw init: ${dev.join(" ")} exited with code ${devResult.status}`);
+    throw new Error(`create-solidraw: ${dev.join(" ")} exited with code ${devResult.status}`);
   }
 }

@@ -679,16 +679,33 @@ export default function About() {
     expect(bare.stdout, "bare help goes to stderr").toBe("");
     expect(bare.stderr).toContain("Usage: solidraw [options] [command]");
 
-    for (const command of [["--help"], ["init", "--help"], ["open", "--help"], ["export", "--help"]]) {
+    for (const command of [["--help"], ["open", "--help"], ["export", "--help"]]) {
       const result = runPacked(command);
       expect(result.code, command.join(" ")).toBe(0);
       expect(result.stdout, command.join(" ")).toContain("npx solidraw skill");
     }
     expect(runPacked(["skill", "--help"]).stdout).not.toContain("npx solidraw skill");
 
-    const version = runPacked(["-V"]);
-    expect(version.code).toBe(0);
-    expect(version.stdout.trim()).toMatch(/^\d+\.\d+\.\d+/);
-    expect(runPacked(["-v"]).code, "-v was replaced by -V").toBe(1);
+    for (const flag of ["-v", "-V", "--version"]) {
+      const version = runPacked([flag]);
+      expect(version.code, flag).toBe(0);
+      expect(version.stdout.trim(), flag).toMatch(/^\d+\.\d+\.\d+/);
+    }
+    for (const command of ["open", "export", "skill"]) {
+      for (const flag of ["-v", "-V", "--version"]) {
+        const version = runPacked([command, flag]);
+        expect(version.code, `${command} ${flag}`).toBe(0);
+        expect(version.stdout.trim(), `${command} ${flag}`).toMatch(/^\d+\.\d+\.\d+/);
+      }
+    }
+    // `init` moved to `create-solidraw`; the old subcommand is gone.
+    const removed = runPacked(["init"]);
+    expect(removed.code, "init was removed").toBe(1);
+    expect(removed.stderr).toContain("unknown command");
+
+    // The packed CLI no longer carries the scaffolding template or init module.
+    const installed = path.join(CLI_HOST, "node_modules/solidraw");
+    expect(existsSync(path.join(installed, "template")), "template is not packed").toBe(false);
+    expect(existsSync(path.join(installed, "dist/init.js")), "init is not built").toBe(false);
   });
 });

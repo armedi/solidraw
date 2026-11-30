@@ -31,17 +31,11 @@ for (const file of [
   path.join(pluginDir, "dist/export-client.js"),
   path.join(pluginDir, "dist/renderer.js"),
   path.join(here, "dist/cli.js"),
-  path.join(here, "dist/init.js"),
   path.join(here, "jsx.d.ts"),
   path.join(here, "SKILL.md"),
-  path.join(here, "template/package.json"),
-  path.join(here, "template/tsconfig.json"),
-  path.join(here, "template/solidraw-env.d.ts"),
-  path.join(here, "template/_gitignore"),
-  path.join(here, "template/pages/index.tsx"),
 ]) {
   if (!existsSync(file)) {
-    throw new Error(`solidraw pack: missing ${file}. Run pnpm build first, and keep template/ intact.`);
+    throw new Error(`solidraw pack: missing ${file}. Run pnpm build first.`);
   }
 }
 
@@ -62,7 +56,6 @@ try {
   cpSync(path.join(here, "dist"), path.join(stage, "dist"), { recursive: true });
   cpSync(path.join(here, "jsx.d.ts"), path.join(stage, "jsx.d.ts"));
   cpSync(path.join(here, "SKILL.md"), path.join(stage, "SKILL.md"));
-  cpSync(path.join(here, "template"), path.join(stage, "template"), { recursive: true });
   const pkg = JSON.parse(readFileSync(path.join(here, "package.json"), "utf8"));
   pkg.dependencies = {
     ...pkg.dependencies,

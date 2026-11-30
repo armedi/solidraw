@@ -53,8 +53,8 @@ describe("solidraw skill", () => {
       "autoSize={false}",
       "SolidrawPointerEvent",
       "npx solidraw export",
-      "npx solidraw init <dir> --no-interactive --no-immediate",
       "npx solidraw skill",
+      "npx create-solidraw@latest <dir> --no-interactive --no-immediate",
       "tsc --noEmit",
     ]) {
       expect(cliSkillText(), needle).toContain(needle);
@@ -79,6 +79,7 @@ describe("solidraw skill", () => {
     const known = new Set([
       "--help",
       "--version",
+      // create-solidraw's flags; the manual names them for the scaffold step.
       "--overwrite",
       "--no-overwrite",
       "--immediate",

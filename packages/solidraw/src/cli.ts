@@ -36,18 +36,10 @@ export function printSkill(): void {
 export async function runCli(argv: string[]): Promise<void> {
   // Nothing is awaited before parseAsync: Commander handles help, version, and
   // usage errors during parsing, so none of those paths loads a subcommand
-  // module. Each handler below keeps its own import dynamic, so `init` never
-  // loads Vite, Playwright, or vite-plugin-solidraw, and `skill` loads nothing
-  // but Node builtins.
+  // module. Each handler below keeps its own import dynamic, so `skill` loads
+  // nothing but Node builtins, and `export --stop` avoids Vite and Playwright.
   await buildProgram(cliVersion(), {
     skill: () => printSkill(),
-
-    init: async (args) => {
-      // Scaffolding needs only Node and @clack/prompts; keep Vite, Playwright,
-      // and vite-plugin-solidraw out of its module graph.
-      const { runInit } = await import("./init.js");
-      await runInit(args);
-    },
 
     export: async (args) => {
       installSignalHandlers();

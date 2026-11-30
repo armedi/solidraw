@@ -23,15 +23,14 @@ import {
   toValidPackageName,
 } from "../src/init.ts";
 
-const cliPkg = JSON.parse(readFileSync(path.resolve("packages/solidraw/package.json"), "utf8")) as {
+const cliPkg = JSON.parse(readFileSync(path.resolve("packages/create-solidraw/package.json"), "utf8")) as {
   version: string;
-  peerDependencies: Record<string, string>;
 };
 
 const dirs: string[] = [];
 
 function tempDir(): string {
-  const dir = mkdtempSync(path.join(tmpdir(), "solidraw-init-"));
+  const dir = mkdtempSync(path.join(tmpdir(), "create-solidraw-"));
   dirs.push(dir);
   return dir;
 }
@@ -73,7 +72,7 @@ describe("scaffolding", () => {
     const cwd = tempDir();
     captureStdout();
 
-    await runInit({ command: "init", dir: "my-app" }, { cwd, stdinIsTTY: false });
+    await runInit({ dir: "my-app" }, { cwd, stdinIsTTY: false });
 
     const root = path.join(cwd, "my-app");
     expect(listFiles(root)).toEqual([
@@ -95,7 +94,7 @@ describe("scaffolding", () => {
         export: "solidraw export",
         typecheck: "tsc --noEmit",
       },
-      dependencies: { "solid-js": cliPkg.peerDependencies["solid-js"] },
+      dependencies: { "solid-js": "^2.0.3" },
       devDependencies: { solidraw: `^${cliPkg.version}`, typescript: "^5.9.3" },
     });
     expect(Object.keys(pkg)).toEqual([
@@ -116,16 +115,28 @@ describe("scaffolding", () => {
 
     const page = readFileSync(path.join(root, "pages/index.tsx"), "utf8");
     expect(page).toMatch(/^\/\*\* @solidraw-page-id solidraw-[0-9a-f]{16} \*\/\n/);
-    const templateBody = readFileSync(path.resolve("packages/solidraw/template/pages/index.tsx"), "utf8");
+    const templateBody = readFileSync(path.resolve("packages/create-solidraw/template/pages/index.tsx"), "utf8");
     expect(page.slice(page.indexOf("\n") + 1)).toBe(templateBody);
+  });
+
+  it("opens the clack rail with `create-solidraw` before the outro", async () => {
+    const cwd = tempDir();
+    const output = captureStdout();
+
+    await runInit({ dir: "my-app" }, { cwd, stdinIsTTY: false });
+
+    const text = output();
+    const intro = text.indexOf("create-solidraw");
+    expect(intro).toBeGreaterThanOrEqual(0);
+    expect(text.indexOf("Done. Now run:")).toBeGreaterThan(intro);
   });
 
   it("mints a different page id for every scaffold", async () => {
     const cwd = tempDir();
     captureStdout();
 
-    await runInit({ command: "init", dir: "first" }, { cwd, stdinIsTTY: false });
-    await runInit({ command: "init", dir: "second" }, { cwd, stdinIsTTY: false });
+    await runInit({ dir: "first" }, { cwd, stdinIsTTY: false });
+    await runInit({ dir: "second" }, { cwd, stdinIsTTY: false });
 
     const idOf = (dir: string) => {
       const page = readFileSync(path.join(cwd, dir, "pages/index.tsx"), "utf8");
@@ -140,7 +151,7 @@ describe("scaffolding", () => {
     const cwd = tempDir();
     captureStdout();
 
-    await runInit({ command: "init" }, { cwd, stdinIsTTY: false });
+    await runInit({}, { cwd, stdinIsTTY: false });
 
     const root = path.join(cwd, "solidraw-project");
     expect(readJson(path.join(root, "package.json")).name).toBe("solidraw-project");
@@ -151,7 +162,7 @@ describe("scaffolding", () => {
     const cwd = tempDir();
     const output = captureStdout();
 
-    await runInit({ command: "init", dir: "  nested/my-app//  " }, { cwd, stdinIsTTY: false });
+    await runInit({ dir: "  nested/my-app//  " }, { cwd, stdinIsTTY: false });
 
     expect(listFiles(path.join(cwd, "nested/my-app"))).toContain("package.json");
     expect(output()).toContain("cd nested/my-app");
@@ -161,7 +172,7 @@ describe("scaffolding", () => {
     const cwd = tempDir();
     const output = captureStdout();
 
-    await runInit({ command: "init", dir: "My Drawing" }, { cwd, stdinIsTTY: false });
+    await runInit({ dir: "My Drawing" }, { cwd, stdinIsTTY: false });
 
     expect(readJson(path.join(cwd, "My Drawing", "package.json")).name).toBe("my-drawing");
     expect(output()).toContain('cd "My Drawing"');
@@ -172,7 +183,7 @@ describe("scaffolding", () => {
     mkdirSync(cwd, { recursive: true });
     const output = captureStdout();
 
-    await runInit({ command: "init", dir: "." }, { cwd, stdinIsTTY: false });
+    await runInit({ dir: "." }, { cwd, stdinIsTTY: false });
 
     expect(readJson(path.join(cwd, "package.json")).name).toBe("cool-app");
     expect(listFiles(cwd)).toContain("pages/index.tsx");
@@ -186,7 +197,7 @@ describe("scaffolding", () => {
     writeFileSync(path.join(root, ".git/HEAD"), "ref: refs/heads/main\n");
     captureStdout();
 
-    await runInit({ command: "init", dir: "my-app" }, { cwd, stdinIsTTY: false });
+    await runInit({ dir: "my-app" }, { cwd, stdinIsTTY: false });
 
     expect(readFileSync(path.join(root, ".git/HEAD"), "utf8")).toBe("ref: refs/heads/main\n");
     expect(readJson(path.join(root, "package.json")).name).toBe("my-app");
@@ -201,10 +212,10 @@ describe("existing targets", () => {
     writeFileSync(path.join(root, "keep.txt"), "keep");
     captureStdout();
 
-    await expect(runInit({ command: "init", dir: "taken" }, { cwd, stdinIsTTY: false })).rejects.toThrow(
-      /not empty/,
+    await expect(runInit({ dir: "taken" }, { cwd, stdinIsTTY: false })).rejects.toThrow(
+      /create-solidraw: target directory "taken" is not empty/,
     );
-    await expect(runInit({ command: "init", dir: "taken" }, { cwd, stdinIsTTY: false })).rejects.toThrow(
+    await expect(runInit({ dir: "taken" }, { cwd, stdinIsTTY: false })).rejects.toThrow(
       /--overwrite/,
     );
 
@@ -219,7 +230,7 @@ describe("existing targets", () => {
     writeFileSync(path.join(root, "keep.txt"), "keep");
 
     await expect(
-      runInit({ command: "init", dir: "taken", overwrite: false, interactive: true }, { cwd }),
+      runInit({ dir: "taken", overwrite: false, interactive: true }, { cwd }),
     ).rejects.toThrow(/not empty/);
 
     expect(readFileSync(path.join(root, "keep.txt"), "utf8")).toBe("keep");
@@ -236,7 +247,7 @@ describe("existing targets", () => {
     writeFileSync(path.join(root, ".git/HEAD"), "ref: refs/heads/main\n");
     captureStdout();
 
-    await runInit({ command: "init", dir: "taken", overwrite: true }, { cwd, stdinIsTTY: false });
+    await runInit({ dir: "taken", overwrite: true }, { cwd, stdinIsTTY: false });
 
     expect(existsSync(path.join(root, "stale.txt"))).toBe(false);
     expect(existsSync(path.join(root, "sub"))).toBe(false);
@@ -255,8 +266,8 @@ describe("existing targets", () => {
     const cwd = tempDir();
     writeFileSync(path.join(cwd, "occupied"), "a file");
 
-    await expect(runInit({ command: "init", dir: "occupied" }, { cwd, stdinIsTTY: false })).rejects.toThrow(
-      /not a directory/,
+    await expect(runInit({ dir: "occupied" }, { cwd, stdinIsTTY: false })).rejects.toThrow(
+      /create-solidraw: occupied exists and is not a directory/,
     );
     expect(readFileSync(path.join(cwd, "occupied"), "utf8")).toBe("a file");
   });
@@ -267,7 +278,7 @@ describe("next steps", () => {
     const cwd = tempDir();
     const output = captureStdout();
 
-    await runInit({ command: "init", dir: "my-app" }, { cwd, stdinIsTTY: false, env: {} });
+    await runInit({ dir: "my-app" }, { cwd, stdinIsTTY: false, env: {} });
 
     const text = output();
     expect(text).toContain("Done. Now run:");
@@ -281,7 +292,7 @@ describe("next steps", () => {
     const output = captureStdout();
 
     await runInit(
-      { command: "init", dir: "my-app" },
+      { dir: "my-app" },
       { cwd, stdinIsTTY: false, env: { npm_config_user_agent: "pnpm/10.33.4 npm/? node/v22.0.0 linux x64" } },
     );
 
@@ -294,7 +305,7 @@ describe("next steps", () => {
     const cwd = tempDir();
     const output = captureStdout();
 
-    await runInit({ command: "init", dir: "my-app" }, { cwd, stdinIsTTY: false, env: { npm_config_user_agent: " " } });
+    await runInit({ dir: "my-app" }, { cwd, stdinIsTTY: false, env: { npm_config_user_agent: " " } });
 
     expect(output()).toContain("npm install");
   });
@@ -326,7 +337,7 @@ describe("--immediate", () => {
     const output = captureStdout();
 
     await runInit(
-      { command: "init", dir: "my-app", immediate: true },
+      { dir: "my-app", immediate: true },
       { cwd, stdinIsTTY: false, env: fakePmEnv(bin) },
     );
 
@@ -343,8 +354,8 @@ describe("--immediate", () => {
     captureStdout();
 
     await expect(
-      runInit({ command: "init", dir: "my-app", immediate: true }, { cwd, stdinIsTTY: false, env: fakePmEnv(bin) }),
-    ).rejects.toThrow(/fakepm install exited with code 3/);
+      runInit({ dir: "my-app", immediate: true }, { cwd, stdinIsTTY: false, env: fakePmEnv(bin) }),
+    ).rejects.toThrow(/create-solidraw: fakepm install exited with code 3/);
     expect(existsSync(log)).toBe(false);
   });
 
@@ -357,7 +368,7 @@ describe("--immediate", () => {
     captureStdout();
 
     await expect(
-      runInit({ command: "init", dir: "my-app", immediate: true }, { cwd, stdinIsTTY: false, env: fakePmEnv(bin) }),
+      runInit({ dir: "my-app", immediate: true }, { cwd, stdinIsTTY: false, env: fakePmEnv(bin) }),
     ).rejects.toThrow(/fakepm install was terminated by SIGTERM/);
     expect(existsSync(log)).toBe(false);
   });
@@ -372,7 +383,7 @@ describe("--immediate", () => {
     captureStdout();
 
     await expect(
-      runInit({ command: "init", dir: "my-app", immediate: true }, { cwd, stdinIsTTY: false, env: fakePmEnv(bin) }),
+      runInit({ dir: "my-app", immediate: true }, { cwd, stdinIsTTY: false, env: fakePmEnv(bin) }),
     ).rejects.toThrow(/fakepm run dev exited with code 2/);
     expect(readFileSync(log, "utf8").trim().split("\n")).toEqual([`${root} install`]);
   });
@@ -383,7 +394,7 @@ describe("--immediate", () => {
     captureStdout();
 
     await runInit(
-      { command: "init", dir: "my-app", immediate: false, interactive: false },
+      { dir: "my-app", immediate: false, interactive: false },
       { cwd, env: fakePmEnv(bin) },
     );
 

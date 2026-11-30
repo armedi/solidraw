@@ -3,14 +3,22 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { stripVTControlCharacters } from "node:util";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { confirm, select, text } from "@clack/prompts";
-import { runInit } from "../src/init.ts";
+import { cancel, confirm, intro, select, text } from "@clack/prompts";
+import { CancelledError, runInit } from "../src/init.ts";
 
 const { CANCEL } = vi.hoisted(() => ({ CANCEL: Symbol("cancel") }));
 
 vi.mock("@clack/prompts", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@clack/prompts")>();
-  return { ...actual, text: vi.fn(), select: vi.fn(), confirm: vi.fn(), isCancel: (v: unknown) => v === CANCEL };
+  return {
+    ...actual,
+    intro: vi.fn(),
+    cancel: vi.fn(),
+    text: vi.fn(),
+    select: vi.fn(),
+    confirm: vi.fn(),
+    isCancel: (v: unknown) => v === CANCEL,
+  };
 });
 
 let cwd: string;
@@ -40,7 +48,9 @@ function makeNonEmptyTarget(withGit = false): string {
 }
 
 beforeEach(() => {
-  cwd = mkdtempSync(path.join(tmpdir(), "solidraw-init-"));
+  cwd = mkdtempSync(path.join(tmpdir(), "create-solidraw-"));
+  vi.mocked(intro).mockReset();
+  vi.mocked(cancel).mockReset();
   vi.mocked(text).mockReset().mockResolvedValue("");
   vi.mocked(select).mockReset().mockResolvedValue("ignore");
   vi.mocked(confirm).mockReset().mockResolvedValue(false);
@@ -52,12 +62,16 @@ afterEach(() => {
 });
 
 describe("interactive prompts", () => {
-  it("asks for the project name, then scaffolds and offers the next steps", async () => {
+  it("opens the rail before prompting, then scaffolds and offers the next steps", async () => {
     vi.mocked(text).mockResolvedValue("drawing/");
     const output = captureStdout();
 
-    await runInit({ command: "init", interactive: true }, { cwd, env: {} });
+    await runInit({ interactive: true }, { cwd, env: {} });
 
+    expect(intro).toHaveBeenCalledWith("create-solidraw");
+    expect(vi.mocked(intro).mock.invocationCallOrder[0]).toBeLessThan(
+      vi.mocked(text).mock.invocationCallOrder[0]!,
+    );
     expect(text).toHaveBeenCalledWith(
       expect.objectContaining({ message: "Project name:", defaultValue: "solidraw-project" }),
     );
@@ -68,15 +82,16 @@ describe("interactive prompts", () => {
     expect(output()).toContain("Done. Now run:");
   });
 
-  it("creates nothing when the project name prompt is cancelled", async () => {
+  it("reports a cancellation when the project name prompt is cancelled", async () => {
     vi.mocked(text).mockResolvedValue(CANCEL);
     captureStdout();
 
-    await expect(runInit({ command: "init", interactive: true }, { cwd, env: {} })).resolves.toBeUndefined();
+    await expect(runInit({ interactive: true }, { cwd, env: {} })).rejects.toBeInstanceOf(CancelledError);
 
     expect(readdirSync(cwd)).toEqual([]);
     expect(select).not.toHaveBeenCalled();
     expect(confirm).not.toHaveBeenCalled();
+    expect(cancel).toHaveBeenCalledWith("Operation cancelled");
   });
 
   it("offers the three overwrite choices and keeps existing files when ignored", async () => {
@@ -84,7 +99,7 @@ describe("interactive prompts", () => {
     vi.mocked(select).mockResolvedValue("ignore");
     captureStdout();
 
-    await runInit({ command: "init", dir: "taken", interactive: true }, { cwd, env: {} });
+    await runInit({ dir: "taken", interactive: true }, { cwd, env: {} });
 
     expect(select).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -99,13 +114,16 @@ describe("interactive prompts", () => {
     expect(readJson(path.join(root, "package.json")).name).toBe("taken");
   });
 
-  it("leaves the directory untouched when the overwrite prompt says no", async () => {
+  it("treats the overwrite prompt's Cancel operation as cancelled", async () => {
     const root = makeNonEmptyTarget();
     vi.mocked(select).mockResolvedValue("no");
     captureStdout();
 
-    await runInit({ command: "init", dir: "taken", interactive: true }, { cwd, env: {} });
+    await expect(runInit({ dir: "taken", interactive: true }, { cwd, env: {} })).rejects.toBeInstanceOf(
+      CancelledError,
+    );
 
+    expect(cancel).toHaveBeenCalledWith("Operation cancelled");
     expect(readFileSync(path.join(root, "stale.txt"), "utf8")).toBe("stale");
     expect(existsSync(path.join(root, "package.json"))).toBe(false);
   });
@@ -115,7 +133,7 @@ describe("interactive prompts", () => {
     vi.mocked(select).mockResolvedValue("yes");
     captureStdout();
 
-    await runInit({ command: "init", dir: "taken", interactive: true }, { cwd, env: {} });
+    await runInit({ dir: "taken", interactive: true }, { cwd, env: {} });
 
     expect(existsSync(path.join(root, "stale.txt"))).toBe(false);
     expect(readFileSync(path.join(root, ".git/HEAD"), "utf8")).toBe("ref: refs/heads/main\n");
@@ -128,8 +146,11 @@ describe("interactive prompts", () => {
     vi.mocked(confirm).mockResolvedValue(CANCEL);
     captureStdout();
 
-    await runInit({ command: "init", dir: "taken", interactive: true }, { cwd, env: {} });
+    await expect(runInit({ dir: "taken", interactive: true }, { cwd, env: {} })).rejects.toBeInstanceOf(
+      CancelledError,
+    );
 
+    expect(cancel).toHaveBeenCalledWith("Operation cancelled");
     expect(readFileSync(path.join(root, "stale.txt"), "utf8")).toBe("stale");
     expect(existsSync(path.join(root, "package.json"))).toBe(false);
   });
@@ -138,7 +159,7 @@ describe("interactive prompts", () => {
     vi.mocked(text).mockResolvedValue("custom-name");
     captureStdout();
 
-    await runInit({ command: "init", dir: "My Drawing", interactive: true }, { cwd, env: {} });
+    await runInit({ dir: "My Drawing", interactive: true }, { cwd, env: {} });
 
     expect(text).toHaveBeenCalledWith(
       expect.objectContaining({ message: "Package name:", defaultValue: "my-drawing" }),
@@ -149,7 +170,7 @@ describe("interactive prompts", () => {
   it("skips the package name prompt for a valid directory name", async () => {
     captureStdout();
 
-    await runInit({ command: "init", dir: "my-app", interactive: true }, { cwd, env: {} });
+    await runInit({ dir: "my-app", interactive: true }, { cwd, env: {} });
 
     expect(text).not.toHaveBeenCalled();
     expect(readJson(path.join(cwd, "my-app", "package.json")).name).toBe("my-app");
@@ -160,7 +181,7 @@ describe("interactive prompts", () => {
     captureStdout();
 
     await runInit(
-      { command: "init", dir: "taken", overwrite: true, immediate: false, interactive: true },
+      { dir: "taken", overwrite: true, immediate: false, interactive: true },
       { cwd, env: {} },
     );
 
@@ -174,7 +195,7 @@ describe("interactivity detection", () => {
   it("stays non-interactive in CI even on a TTY", async () => {
     captureStdout();
 
-    await runInit({ command: "init" }, { cwd, stdinIsTTY: true, env: { CI: "1" } });
+    await runInit({}, { cwd, stdinIsTTY: true, env: { CI: "1" } });
 
     expect(text).not.toHaveBeenCalled();
     expect(select).not.toHaveBeenCalled();
@@ -185,7 +206,7 @@ describe("interactivity detection", () => {
   it("prompts when --interactive wins over CI", async () => {
     captureStdout();
 
-    await runInit({ command: "init", interactive: true }, { cwd, env: { CI: "1" } });
+    await runInit({ interactive: true }, { cwd, env: { CI: "1" } });
 
     expect(text).toHaveBeenCalled();
     expect(confirm).toHaveBeenCalled();
@@ -194,7 +215,7 @@ describe("interactivity detection", () => {
   it("stays non-interactive with --no-interactive on a TTY", async () => {
     captureStdout();
 
-    await runInit({ command: "init", interactive: false }, { cwd, stdinIsTTY: true, env: {} });
+    await runInit({ interactive: false }, { cwd, stdinIsTTY: true, env: {} });
 
     expect(text).not.toHaveBeenCalled();
     expect(select).not.toHaveBeenCalled();

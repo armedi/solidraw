@@ -37,24 +37,10 @@ export type ExportStopArgs = { command: "export-stop" };
 /** `solidraw skill`: print the bundled agent manual. */
 export type SkillArgs = { command: "skill" };
 
-/** `solidraw init`: scaffold a new project. Unset flags are `undefined`, so init can tell "not passed" from "--no-…". */
-export type InitArgs = {
-  command: "init";
-  /** Target directory exactly as typed (init trims it); undefined when omitted. */
-  dir?: string;
-  /** --overwrite / --no-overwrite; the last one wins. */
-  overwrite?: boolean;
-  /** --immediate / --no-immediate; the last one wins. */
-  immediate?: boolean;
-  /** -i/--interactive / --no-interactive; the last one wins. */
-  interactive?: boolean;
-};
-
-export type CliArgs = InitArgs | OpenArgs | ExportArgs | ExportStopArgs | SkillArgs;
+export type CliArgs = OpenArgs | ExportArgs | ExportStopArgs | SkillArgs;
 
 /** Where a command's work happens. A handler runs only for its own command. */
 export type CliHandlers = {
-  init(args: InitArgs): void | Promise<void>;
   open(args: OpenArgs): void | Promise<void>;
   export(args: ExportArgs | ExportStopArgs): void | Promise<void>;
   skill(): void | Promise<void>;
@@ -68,9 +54,6 @@ export const AGENT_NUDGE = `Agents: run \`npx solidraw skill\` first. It prints 
 rules, and scene authoring guidance that --help leaves out.`;
 
 const EXAMPLES = `Examples:
-  npx solidraw init
-  npx solidraw init my-drawing --immediate
-  npx solidraw init . --overwrite --no-interactive
   npx solidraw open
   npx solidraw open ./my-app --port 3000 --no-open
   npx solidraw export
@@ -78,6 +61,18 @@ const EXAMPLES = `Examples:
   npx solidraw export --element home#header --element about#footer
   npx solidraw export --element 'home#*' --split element -f svg
   npx solidraw skill`;
+
+/** Documented in help as `-v, --version`; `-V` stays accepted as an alias. */
+const VERSION_FLAGS = "-v, --version";
+
+/**
+ * `Command` extends EventEmitter but the typings expose only `on`. Re-emitting
+ * the version option's own event keeps its output, exit code, and
+ * `commander.version` error code identical to `-v`/`--version`.
+ */
+function emitVersion(command: Command): void {
+  (command as unknown as { emit(event: string): boolean }).emit("option:version");
+}
 
 const CONTROL_CHARACTERS = /[\u0000-\u001f\u007f]/;
 
@@ -152,22 +147,6 @@ function parseScale(raw: string): number {
   return n;
 }
 
-type InitOptions = {
-  overwrite?: boolean;
-  immediate?: boolean;
-  interactive?: boolean;
-};
-
-function toInitArgs(dir: string | undefined, options: InitOptions): InitArgs {
-  return {
-    command: "init",
-    dir,
-    overwrite: options.overwrite,
-    immediate: options.immediate,
-    interactive: options.interactive,
-  };
-}
-
 type OpenOptions = {
   port?: number;
   host?: string | true;
@@ -238,24 +217,22 @@ export function buildProgram(version: string, handlers: CliHandlers, configure?:
   configure?.(program);
   program
     .description("SoliDraw editor and image export for a Solid project")
-    .version(version)
+    .version(version, VERSION_FLAGS)
     .addHelpText(
       "after",
       `\nThe project needs solid-js installed. SoliDraw bundles Vite and the editor;\nthe project does not install them.\n\nBy default export reuses one warm background daemon per install; --no-daemon\n(or SOLIDRAW_EXPORT_DAEMON=0) runs it in-process. SOLIDRAW_EXPORT_IDLE_MS sets\nthe daemon's idle lifetime in milliseconds (default 1800000; 0 = until --stop).\n\nExport prints absolute output file paths to stdout, one per line. Progress,\nwarnings, and errors go to stderr.\n\n${EXAMPLES}\n\n${AGENT_NUDGE}\n`,
     );
 
-  program
-    .command("init")
-    .description("Scaffold a new SoliDraw project")
-    .argument("[dir]", "target directory (default: solidraw-project)")
-    .option("--overwrite", "empty a non-empty target directory (keeps .git) without asking")
-    .option("--no-overwrite", "exit with an error if the target directory is not empty")
-    .option("--immediate", "install dependencies and start the dev server after scaffolding")
-    .option("--no-immediate", "only print the next steps")
-    .option("-i, --interactive", "prompt for missing choices (default: when stdin is a TTY and CI is unset)")
-    .option("--no-interactive", "never prompt; use defaults")
-    .addHelpText("after", `\n${AGENT_NUDGE}\n`)
-    .action((dir: string | undefined, options: InitOptions) => handlers.init(toInitArgs(dir, options)));
+  // `-V` is an undocumented alias kept for compatibility. Commander shows only
+  // `-v, --version` in help, and one option cannot carry two short flags, so a
+  // separate hidden option re-emits the version option's handler.
+  //
+  // Root-only on purpose: unless positional options or pass-through is enabled
+  // (never do that here), the root claims every option it knows anywhere in
+  // argv, so subcommands accept `-v`/`-V`/`--version` too. A subcommand adding
+  // its own `-v` would be shadowed by the root.
+  program.addOption(new Option("-V", "output the version number (alias for -v)").hideHelp());
+  program.on("option:V", () => emitVersion(program));
 
   program
     .command("open")

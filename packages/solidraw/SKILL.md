@@ -30,12 +30,14 @@ A SoliDraw project can live **anywhere** the user chooses.
   `package.json` and a `pages/` folder.
 - It can be a standalone repository or a nested subdirectory of an existing
   repository (for example `design/diagrams/` inside an app repo).
-- Every command accepts an optional `[dir]`: `init [dir]`, `open [dir]`,
-  `export [dir]`. Pass the project directory explicitly instead of relying on
-  the cwd when it is not obvious.
-- Inside an existing repository, **scaffold into a subdirectory**. Do not run
-  `init .` there: it would overwrite the parent project's `package.json`.
-  `npx solidraw init <subdir> --no-interactive --no-immediate` is the safe form.
+- `open` and `export` accept an optional `[dir]`: `open [dir]`, `export [dir]`.
+  Pass the project directory explicitly instead of relying on the cwd when it
+  is not obvious.
+- Scaffolding is a separate command, `npx create-solidraw@latest [dir]`.
+  Inside an existing repository, **scaffold into a subdirectory**. Do not
+  target `.` there: it would overwrite the parent project's `package.json`.
+  `npx create-solidraw@latest <subdir> --no-interactive --no-immediate` is the
+  safe form.
 - The runtime dependency is **`solid-js` only**. `solidraw` itself is a
   devDependency (it is the CLI and the JSX types). Never add a `vite.config`,
   Vite, React, or tldraw to the project: SoliDraw bundles Vite and the editor and
@@ -59,7 +61,7 @@ A SoliDraw project can live **anywhere** the user chooses.
 ### Scaffold a project (non-interactive)
 
 ```bash
-npx solidraw init <dir> --no-interactive --no-immediate
+npx create-solidraw@latest <dir> --no-interactive --no-immediate
 ```
 
 - `--no-interactive` never prompts; `--no-immediate` only scaffolds and prints the
