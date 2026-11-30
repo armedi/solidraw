@@ -137,7 +137,7 @@ Conversion is blocked, with an explanation, when the source cannot be replaced s
 
 ## Use it
 
-The only runtime dependency your project needs is `solid-js`. The `solidraw` CLI bundles Vite, the Solid compiler, React, and tldraw, and starts a dev server with `root` set to your project. You do not add a `vite.config`, and you never declare or configure Vite, `@solidjs/vite-plugin`, `vite-plugin-solidraw`, React, or tldraw in the project. `solidraw` itself is only ever a devDependency: `solidraw init` adds it, and you can add it to an existing project to get local CLI scripts or [types](#types).
+The only runtime dependency your project needs is `solid-js`. The `solidraw` CLI bundles Vite, the Solid compiler, React, and tldraw, and starts a dev server with `root` set to your project. You do not add a `vite.config`, and you never declare or configure Vite, `@solidjs/vite-plugin`, `vite-plugin-solidraw`, React, or tldraw in the project. `solidraw` itself is only ever a devDependency: `npm create solidraw@latest` adds it, and you can add it to an existing project to get local CLI scripts or [types](#types).
 
 ```bash
 npm install solid-js
@@ -151,7 +151,7 @@ npx solidraw open path/to/project
 npx solidraw open path/to/project --no-open
 ```
 
-`solidraw export` renders pages or elements to image files without opening an editor window; see [Export](#export). `solidraw init` scaffolds a new project; see [Create a project](#create-a-project). `solidraw skill` prints a self-contained manual for agents; see [Agent skill](#agent-skill).
+`solidraw export` renders pages or elements to image files without opening an editor window; see [Export](#export). `npm create solidraw@latest` scaffolds a new project; see [Create a project](#create-a-project). `solidraw skill` prints a self-contained manual for agents; see [Agent skill](#agent-skill).
 
 ### Flags
 
@@ -162,11 +162,11 @@ npx solidraw open path/to/project --no-open
 | `--host [host]` | Bind address. `--host` with no value listens on all interfaces, same as Vite. |
 | `--open` / `--no-open` | Open the editor in a browser (default) / start the server only |
 | `-h, --help` | Help |
-| `-V, --version` | Print the CLI version |
+| `-v, --version` | Print the CLI version (`-V` is also accepted) |
 
-The CLI uses [Commander](https://github.com/tj/commander.js) defaults: `-V, --version` and `-h, --help` (on the root command and every subcommand), and Commander's own error formatting. A bare `solidraw` prints help to stderr and exits `1`. `open` is an explicit command; `solidraw path/to/project` is not supported.
+The CLI uses [Commander](https://github.com/tj/commander.js) for parsing, help, error formatting, and exit codes. It accepts `-v, --version` (and the `-V` alias) and `-h, --help` on the root command and every subcommand. A bare `solidraw` prints help to stderr and exits `1`. `open` is an explicit command; `solidraw path/to/project` is not supported.
 
-`solidraw --help`, `solidraw init --help`, `solidraw open --help`, and `solidraw export --help` also point agents at `npx solidraw skill`; see [Agent skill](#agent-skill).
+`solidraw --help`, `solidraw open --help`, and `solidraw export --help` also point agents at `npx solidraw skill`; see [Agent skill](#agent-skill).
 
 On startup the CLI prints the local URL the same way Vite does:
 
@@ -179,14 +179,16 @@ The `solid-js` line is the package the editor and your components share. If that
 
 ### Create a project
 
-`solidraw init [dir]` scaffolds a starter from a template bundled inside the CLI. Nothing is downloaded except your dependencies at install time.
+`npm create solidraw@latest [dir]` runs the separate `create-solidraw` initializer, which scaffolds a starter from a template bundled inside that package. Nothing is downloaded except your dependencies at install time.
 
 ```bash
-npx solidraw init                                  # asks for a name (default: solidraw-project)
-npx solidraw init my-drawing --no-immediate        # scaffold, then print the next steps
-npx solidraw init my-drawing --immediate           # scaffold, install, and start the editor
-npx solidraw init . --overwrite --no-interactive   # scaffold into the current directory, clearing it
+npm create solidraw@latest                                 # asks for a name (default: solidraw-project)
+npm create solidraw@latest my-drawing -- --no-immediate    # scaffold, then print the next steps
+npm create solidraw@latest my-drawing -- --immediate       # scaffold, install, and start the editor
+npm create solidraw@latest . -- --overwrite --no-interactive  # scaffold into the current directory, clearing it
 ```
+
+npm treats everything after `--` as arguments to the initializer; without it `npm` swallows the flags. `pnpm create solidraw my-drawing --immediate` and `npx create-solidraw@latest my-drawing --immediate` need no separator.
 
 `dir` defaults to `solidraw-project`; interactive runs ask `Project name:` with that default. `.` scaffolds into the current directory.
 
@@ -208,8 +210,8 @@ The three scripts are `dev` (`solidraw open`), `export` (`solidraw export`), and
 | `--overwrite` / `--no-overwrite` | Directory not empty: remove its files (`.git` is kept) / exit with an error. With neither, prompts; a non-interactive run exits with an error that says to pass `--overwrite` |
 | `--immediate` / `--no-immediate` | Install dependencies and start `dev` right after scaffolding / only print the next steps (`cd <dir>`, install, dev). With neither, prompts (default No) or prints the next steps |
 | `-i, --interactive` / `--no-interactive` | Force prompts on / off (default: interactive when stdin is a TTY and `CI` is unset) |
-| `-h, --help` | Help for `init` |
-| `-V, --version` | Print the CLI version (accepted on any command) |
+| `-h, --help` | Help for `create-solidraw` |
+| `-v, --version` | Print the `create-solidraw` version (`-V` is also accepted) |
 
 When the directory is not empty, the overwrite prompt offers Cancel operation / Remove existing files and continue / Ignore files and continue; a directory containing only `.git` counts as empty. The install prompt is `Install with <pm> and start now?`. With two opposite flags, the last one wins.
 
@@ -278,7 +280,7 @@ export default {
 
 `compilerOptions.types` can list `"solidraw/jsx"` instead of the triple-slash reference. That option is an allowlist, so naming it turns off every other automatic `@types` package. The reference does not, which is why `examples/basic` uses `solidraw-env.d.ts` and leaves `"types": []` in place.
 
-This is a devDependency rather than types shipped from `solid-js` because the tags belong to SoliDraw. A project that only runs `npx solidraw open` stays limited to `solid-js`; typecheck is opt-in and cannot pull Vite into the runtime graph. A project made with `solidraw init` already has `solidraw`, `solidraw-env.d.ts`, and the `tsconfig.json` above set up.
+This is a devDependency rather than types shipped from `solid-js` because the tags belong to SoliDraw. A project that only runs `npx solidraw open` stays limited to `solid-js`; typecheck is opt-in and cannot pull Vite into the runtime graph. A project made with `npm create solidraw@latest` already has `solidraw`, `solidraw-env.d.ts`, and the `tsconfig.json` above set up.
 
 ### Pages (`pages/`)
 
@@ -315,7 +317,7 @@ See `examples/basic/pages/canvas.tsx`, `examples/basic/solidraw-env.d.ts`, `exam
 npx solidraw skill
 ```
 
-The manual ships inside the package at `packages/solidraw/SKILL.md` and is listed in `files` and in `pack.mjs`, so it is present in a packed install. `solidraw --help`, `init --help`, `open --help`, and `export --help` all point agents at it; `skill --help` does not, to keep it out of the way.
+The manual ships inside the package at `packages/solidraw/SKILL.md` and is listed in `files` and in `pack.mjs`, so it is present in a packed install. `solidraw --help`, `open --help`, and `export --help` all point agents at it; `skill --help` does not, to keep it out of the way.
 
 Install the thin pointer skill into an agent's skills directory; it says to run `npx solidraw skill` before editing scenes:
 
@@ -403,7 +405,7 @@ With no selectors at all, the first page in project order is exported in full.
 | `--no-daemon` | off | Run in this process instead of the shared daemon (same as `SOLIDRAW_EXPORT_DAEMON=0`) |
 | `--stop` | — | Stop the shared export daemon for this install and exit; not a job |
 | `-h, --help` | — | Help for `export` |
-| `-V, --version` | — | Print the CLI version |
+| `-v, --version` | — | Print the CLI version (`-V` also accepted) |
 
 `--stop` is exclusive: it cannot be combined with any other export option or with `[dir]`, and it prints one line on stderr and nothing on stdout.
 
@@ -458,6 +460,7 @@ Exporting a single frame alone clips to the frame's bounds with no padding and n
 | Path | What |
 |------|------|
 | `packages/solidraw/` | CLI (`npx solidraw open`, `npx solidraw export`, `npx solidraw skill`). Depends on Vite and the plugin; user projects do not |
+| `packages/create-solidraw/` | Project initializer (`npm create solidraw@latest`). No runtime dependencies; bundles the template |
 | `packages/vite-plugin-solidraw/` | Plugin, renderer, client, server AST tools |
 | `skills/solidraw/` | Thin pointer skill (`npx skills add armedi/solidraw`) that defers to `npx solidraw skill` |
 | `examples/basic/` | Reference user project (`solid-js` + the CLI). `pnpm dev` runs `solidraw open` |

@@ -27,8 +27,7 @@
     "bin",
     "dist",
     "jsx.d.ts",
-    "SKILL.md",
-    "template"
+    "SKILL.md"
   ],
   "scripts": {
     "build": "node build.mjs",
@@ -36,7 +35,6 @@
     "typecheck": "tsc --noEmit -p tsconfig.json"
   },
   "dependencies": {
-    "@clack/prompts": "1.9.0",
     "commander": "15.1.0",
     "playwright-core": "1.64.0",
     "vite": "8.3.8",

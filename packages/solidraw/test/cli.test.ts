@@ -53,8 +53,8 @@ describe("solidraw skill", () => {
       "autoSize={false}",
       "SolidrawPointerEvent",
       "npx solidraw export",
-      "npx solidraw init <dir> --no-interactive --no-immediate",
       "npx solidraw skill",
+      "npx create-solidraw@latest <dir> --no-interactive --no-immediate",
       "tsc --noEmit",
     ]) {
       expect(cliSkillText(), needle).toContain(needle);
@@ -76,15 +76,9 @@ describe("solidraw skill", () => {
     // flags it does name must be real. This catches stale flag names drifting
     // into the manual after a CLI change.
     const flags = new Set(text.match(/--[A-Za-z][A-Za-z-]*/g) ?? []);
-    const known = new Set([
+    const solidrawFlags = new Set([
       "--help",
       "--version",
-      "--overwrite",
-      "--no-overwrite",
-      "--immediate",
-      "--no-immediate",
-      "--interactive",
-      "--no-interactive",
       "--port",
       "--host",
       "--open",
@@ -104,7 +98,43 @@ describe("solidraw skill", () => {
       // TypeScript's compiler flag, not a solidraw flag.
       "--noEmit",
     ]);
-    expect([...flags].filter((flag) => !known.has(flag))).toEqual([]);
+    // Scaffolding moved to `create-solidraw`, so its flags are not `solidraw`
+    // flags; the manual may only name them in a section that says so.
+    const createSolidrawFlags = new Set([
+      "--overwrite",
+      "--no-overwrite",
+      "--immediate",
+      "--no-immediate",
+      "--interactive",
+      "--no-interactive",
+    ]);
+
+    const unknown = [...flags].filter((flag) => !solidrawFlags.has(flag) && !createSolidrawFlags.has(flag));
+    expect(unknown).toEqual([]);
+
+    // Split on headings: a create-solidraw flag must sit in a section that
+    // names `create-solidraw`, so no reader mistakes it for a `solidraw` flag.
+    const sections: string[] = [];
+    let current = "";
+    for (const line of text.split("\n")) {
+      if (/^#{1,6}\s/.test(line) && current !== "") {
+        sections.push(current);
+        current = line;
+      } else {
+        current += `\n${line}`;
+      }
+    }
+    sections.push(current);
+
+    for (const flag of createSolidrawFlags) {
+      for (const section of sections) {
+        if (!new RegExp(`${flag}(?![A-Za-z-])`).test(section)) continue;
+        // Not just the word: the section must say these are not solidraw flags.
+        expect(section, `${flag} must be attributed to create-solidraw`).toMatch(
+          /create-solidraw` flags, not `solidraw` flags/,
+        );
+      }
+    }
   });
 
   it("survives a closed stdout pipe (EPIPE) without throwing", () => {

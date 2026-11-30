@@ -4,7 +4,7 @@
   "type": "module",
   "packageManager": "pnpm@10.33.4",
   "scripts": {
-    "build": "pnpm --filter solidraw build",
+    "build": "pnpm --filter solidraw build && pnpm --filter create-solidraw build",
     "dev": "pnpm build && sh -c 'pnpm --filter vite-plugin-solidraw build:watch & exec pnpm --filter @solidraw/example-basic dev'",
     "bump": "node scripts/bump.mjs",
     "release": "node scripts/release.mjs",
