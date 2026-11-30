@@ -21,6 +21,8 @@ This manual is the same text `npx solidraw skill` prints.
 - **The command line is thin.** Run `npx solidraw --help` for commands and
   `npx solidraw <command> --help` for flags. This manual covers the parts that
   help output cannot: how to think about scenes and how to work on them safely.
+  Scaffolding has its own CLI: run `npx create-solidraw@latest --help` for its
+  flags; they are not `solidraw` flags.
 
 ## Project location
 
@@ -37,7 +39,7 @@ A SoliDraw project can live **anywhere** the user chooses.
   Inside an existing repository, **scaffold into a subdirectory**. Do not
   target `.` there: it would overwrite the parent project's `package.json`.
   `npx create-solidraw@latest <subdir> --no-interactive --no-immediate` is the
-  safe form.
+  safe form. Those are `create-solidraw` flags, not `solidraw` flags.
 - The runtime dependency is **`solid-js` only**. `solidraw` itself is a
   devDependency (it is the CLI and the JSX types). Never add a `vite.config`,
   Vite, React, or tldraw to the project: SoliDraw bundles Vite and the editor and
@@ -63,6 +65,8 @@ A SoliDraw project can live **anywhere** the user chooses.
 ```bash
 npx create-solidraw@latest <dir> --no-interactive --no-immediate
 ```
+
+The flags below are `create-solidraw` flags, not `solidraw` flags:
 
 - `--no-interactive` never prompts; `--no-immediate` only scaffolds and prints the
   next steps. Always pass both in automation.
