@@ -1,7 +1,7 @@
 import { readFileSync, writeFileSync } from "node:fs";
 
 export const root = new URL("../", import.meta.url);
-const packageNames = ["solidraw", "vite-plugin-solidraw"];
+const packageNames = ["solidraw", "vite-plugin-solidraw", "create-solidraw"];
 const stableVersion = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
 
 export function readPackages() {
@@ -18,7 +18,7 @@ export function resolveVersion(packages, requestedVersion) {
     throw new Error("Expected a version in MAJOR.MINOR.PATCH form.");
   }
   if (requestedVersion === undefined && packages.some(({ manifest }) => manifest.version !== version)) {
-    throw new Error("Package versions differ. Set both manifests to the same version before continuing.");
+    throw new Error("Package versions differ. Set all release package manifests to the same version before continuing.");
   }
   return version;
 }

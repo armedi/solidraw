@@ -478,11 +478,11 @@ E2E tests edit `examples/basic/pages/*.tsx` and `examples/basic/components/*.tsx
 
 ### Publishing
 
-Run `pnpm bump major`, `pnpm bump minor`, or `pnpm bump patch` from the repository root to bump both package versions together without publishing or creating a Git commit or tag. Then run `pnpm release` to publish that version.
+Run `pnpm bump major`, `pnpm bump minor`, or `pnpm bump patch` from the repository root to bump `solidraw`, `vite-plugin-solidraw`, and `create-solidraw` together without publishing or creating a Git commit or tag. Then run `pnpm release` to publish that version.
 
-With npm publish access to both packages, run `pnpm release 0.1.1` from the repository root. This sets both package versions, builds them, and publishes `vite-plugin-solidraw` before `solidraw`. The published CLI depends on the exact matching plugin version.
+With npm publish access to all three packages, you can also set the version and publish in one step: `pnpm release 0.1.1`. The release builds the plugin and CLI and publishes `vite-plugin-solidraw` before `solidraw`. The published CLI depends on the exact matching plugin version.
 
-Preview a release with `pnpm release 0.1.1 --dry-run`; it packs both packages and restores the local manifest versions without publishing. If a publish is interrupted, rerun `pnpm release 0.1.1` to publish any missing package at that version. `pnpm release` uses the current version when both manifests agree. Commit the manifest changes after a release; the command does not create a commit or tag.
+Preview a release with `pnpm release 0.1.1 --dry-run`; it packs all three packages and restores the local manifest versions without publishing. If a publish is interrupted, rerun `pnpm release 0.1.1` to publish any missing package at that version. `pnpm release` uses the current version when all three manifests agree. Commit the manifest changes after a release; the command does not create a commit or tag.
 
 ## How it works
 
