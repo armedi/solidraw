@@ -34,6 +34,8 @@ importers:
         specifier: workspace:*
         version: link:../../packages/solidraw
 
+  packages/create-solidraw: {}
+
   packages/solidraw:
     dependencies:
       '@clack/prompts':
