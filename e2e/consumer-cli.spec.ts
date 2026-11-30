@@ -647,7 +647,6 @@ export default function About() {
     const stdout = execFileSync(command, args, { cwd, env, encoding: "utf8", timeout: 60_000 });
     const repoManual = readFileSync(path.join(REPO, "packages/solidraw/SKILL.md"), "utf8");
     expect(stdout).toBe(repoManual.replace(/\n*$/, "\n"));
-    expect(stdout).toContain("npx solidraw skill");
     expect(stdout.endsWith("\n\n"), "exactly one trailing newline").toBe(false);
 
     // The packed install carries the file itself, not just the build output.

@@ -53,8 +53,7 @@ describe("solidraw skill", () => {
       "autoSize={false}",
       "SolidrawPointerEvent",
       "npx solidraw export",
-      "npx solidraw skill",
-      "npx create-solidraw@latest <dir> --no-interactive --no-immediate",
+      "npm create solidraw@latest <dir> -- --no-interactive --no-immediate",
       "tsc --noEmit",
     ]) {
       expect(cliSkillText(), needle).toContain(needle);
@@ -64,10 +63,10 @@ describe("solidraw skill", () => {
   it("warns about the style sharp edges", () => {
     // Prose wraps at 80 columns; compare with line breaks folded to spaces.
     const text = cliSkillText().replace(/\s+/g, " ");
-    expect(text).toContain("no hex colours");
-    expect(text).toContain("no corner radius");
+    expect(text).toContain("Hex, `rgb()`, and CSS colour names all fall back");
+    expect(text).toContain("`r` (corner radius) is ignored");
     expect(text).toContain("data-solidraw-id");
-    expect(text).toContain("cannot be edited from the canvas");
+    expect(text).toContain("cannot be edited on the canvas");
   });
 
   it("does not mention --help flags that do not exist", () => {
