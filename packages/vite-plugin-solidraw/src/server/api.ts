@@ -15,7 +15,7 @@ import {
 } from "./jsx-structure.ts";
 import { commitSource, type BuildResult } from "./file-store.ts";
 import { resolveSceneRoot } from "./scene-root.ts";
-import { saveAssetFile } from "./save-asset.ts";
+import { ASSET_DIRECTORY, saveAssetFile } from "./save-asset.ts";
 import { commitSourceBatchOnce, expectSourceTag } from "./source-batch.ts";
 import { sourceRevision } from "./source-revision.ts";
 import {
@@ -160,7 +160,7 @@ export const api = {
   async saveAsset(ctx: ApiContext, r: Req) {
     try {
       const out = await saveAssetFile(ctx.root, String(r.fileName ?? "paste.png"), String(r.data ?? ""));
-      ctx.onWrite?.(path.join(ctx.root, "public", "solidraw-assets"));
+      ctx.onWrite?.(path.join(ctx.root, "public", ASSET_DIRECTORY));
       return { ok: true as const, ...out };
     } catch (e) {
       return { ok: false as const, error: e instanceof Error ? e.message : String(e) };

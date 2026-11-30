@@ -31,7 +31,7 @@ goes, and pass that directory to `open [dir]` / `export [dir]` explicitly.
     nested/index.tsx    # page slug "nested"
     _meta.ts            # optional page order
   components/           # shared components imported by pages
-  public/               # static files; pasted images land in public/solidraw-assets/
+  public/               # static files; pasted images land in public/assets/
 ```
 
 The only runtime dependency is `solid-js`. SoliDraw bundles Vite, tldraw, and the
@@ -238,5 +238,5 @@ coordinates.
 
 ### Files SoliDraw owns
 
-- `public/solidraw-assets/` holds images pasted in the editor; reference them as
-  `/solidraw-assets/<file>` and leave the files themselves alone.
+- `public/assets/` holds images pasted in the editor; reference them as
+  `/assets/<file>` and leave the files themselves alone.

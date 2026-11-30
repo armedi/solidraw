@@ -211,21 +211,23 @@ async function clickInsertMediaTool(page: import("@playwright/test").Page) {
 
 test("showcase: image upload via file chooser saves asset and inserts image tag", async ({ page }) => {
   await openEditor(page);
-  const assetsDir = ASSETS_DIR;
-  const beforeFiles = new Set(fs.readdirSync(assetsDir));
-  const pngPath = path.join(assetsDir, "showcase-placeholder.png");
+  const imageCount = () => ((read(APP) + read(SHOWCASE)).match(/<image\b/g) ?? []).length;
+  const beforeImages = imageCount();
+  const png = fs.readFileSync(path.join(ASSETS_DIR, "showcase-placeholder.png"));
   await page.mouse.click(900, 400);
   const fileChooser = page.waitForEvent("filechooser");
+  const upload = page.waitForResponse((response) => new URL(response.url()).pathname === "/__solidraw/api/saveAsset");
   await clickInsertMediaTool(page);
   await (await fileChooser).setFiles({
     name: "paste-test.png",
     mimeType: "image/png",
-    buffer: fs.readFileSync(pngPath),
+    buffer: png,
   });
-  await expect
-    .poll(() => read(APP) + read(SHOWCASE), { timeout: 35_000 })
-    .toMatch(/<image [^>]*(src=|url=)[^>]*(paste-test|solidraw-assets)/);
-  await expect.poll(() => fs.readdirSync(assetsDir).length, { timeout: 35_000 }).toBeGreaterThan(beforeFiles.size);
+  const { ok, src } = await (await upload).json();
+  expect(ok).toBe(true);
+  expect(src).toMatch(/^\/assets\/[^/]+\.png$/);
+  expect(fs.readFileSync(path.join(ASSETS_DIR, path.basename(src)))).toEqual(png);
+  await expect.poll(imageCount, { timeout: 35_000 }).toBeGreaterThan(beforeImages);
   await page.screenshot({ path: path.join(ARTIFACTS, "shapes-04-image-paste.png"), fullPage: true });
 });
 

@@ -133,7 +133,7 @@ Conversion is blocked, with an explanation, when the source cannot be replaced s
 
 ### Assets
 
-`image` / `video` use `src` (or `url`). Pasted or dropped files can be saved under `public/solidraw-assets/` via the dev API (`saveAsset`).
+`image` / `video` use `src` (or `url`). Pasted or dropped files can be saved under `public/assets/` via the dev API (`saveAsset`).
 
 ## Use it
 
@@ -231,7 +231,7 @@ my-app/
     nested/index.tsx    # page slug "nested"
   components/           # shared components imported by pages
     Badge.tsx
-  public/               # static files; pasted images land in public/solidraw-assets/
+  public/               # static files; pasted images land in public/assets/
 ```
 
 | On disk | Role |

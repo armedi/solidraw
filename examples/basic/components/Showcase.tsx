@@ -34,7 +34,7 @@ export default function Showcase() {
       </group>
       <embed x={40} y={360} w={320} h={180} url="https://www.youtube.com/watch?v=dQw4w9WgXcQ" />
       <bookmark x={400} y={360} w={300} h={320} url="https://tldraw.dev" />
-      <image x={720} y={360} w={160} h={120} src="/solidraw-assets/showcase-placeholder.png" />
+      <image x={720} y={360} w={160} h={120} src="/assets/showcase-placeholder.png" />
       <image x={249.5} y={649.5} w={1} h={1} />
       <image x={249.5} y={649.5} w={1} h={1} />
       <image x={249.5} y={649.5} w={1} h={1} />

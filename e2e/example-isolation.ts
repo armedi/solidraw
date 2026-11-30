@@ -7,7 +7,8 @@ import { APP, BADGE, COUNTER, EXAMPLE, EVENTS, EVENTS_PAGE, expectEditorSyncIdle
 const REPO = path.resolve(EXAMPLE, "../..");
 const FIXTURE_PAGES = path.resolve(REPO, "e2e/fixtures/basic-pages");
 const SHOWCASE = path.join(EXAMPLE, "components/Showcase.tsx");
-const ASSETS_DIR = path.join(EXAMPLE, "public/solidraw-assets");
+const ASSETS_PATH = "public/assets";
+const ASSETS_DIR = path.join(EXAMPLE, ASSETS_PATH);
 const WELCOME_PAGE = path.join(EXAMPLE, "pages/welcome.tsx");
 const NESTED_PAGE = path.join(EXAMPLE, "pages/nested/index.tsx");
 const META_PAGE = path.join(EXAMPLE, "pages/_meta.ts");
@@ -34,7 +35,7 @@ function fixturePage(name: "canvas.tsx" | "welcome.tsx" | "nested/index.tsx" | "
 }
 
 function captureAssetsFromGit(): AssetSnapshot[] {
-  const listed = execSync("git ls-files public/solidraw-assets", { encoding: "utf8", cwd: EXAMPLE })
+  const listed = execSync(`git ls-files ${ASSETS_PATH}`, { encoding: "utf8", cwd: EXAMPLE })
     .trim()
     .split("\n")
     .filter(Boolean);
