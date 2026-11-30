@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 140 140" role="img" aria-label="SoliDraw">
+  <rect x="1" y="1" width="138" height="138" rx="22" fill="#171D36" stroke="#414A68" stroke-width="2" />
+  <g fill="none" stroke-width="13" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M106 36 77 24 31 54 58 72" stroke="#A3D8FF" />
+    <path d="M34 104 63 116 109 86 82 68" stroke="#8295FF" />
+  </g>
+</svg>

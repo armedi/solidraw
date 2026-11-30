@@ -1,4 +1,10 @@
-# SoliDraw
+<h1>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/logo-dark.svg" />
+    <source media="(prefers-color-scheme: light)" srcset="assets/logo-light.svg" />
+    <img alt="SoliDraw" src="assets/logo-light.svg" height="44" />
+  </picture>
+</h1>
 
 SoliDraw is an editor for **SolidJS** UI code. Your `.tsx` files on disk are the single source of truth. `npx solidraw open` renders your Solid scene onto a **tldraw** (5.6.2) canvas (through a custom `@solidjs/universal` renderer), using **tldraw's own default UI** (toolbar, style panel, menus, shortcuts). Edits flow both ways:
 
