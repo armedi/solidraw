@@ -3,7 +3,23 @@
   "version": "0.2.0",
   "description": "Vite plugin: edit Solid JSX visually on a tldraw canvas, with two-way source sync.",
   "type": "module",
-  "license": "UNLICENSED",
+  "license": "MIT",
+  "author": "Armedi",
+  "homepage": "https://github.com/armedi/solidraw#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/armedi/solidraw.git",
+    "directory": "packages/vite-plugin-solidraw"
+  },
+  "bugs": {
+    "url": "https://github.com/armedi/solidraw/issues"
+  },
+  "keywords": [
+    "vite-plugin",
+    "solidjs",
+    "tldraw",
+    "canvas"
+  ],
   "exports": {
     ".": {
       "types": "./dist/types/index.d.ts",

@@ -3,7 +3,23 @@
   "version": "0.2.0",
   "description": "Scaffold a new SoliDraw project. The project only needs solid-js.",
   "type": "module",
-  "license": "UNLICENSED",
+  "license": "MIT",
+  "author": "Armedi",
+  "homepage": "https://github.com/armedi/solidraw#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/armedi/solidraw.git",
+    "directory": "packages/create-solidraw"
+  },
+  "bugs": {
+    "url": "https://github.com/armedi/solidraw/issues"
+  },
+  "keywords": [
+    "solidjs",
+    "tldraw",
+    "scaffold",
+    "create"
+  ],
   "bin": {
     "create-solidraw": "./bin/create-solidraw.js"
   },

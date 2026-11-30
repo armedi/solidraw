@@ -549,3 +549,9 @@ Structural ids are scoped **per component function**: the default-export compone
 - Toolbar create briefly shows the provisional tldraw shape until the JSX insert reconciles.
 - Dev server only: `vite build` of a SoliDraw project is not a supported workflow yet.
 - Editing a component's own source remounts that component and resets its local signals (stock **Solid refresh** / Solid HMR); there is no Fast Refresh–style hook preservation.
+
+## License
+
+SoliDraw's own code is [MIT](./LICENSE) © Armedi.
+
+SoliDraw depends on [tldraw](https://github.com/tldraw/tldraw), which is **not** MIT. tldraw is copyright tldraw, Inc. and licensed under the [tldraw license](https://github.com/tldraw/tldraw/blob/main/LICENSE.md). That license allows use in development environments, and SoliDraw runs tldraw only in a local dev server. Deploying a tldraw-based editor to end users requires a license from [tldraw](https://tldraw.dev). The MIT license grants no rights to tldraw.

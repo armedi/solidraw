@@ -69,8 +69,8 @@ afterAll(() => {
 });
 
 describePack("packed create-solidraw", () => {
-  it("ships exactly bin, dist, and template", () => {
-    expect(readdirSync(packageDir).sort()).toEqual(["bin", "dist", "package.json", "template"]);
+  it("ships exactly bin, dist, template, README, and LICENSE", () => {
+    expect(readdirSync(packageDir).sort()).toEqual(["LICENSE", "README.md", "bin", "dist", "package.json", "template"]);
     expect(readdirSync(path.join(packageDir, "template")).sort()).toEqual([
       "_gitignore",
       "package.json",

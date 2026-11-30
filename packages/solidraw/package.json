@@ -3,7 +3,25 @@
   "version": "0.2.0",
   "description": "Open a Solid project in the SoliDraw editor. The project only needs solid-js.",
   "type": "module",
-  "license": "UNLICENSED",
+  "license": "MIT",
+  "author": "Armedi",
+  "homepage": "https://github.com/armedi/solidraw#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/armedi/solidraw.git",
+    "directory": "packages/solidraw"
+  },
+  "bugs": {
+    "url": "https://github.com/armedi/solidraw/issues"
+  },
+  "keywords": [
+    "solidjs",
+    "tldraw",
+    "canvas",
+    "diagram",
+    "vite",
+    "cli"
+  ],
   "bin": {
     "solidraw": "./bin/solidraw.js"
   },
