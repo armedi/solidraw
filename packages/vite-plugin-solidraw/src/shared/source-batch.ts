@@ -9,7 +9,8 @@ export type SourceOperation =
   | { method: "deleteJsxElement" | "unwrapJsxGroup"; target: string }
   | { method: "moveJsxToParent"; target: string; parent: string; props: SourceProps }
   | { method: "reorderJsxChildren"; parent: string; children: string[] }
-  | { method: "insertJsxChild"; parent: string; tag: string; props: SourceProps; as: string }
+  /** `children` is server-generated literal markup only (a duplicated table's rows). */
+  | { method: "insertJsxChild"; parent: string; tag: string; props: SourceProps; as: string; children?: string }
   | { method: "restoreJsxElement"; parent: string; index: number; text: string; as: string }
   | { method: "wrapJsxChildrenInGroup"; parent: string; children: string[]; props: SourceProps; as: string };
 

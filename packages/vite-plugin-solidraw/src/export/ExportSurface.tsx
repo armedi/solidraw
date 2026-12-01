@@ -2,9 +2,10 @@ import { useCallback } from "react";
 import { Tldraw, type Editor } from "tldraw";
 import { setEditor as setRendererEditor } from "vite-plugin-solidraw/renderer";
 import { MermaidShapeUtil } from "../client/MermaidShapeUtil.tsx";
+import { TableShapeUtil } from "../client/TableShapeUtil.tsx";
 import { installExportBridge } from "./bridge.ts";
 
-const shapeUtils = [MermaidShapeUtil];
+const shapeUtils = [MermaidShapeUtil, TableShapeUtil];
 
 /**
  * The export page's whole surface: tldraw with its defaults plus the Mermaid

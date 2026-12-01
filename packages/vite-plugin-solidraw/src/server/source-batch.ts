@@ -9,6 +9,7 @@ import { commitSource, enqueue } from "./file-store.ts";
 import { patchJsxAttribute } from "./patch-jsx.ts";
 import { ensureRefOnElement, patchArrowTerminal } from "./ref-jsx.ts";
 import { deleteJsxElement, insertJsxChild, moveJsxToParent, reorderJsxChildrenByKeys, restoreJsxElement, unwrapJsxGroup, wrapJsxChildrenInGroup } from "./jsx-structure.ts";
+import { cellAtPath, patchTableCell } from "./table-source.ts";
 import { sceneRootJsxNode, SCENE_ROOT_STABLE_ID } from "./scene-root.ts";
 import { recordedHistory, sourceRevision, type RecordedWrite } from "./source-revision.ts";
 
@@ -53,7 +54,7 @@ function referencedHandles(batch: SourceBatch): Set<string> {
   for (const op of batch.operations) {
     if ("target" in op) out.add(op.target);
     if ("parent" in op) out.add(op.parent);
-    if ("children" in op) for (const c of op.children) out.add(c);
+    if ("children" in op && Array.isArray(op.children)) for (const c of op.children) out.add(c);
     if (op.method === "patchArrowTerminal" && typeof op.value !== "string") out.add(op.value.ref);
   }
   return out;
@@ -217,6 +218,19 @@ async function commitSourceBatch(fullPath: string, batch: SourceBatch, log: (mes
         for (const [prop, value] of Object.entries(omitEventHandlerProps(props))) {
           if (value == null) continue;
           const l = check(handle, "layout");
+          if (prop.startsWith("cell:")) {
+            // A table cell is addressed by its static path in the current
+            // revision; the table element itself is the batch target.
+            const tablePath = findJsxElementPath(current().ast, { stableId: l.stableId, line: l.line, column: l.column }) as { node: t.JSXElement } | null;
+            const table = tablePath?.node;
+            if (!table) throw Object.assign(new Error(`No table with id ${l.stableId}`), { locked: true });
+            const cell = cellAtPath(table, prop.slice(5));
+            const result = cell
+              ? patchTableCell(content, cell, String(value))
+              : { ok: false as const, error: `Cell ${prop.slice(5)} is not a literal cell in this table`, locked: true };
+            apply(result as never);
+            continue;
+          }
           apply(patchJsxAttribute(content, l.line, l.column, prop, value, l.stableId));
         }
       };
@@ -277,7 +291,7 @@ async function commitSourceBatch(fullPath: string, batch: SourceBatch, log: (mes
             apply(reorderJsxChildrenByKeys(content, p!.line, p!.column, op.children.map((h) => check(h, "layout").stableId), p!.stableId)); break;
           case "insertJsxChild":
             if (!LAYOUT_TAGS.has(op.tag)) throw new Error("Expected a layout tag to insert");
-            apply(insertJsxChild(content, p!.line, p!.column, op.tag, { ...omitEventHandlerProps(op.props), [marker]: identities.get(op.as)! }, p!.stableId)); break;
+            apply(insertJsxChild(content, p!.line, p!.column, op.tag, { ...omitEventHandlerProps(op.props), [marker]: identities.get(op.as)! }, p!.stableId, op.children)); break;
           case "restoreJsxElement": {
             // Mark the exact restored root before insertion; never guess it by
             // its content, position or a patcher's best-effort return locator.

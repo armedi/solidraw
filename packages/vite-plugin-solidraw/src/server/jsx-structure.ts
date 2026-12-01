@@ -77,6 +77,7 @@ function insertIntoJsxContainer(
   container,
   tag: string,
   props: Record<string, string | number | boolean>,
+  children?: string,
 ) {
   if (hasComputedChildren(container.children)) {
     return { ok: false as const, error: "Parent children are computed — insert locked", locked: true };
@@ -84,7 +85,9 @@ function insertIntoJsxContainer(
   const attrs = Object.entries(props)
     .filter(([, v]) => v !== undefined)
     .map(([name, v]) => `${name}=${literalText(name, v, true)}`);
-  const el = `<${tag}${attrs.length ? " " + attrs.join(" ") : ""} />`;
+  const open = `<${tag}${attrs.length ? " " + attrs.join(" ") : ""}`;
+  // `children` is server-generated literal markup (a duplicated table's rows).
+  const el = children ? `${open}>${children}</${tag}>` : `${open} />`;
 
   let anchorStart: number;
   let parentIndent: string;
@@ -228,6 +231,7 @@ export function insertJsxChild(
   tag: string,
   props: Record<string, string | number | boolean>,
   parentStableId?: string,
+  children?: string,
 ): StructureResult {
   let parsed = parseAst(source);
   if (parsed.error) return { ok: false, error: parsed.error };
@@ -254,7 +258,7 @@ export function insertJsxChild(
     container = parentPath.node;
   }
 
-  const inserted = insertIntoJsxContainer(source, container, tag, props);
+  const inserted = insertIntoJsxContainer(source, container, tag, props, children);
   if (!inserted.ok) return inserted;
   let content = inserted.content;
 

@@ -15,10 +15,13 @@ import { syncArrowBindings } from "./arrow-bindings.ts";
 import { ensureMediaAssetId } from "./media-asset.ts";
 import { shapeRecord as buildShapeRecord, signature } from "./shape-props.ts";
 import {
+  atomicAncestor,
   buildPlan,
   contentSignature,
+  isShapeNode,
   layoutParentKey,
   matchBatchEntries,
+  ownerNode,
   planEntryForNode,
   shapeTypeForElement,
   textOf,
@@ -27,7 +30,7 @@ import {
   type SolidrawNode,
 } from "./reconcile.ts";
 import { isEventHandlerProp } from "../shared/event-props.ts";
-import { tagToTldrawType } from "../shared/shapes.ts";
+import { isAtomicTag, tagToTldrawType } from "../shared/shapes.ts";
 import { attachShapePointerEvents, resetShapePointerEvents } from "./shape-events.ts";
 import type { SourceLocator } from "../shared/source-batch.ts";
 
@@ -275,7 +278,7 @@ function sameJson(a: unknown, b: unknown) {
 function layoutParentNode(node: SolidrawNode): SolidrawNode | null {
   let p = node.parent;
   while (p && p !== container) {
-    if (shapeTypeForElement(p.type)) return p;
+    if (isShapeNode(p)) return p;
     p = p.parent;
   }
   return null;
@@ -307,8 +310,19 @@ function reorderShapeList(editor: Editor, ids: TLShapeId[], stats: ReconcileStat
 
 function trackStructural(parent: SolidrawNode, node: SolidrawNode, kind: "insert" | "remove") {
   if (incrementalSyncPaused()) return;
-  if (shapeTypeForElement(node.type)) {
-    if (kind === "insert") pending.inserted.push(node);
+  if (kind === "insert") {
+    // Shape status is decided at flush time: a node inserted into a detached
+    // subtree has no ancestors yet (Solid inserts children before attaching
+    // them), and an atomic shape's content is not a shape even when its tag is
+    // one (`<text>` inside a `<td>`).
+    pending.inserted.push(node);
+  } else {
+    // A removed node is already detached (`node.parent` is null), so whether it
+    // was content of an atomic shape must be read from the parent Solid
+    // reports. Content removed from a table dirties the table; it never
+    // deletes a shape of its own.
+    const atomic = isAtomicTag(parent.type) ? parent : atomicAncestor(parent);
+    if (atomic) pending.props.add(atomic);
     else pending.removed.push(node);
   }
   pending.parents.add(parent);
@@ -408,12 +422,30 @@ function flushBatch(reason: string) {
   const root = container;
   if (!editor || !root) return;
 
-  const removed = pending.removed.splice(0);
-  const inserted = pending.inserted.splice(0);
+  const removedRaw = pending.removed.splice(0);
+  const insertedRaw = pending.inserted.splice(0);
   const propNodes = [...pending.props];
   pending.props.clear();
   const touchedParents = [...pending.parents];
   pending.parents.clear();
+
+  // Decide shape status now, when the tree is attached. A node inside an atomic
+  // shape (`<table>` cell content) is never a shape; its atomic owner is
+  // updated instead, so adding a row or editing a cell through a signal reaches
+  // the canvas and creating a cell never leaves a stray shape behind.
+  const inserted: SolidrawNode[] = [];
+  for (const node of insertedRaw) {
+    if (isShapeNode(node)) { inserted.push(node); continue; }
+    const owner = ownerNode(node);
+    if (owner && isShapeNode(owner)) propNodes.push(owner);
+  }
+  const removed: SolidrawNode[] = [];
+  for (const node of removedRaw) {
+    if (isShapeNode(node)) { removed.push(node); continue; }
+    // trackStructural already redirected content removals to the atomic owner.
+    const owner = ownerNode(node);
+    if (owner && isShapeNode(owner)) propNodes.push(owner);
+  }
 
   if (!removed.length && !inserted.length && !propNodes.length) return;
 
@@ -474,7 +506,7 @@ function flushBatch(reason: string) {
   applyScene(editor, () => {
     editor.run(() => {
       for (const node of propNodes) {
-        if (!shapeTypeForElement(node.type) || !node.shapeId) continue;
+        if (!node.shapeId || !isShapeNode(node)) continue;
         const entry = planEntryForNode(node, root);
         if (!entry) continue;
         const parentId = parentShapeId(node, pageId, keyToShapeId);
@@ -547,7 +579,7 @@ function flushBatch(reason: string) {
           reorderPageLevel = true;
           continue;
         }
-        if (shapeTypeForElement(p.type)) orderParents.add(p);
+        if (isShapeNode(p)) orderParents.add(p);
         else {
           const lp = layoutParentNode(p);
           if (lp) orderParents.add(lp);
@@ -562,12 +594,13 @@ function flushBatch(reason: string) {
         const walk = (nodes: SolidrawNode[]) => {
           for (const n of nodes) {
             if (n.type === "#text") continue;
-            if (!shapeTypeForElement(n.type)) {
+            if (!isShapeNode(n)) {
               walk(n.children);
               continue;
             }
             if (n.shapeId) ids.push(n.shapeId);
-            walk(n.children);
+            // An atomic shape's content is not part of the z-order.
+            if (!isAtomicTag(n.type)) walk(n.children);
           }
         };
         walk(parent.children);
@@ -729,8 +762,8 @@ export function syncLayoutOrderFromTree(reason = "hmr"): ReconcileStats | null {
       const collect = (nodes: SolidrawNode[]) => {
         for (const n of nodes) {
           if (n.type === "#text") continue;
-          if (shapeTypeForElement(n.type)) orderParents.add(n);
-          collect(n.children);
+          if (isShapeNode(n)) orderParents.add(n);
+          if (!isAtomicTag(n.type)) collect(n.children);
         }
       };
       collect(root.children);
@@ -739,12 +772,13 @@ export function syncLayoutOrderFromTree(reason = "hmr"): ReconcileStats | null {
         const walk = (nodes: SolidrawNode[]) => {
           for (const n of nodes) {
             if (n.type === "#text") continue;
-            if (!shapeTypeForElement(n.type)) {
+            if (!isShapeNode(n)) {
               walk(n.children);
               continue;
             }
             if (n.shapeId) ids.push(n.shapeId);
-            walk(n.children);
+            // An atomic shape's content is not part of the z-order.
+            if (!isAtomicTag(n.type)) walk(n.children);
           }
         };
         walk(parent.children);
@@ -772,10 +806,10 @@ const runtime = createRenderer<SolidrawNode>({
   },
   replaceText(node: SolidrawNode, value: string) {
     node.props.text = value;
-    let p = node.parent;
-    while (p && !shapeTypeForElement(p.type)) p = p.parent;
-    if (p && shapeTypeForElement(p.type)) {
-      pending.props.add(p);
+    // A text node inside a table cell is content of the table, not a shape.
+    const owner = ownerNode(node);
+    if (owner && owner !== node && isShapeNode(owner)) {
+      pending.props.add(owner);
       scheduleBatch("signal");
     }
   },
@@ -789,8 +823,10 @@ const runtime = createRenderer<SolidrawNode>({
       return;
     }
     node.props[name] = value;
-    if (!incrementalSyncPaused() && shapeTypeForElement(node.type)) {
-      pending.props.add(node);
+    // A cell's `colSpan`, or a cell <text>'s color, changes the table it is in.
+    const owner = ownerNode(node) ?? node;
+    if (!incrementalSyncPaused() && isShapeNode(owner)) {
+      pending.props.add(owner);
       scheduleBatch("signal");
     }
   },

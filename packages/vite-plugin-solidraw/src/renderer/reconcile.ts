@@ -1,6 +1,6 @@
 /** Pure helpers for mapping the rendered Solid tree onto tldraw shapes. */
 import type { TLShapeId } from "tldraw";
-import { tagToTldrawType } from "../shared/shapes.ts";
+import { isAtomicTag, tagToTldrawType } from "../shared/shapes.ts";
 import { signature } from "./shape-props.ts";
 
 export type SolidrawNode = {
@@ -31,6 +31,40 @@ export function shapeTypeForElement(type: string): string | null {
   return null;
 }
 
+/**
+ * The nearest ancestor (strictly above `node`) that renders as one atomic
+ * shape, or null. Content inside an atomic shape (`<table>` cells, Mermaid
+ * source) is not a layout subtree: its nodes never become shapes.
+ */
+export function atomicAncestor(node: SolidrawNode): SolidrawNode | null {
+  for (let p = node.parent; p; p = p.parent) {
+    if (isAtomicTag(p.type)) return p;
+  }
+  return null;
+}
+
+/** Whether this node itself renders as a tldraw shape (atomic content does not). */
+export function isShapeNode(node: SolidrawNode): boolean {
+  return !!shapeTypeForElement(node.type) && !atomicAncestor(node);
+}
+
+/**
+ * The node whose shape record owns this node's content: the atomic ancestor
+ * for table cells / Mermaid source, otherwise the nearest shape ancestor or
+ * the node itself. A change inside an atomic shape must dirty the atomic
+ * shape, never a descendant that has no record of its own.
+ */
+export function ownerNode(node: SolidrawNode): SolidrawNode | null {
+  const atomic = atomicAncestor(node);
+  if (atomic) return atomic;
+  let cur: SolidrawNode | null = node;
+  while (cur) {
+    if (shapeTypeForElement(cur.type)) return cur;
+    cur = cur.parent;
+  }
+  return null;
+}
+
 export function nodeSourceId(node: SolidrawNode): string {
   const raw = node.props["data-solidraw-id"];
   return typeof raw === "string" ? raw : "";
@@ -54,7 +88,7 @@ export function buildPlan(container: SolidrawNode): PlanEntry[] {
     let siblingIndex = 0;
     for (const node of nodes) {
       if (node.type === "#text") continue;
-      if (!shapeTypeForElement(node.type)) {
+      if (!isShapeNode(node)) {
         walk(node.children, parentKey);
         continue;
       }
@@ -65,7 +99,8 @@ export function buildPlan(container: SolidrawNode): PlanEntry[] {
       seen.set(base, n + 1);
       const key = n === 0 ? base : `${base}~${n}`;
       out.push({ key, sourceId, file, node, parentKey, siblingIndex: siblingIndex++ });
-      if (node.type.toLowerCase() !== "mermaid") walk(node.children, key);
+      // An atomic shape's children are its content, never separate shapes.
+      if (!isAtomicTag(node.type)) walk(node.children, key);
     }
   };
   walk(container.children, null);
@@ -85,7 +120,7 @@ export function contentSignature(entry: Pick<PlanEntry, "node" | "file">): strin
 export function layoutParentKey(node: SolidrawNode, root: SolidrawNode | null): string | null {
   let p = node.parent;
   while (p && p !== root) {
-    if (shapeTypeForElement(p.type)) return instanceKeyForNode(p, root);
+    if (isShapeNode(p)) return instanceKeyForNode(p, root);
     p = p.parent;
   }
   return null;
@@ -107,7 +142,7 @@ export function siblingIndexAmongLayout(node: SolidrawNode): number {
     for (const n of nodes) {
       if (n === node) return true;
       if (n.type === "#text") continue;
-      if (!shapeTypeForElement(n.type)) {
+      if (!isShapeNode(n)) {
         if (walk(n.children)) return true;
         continue;
       }
@@ -129,7 +164,7 @@ export function instanceSuffixForNode(node: SolidrawNode, root: SolidrawNode): n
   const walk = (nodes: SolidrawNode[]) => {
     for (const ch of nodes) {
       if (ch.type === "#text") continue;
-      if (!shapeTypeForElement(ch.type)) {
+      if (!isShapeNode(ch)) {
         walk(ch.children);
         continue;
       }
@@ -141,7 +176,7 @@ export function instanceSuffixForNode(node: SolidrawNode, root: SolidrawNode): n
         }
         n++;
       }
-      walk(ch.children);
+      if (!isAtomicTag(ch.type)) walk(ch.children);
     }
   };
   walk(root.children);
@@ -149,7 +184,7 @@ export function instanceSuffixForNode(node: SolidrawNode, root: SolidrawNode): n
 }
 
 export function planEntryForNode(node: SolidrawNode, root: SolidrawNode): PlanEntry | null {
-  if (!shapeTypeForElement(node.type)) return null;
+  if (!isShapeNode(node)) return null;
   const sourceId = nodeSourceId(node);
   const file = nodeFile(node);
   const suffix = instanceSuffixForNode(node, root);

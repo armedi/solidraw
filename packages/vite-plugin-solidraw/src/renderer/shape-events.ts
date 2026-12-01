@@ -24,6 +24,7 @@ import {
   type ShapeEventName,
 } from "../shared/event-props.ts";
 import { shapeTypeForElement, type SolidrawNode } from "./reconcile.ts";
+import { isAtomicTag } from "../shared/shapes.ts";
 
 export interface SolidrawPointerEvent {
   readonly type: ShapeEventName;
@@ -106,10 +107,15 @@ export class ShapePointerEvent implements SolidrawPointerEvent {
 }
 
 export function layoutChain(node: SolidrawNode): SolidrawNode[] {
+  // An atomic shape is one handler target; its content (table cells) is not.
+  if (!shapeTypeForElement(node.type) && node.parent) return layoutChain(node.parent);
   const chain: SolidrawNode[] = [];
   let cur: SolidrawNode | null = node;
   while (cur) {
-    if (shapeTypeForElement(cur.type)) chain.push(cur);
+    if (shapeTypeForElement(cur.type)) {
+      chain.push(cur);
+      if (isAtomicTag(cur.type)) break;
+    }
     cur = cur.parent;
   }
   return chain;

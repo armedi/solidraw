@@ -2,8 +2,9 @@
 import { parse } from "@babel/parser";
 import MagicString from "magic-string";
 import * as t from "@babel/types";
-import { computeStructuralIds, jsxTagName, SOLIDRAW_ID_ATTR } from "./ids.ts";
+import { computeStructuralIds, isLayoutElement, jsxTagName, SOLIDRAW_ID_ATTR } from "./ids.ts";
 import { sourceRevision } from "./source-revision.ts";
+import { tableRows } from "./table-source.ts";
 
 function refAttrName(opening: { attributes?: t.JSXAttribute[] }): string | null {
   for (const a of opening.attributes ?? []) {
@@ -36,6 +37,58 @@ export function parseModule(code: string) {
   return parse(code, { sourceType: "module", plugins: ["jsx", "typescript"], errorRecovery: false });
 }
 
+/** Attribute the transform puts on a static cell: `<tableId>.<row>.<col>`. */
+export const CELL_ATTR = "data-solidraw-cell";
+/** Marks a cell whose bare children were wrapped in a synthetic `<text>`. */
+export const CELL_BARE_ATTR = "data-solidraw-cell-bare";
+
+/**
+ * Normalize a `<th>`/`<td>` whose children are not already a `<text>` into a
+ * `<text>` node, in memory only. The synthetic text is what gives the cell
+ * SoliDraw's rich text model (inline marks, wrapping, editing) without making
+ * authors write `<text>` for plain labels.
+ *
+ * Never throws: an unexpected shape leaves the cell untouched rather than
+ * failing the module compile (a throw here is swallowed by the plugin and
+ * would silently leave every shape in the file untagged).
+ */
+function tableCellEdits(table: t.JSXElement, tableId: string, s: MagicString) {
+  const rows = tableRows(table);
+  for (let r = 0; r < rows.length; r++) {
+    const cells = rows[r].cells as t.JSXElement[];
+    for (let c = 0; c < cells.length; c++) {
+      const cell = cells[c];
+      if (!t.isJSXElement(cell)) continue;
+      try {
+        const opening = cell.openingElement;
+        // Cell identity travels with the table's id, so editing a neighbouring
+        // cell (or any sibling element) does not renumber it.
+        s.appendLeft(opening.name.end, ` ${CELL_ATTR}=${JSON.stringify(`${tableId}.${r}.${c}`)}`);
+        if (opening.selfClosing) continue;
+        const closing = cell.closingElement;
+        if (!closing) continue;
+        const children = cell.children ?? [];
+        const meaningful = children.filter(
+          (n) =>
+            !(t.isJSXText(n) && !n.value.trim()) &&
+            !(t.isJSXExpressionContainer(n) && t.isJSXEmptyExpression(n.expression)),
+        );
+        if (meaningful.length === 0) continue;
+        const alreadyText =
+          meaningful.length === 1 &&
+          t.isJSXElement(meaningful[0]) &&
+          t.isJSXIdentifier(meaningful[0].openingElement.name) &&
+          meaningful[0].openingElement.name.name === "text";
+        if (alreadyText) continue;
+        s.appendLeft(opening.end, `<text ${CELL_BARE_ATTR}="">`);
+        s.prependRight(closing.start, "</text>");
+      } catch {
+        /* Skip this cell; the module still compiles and stays otherwise tagged. */
+      }
+    }
+  }
+}
+
 /**
  * Tag each layout element with its structural id and file, in the compiled
  * module only (the user's file on disk is never touched).
@@ -44,8 +97,9 @@ export function tagLayoutElements(code: string, relFile: string) {
   const ast = parseModule(code);
   const s = new MagicString(code);
   const revision = sourceRevision(code);
+  const elements = computeStructuralIds(ast as never);
   let count = 0;
-  for (const { node, id } of computeStructuralIds(ast as never)) {
+  for (const { node, id } of elements) {
     const opening = node.openingElement as {
       name: { end: number };
       loc: { start: { line: number; column: number } };
@@ -66,6 +120,13 @@ export function tagLayoutElements(code: string, relFile: string) {
     // existing locator prefix intact and making this server-owned value win.
     s.appendLeft(opening.end - (opening.selfClosing ? 2 : 1), ` data-solidraw-revision=${JSON.stringify(revision)}`);
     count++;
+    if (jsxTagName(node) === "table" && isLayoutElement(node)) {
+      try {
+        tableCellEdits(node as t.JSXElement, id, s);
+      } catch {
+        /* A table that cannot be normalized stays untagged inside; never fail the module. */
+      }
+    }
   }
   if (count === 0) return null;
   return { code: s.toString(), map: s.generateMap({ hires: true, source: relFile.split("/").pop(), includeContent: true }) };

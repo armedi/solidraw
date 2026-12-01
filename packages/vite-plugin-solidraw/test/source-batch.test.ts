@@ -359,3 +359,45 @@ describe("a replayed batch", () => {
     expect(await batch(ops, { batchId: undefined as never })).toMatchObject({ ok: false, error: expect.stringMatching(/batchId/) });
   });
 });
+
+test("a table cell edit patches that cell only, and a dynamic cell refuses the batch untouched", async () => {
+  const original = setup(`<table x={10} y={20}><tr><td>Auth</td><td>OK</td></tr></table>`);
+  const doc = (text: string) => JSON.stringify({ type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text }] }] });
+  const ok = await batch([{ method: "patchJsxProps", target: "0", props: { "cell:0.1": doc("Edited") } }], { revision: sourceRevision(original) });
+  expect(ok).toMatchObject({ ok: true });
+  expect(read()).toContain("<td>Auth</td><td>Edited</td>");
+  // The table element's own attributes are untouched.
+  expect(read()).toContain(`<table x={10} y={20}>`);
+  // An unknown path is a locked refusal, and the file is byte-identical.
+  const before = read();
+  const refused = await batch([{ method: "patchJsxProps", target: "0", props: { "cell:9.9": doc("nope") } }], { revision: sourceRevision(before) });
+  expect(refused).toMatchObject({ ok: false, locked: true });
+  expect(read()).toBe(before);
+});
+
+test("a dynamic cell refuses and keeps its expression, while a literal sibling still writes", async () => {
+  const original = setup(`<table><tr><td>{label}</td><td>Literal</td></tr></table>`);
+  const doc = (text: string) => JSON.stringify({ type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text }] }] });
+  const refused = await batch([{ method: "patchJsxProps", target: "0", props: { "cell:0.0": doc("x") } }], { revision: sourceRevision(original) });
+  expect(refused).toMatchObject({ ok: false, locked: true });
+  expect(read()).toBe(original);
+  const ok = await batch([{ method: "patchJsxProps", target: "0", props: { "cell:0.1": doc("Still writable") } }], { revision: sourceRevision(original) });
+  expect(ok).toMatchObject({ ok: true });
+  expect(read()).toContain("{label}");
+  expect(read()).toContain("<td>Still writable</td>");
+});
+
+test("inserting a table with server-generated children keeps the rows and the new locator", async () => {
+  setup(`<frame name="Board" w={600} h={400} />`);
+  const r = await batch([{
+    method: "insertJsxChild", parent: "0", tag: "table", props: { x: 40, y: 40 }, as: "t",
+    children: "<tr><th>Name</th></tr><tr><td>Value</td></tr>",
+  }]);
+  expect(r).toMatchObject({ ok: true });
+  expect(read()).toContain("<tr><th>Name</th></tr><tr><td>Value</td></tr>");
+  const loc = (r as { locators: Record<string, SourceLocator | null> }).locators.t;
+  expect(loc).toMatchObject({ tag: "table" });
+  // The new table's rows and cells survive as real JSX.
+  expect(read()).toMatch(/<table[^>]*>\s*<tr><th>Name<\/th><\/tr><tr><td>Value<\/td><\/tr>\s*<\/table>/);
+  expect(read()).not.toContain("data-solidraw-batch-");
+});
