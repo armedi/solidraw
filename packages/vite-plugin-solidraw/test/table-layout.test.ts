@@ -100,3 +100,20 @@ test("cellAtPoint finds the cell at a local point", () => {
 test("tableMinWidth is the sum of the column minimums", () => {
   expect(tableMinWidth([100, 200])).toBe(TABLE_MIN_COLUMN_WIDTH * 2);
 });
+
+test("a squeezed table stays at the declared width even when a column hits its minimum", () => {
+  // One narrow and one wide column, squeezed below the proportional minimum of
+  // the wide one: the total must still be the declared width, not overflow it.
+  const layout = layoutTable(opts([[cell("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"), cell("b")]], 160));
+  expect(layout.columns.reduce((a, b) => a + b, 0)).toBeCloseTo(160, 5);
+  expect(layout.width).toBeCloseTo(160, 5);
+  expect(layout.columns[1]).toBeGreaterThanOrEqual(TABLE_MIN_COLUMN_WIDTH);
+});
+
+test("padding cells have no source index, so they cannot be edited", () => {
+  const layout = layoutTable(opts([[cell("only")], [cell("a"), cell("b"), cell("c")]]));
+  const padded = layout.cells.filter((c) => c.row === 0);
+  expect(padded.map((c) => c.cellIndex)).toEqual([0, undefined, undefined]);
+  const real = layout.cells.filter((c) => c.row === 1);
+  expect(real.map((c) => c.cellIndex)).toEqual([0, 1, 2]);
+});

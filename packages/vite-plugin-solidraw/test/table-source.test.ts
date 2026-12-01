@@ -98,3 +98,17 @@ describe("table source extraction", () => {
     expect(plainTextOfLiteral((cellContent(row(`<td>{x}</td>`)) as any).children)).toBeNull();
   });
 });
+
+describe("table content is not a layout slot", () => {
+  test("a cell's <text> is not counted as an extra layout slot", async () => {
+    const { layoutSlotFingerprint } = await import("../src/server/jsx-structure.ts");
+    // The table is one slot. Its cells' `<text>` elements must not each be one,
+    // or editing them would look like a sibling reorder.
+    const withCells = layoutSlotFingerprint(
+      `const page = <><table><tr><td><text text="A" /></td><td><text text="B" /></td></tr></table></>;`,
+    );
+    const bareTable = layoutSlotFingerprint(`const page = <><table><tr><td>A</td><td>B</td></tr></table></>;`);
+    expect(withCells.slots).toBe(bareTable.slots);
+    expect(withCells.slotSet).toBe(bareTable.slotSet);
+  });
+});

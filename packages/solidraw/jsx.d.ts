@@ -227,6 +227,8 @@ type GeoProps = BoxProps & {
 type TextProps = LayoutCommon & {
   w?: number;
   text?: string;
+  /** Serialized rich text (tldraw doc JSON); what a formatted cell edit writes. */
+  richText?: unknown;
   color?: SolidrawStyleColor | string;
   fontSize?: "s" | "m" | "l" | "xl" | string;
   size?: "s" | "m" | "l" | "xl" | string;

@@ -116,28 +116,59 @@ test("horizontal resize writes w to source and reflows the height", async ({ pag
   await openEditor(page);
   await expect.poll(async () => (await tableModel(page))?.type).toBe("solidraw-table");
   const before = await tableModel(page);
-  const handle = await page.evaluate((k) => {
+  const id = before!.id;
+  // Resize through the editor's own resize path (what dragging a side handle
+  // commits), so the test asserts onResize and the writeback, not on pointer
+  // coordinates relative to the canvas viewport.
+  await page.evaluate((shapeId) => {
     const ed = (window as any).__solidrawEditor;
-    const s = ed.getCurrentPageShapes().find((s: any) => s.meta?.solidrawKey === k)!;
-    const b = ed.getShapePageBounds(s.id);
-    const p = ed.pageToScreen({ x: b.x + b.w, y: b.y + b.h / 2 });
-    return { x: p.x, y: p.y };
-  }, K("0"));
-  await page.evaluate((id) => { (window as any).__solidrawEditor.select(id); }, before!.id);
-  await dragOnCanvas(page, handle, { x: handle.x - 160, y: handle.y });
-  // Wait for a *change* from the declared 360, not just for a `w` attribute.
+    ed.select(shapeId);
+    const bounds = ed.getShapeGeometry(shapeId).bounds;
+    ed.resizeShape(shapeId, { x: (bounds.w - 160) / bounds.w, y: 1 }, { dragHandle: "right" });
+  }, id);
   const declaredWidth = () => Number((read(FILE).match(/<table[^>]*w=\{([\d.]+)\}/) ?? [])[1]);
   await expect.poll(declaredWidth, { timeout: 20_000 }).toBeLessThan(359);
   const narrowed = declaredWidth();
   expect(narrowed).toBeGreaterThan(100);
   await expectEditorSyncIdle(page);
   expectParses(FILE);
-  const widened = await tableModel(page);
-  expect(widened!.props.w).toBeLessThan(360);
+  const resized = await tableModel(page);
+  expect(resized!.props.w).toBeLessThan(360);
   // Narrower means taller: the text wraps more.
-  expect(widened!.h).toBeGreaterThanOrEqual(before!.h);
+  expect(resized!.h).toBeGreaterThanOrEqual(before!.h);
   await reloadEditor(page);
-  expect((await tableModel(page))!.props.w).toBeCloseTo(widened!.props.w, 1);
+  expect((await tableModel(page))!.props.w).toBeCloseTo(resized!.props.w, 1);
+});
+
+test("a left-handle resize keeps the right edge fixed and clamps at the minimum", async ({ page }) => {
+  save(FILE, scene(`<table x={40} y={40} w={360}><tr><td>a</td><td>b</td></tr></table>`));
+  await openEditor(page);
+  await expect.poll(async () => (await tableModel(page))?.type).toBe("solidraw-table");
+  const before = await tableModel(page);
+  const id = before!.id;
+  const after = await page.evaluate((shapeId) => {
+    const ed = (window as any).__solidrawEditor;
+    ed.select(shapeId);
+    const bounds = ed.getShapeGeometry(shapeId).bounds;
+    ed.resizeShape(shapeId, { x: (bounds.w - 120) / bounds.w, y: 1 }, { dragHandle: "left" });
+    const s = ed.getShape(shapeId)!;
+    return { x: s.x, w: s.props.w as number, right: ed.getShapePageBounds(shapeId)!.maxX };
+  }, id);
+  const beforeRight = await page.evaluate((shapeId) => (window as any).__solidrawEditor.getShapePageBounds(shapeId)!.maxX, id);
+  // The right edge does not move; the origin absorbs the change.
+  expect(after.right).toBeCloseTo(beforeRight, 1);
+  expect(after.w).toBeLessThan(360);
+  expect(after.x).toBeGreaterThan(before!.x);
+  // Squeezing far below the minimum clamps rather than inverting the table.
+  const clamped = await page.evaluate((shapeId) => {
+    const ed = (window as any).__solidrawEditor;
+    ed.resizeShape(shapeId, { x: 0.01, y: 1 }, { dragHandle: "left" });
+    const s = ed.getShape(shapeId)!;
+    return { w: s.props.w as number, x: s.x };
+  }, id);
+  expect(clamped.w).toBeGreaterThan(0);
+  await expectEditorSyncIdle(page);
+  expectParses(FILE);
 });
 
 test("the style panel edits table color, labelColor, fill, dash, font and size into source", async ({ page }) => {
@@ -145,21 +176,22 @@ test("the style panel edits table color, labelColor, fill, dash, font and size i
   await openEditor(page);
   await expect.poll(async () => (await tableModel(page))?.type).toBe("solidraw-table");
   const id = (await tableModel(page))!.id;
-  await page.evaluate((shapeId) => {
-    const ed = (window as any).__solidrawEditor;
-    ed.select(shapeId);
-    ed.setStyleForSelectedShapes(ed.getShapeUtil("solidraw-table").constructor.type === "solidraw-table" ? undefined : undefined);
-  }, id).catch(() => undefined);
-  // tldraw's style panel writes through `setStyleForNextShapes`/`setStyleForSelectedShapes`;
-  // driving those directly asserts the same code path the buttons use.
-  await page.evaluate((shapeId) => {
-    const ed = (window as any).__solidrawEditor;
-    ed.select(shapeId);
-    for (const [styleId, value] of [["tldraw:color", "blue"], ["solidraw:tableLabelColor", "green"], ["tldraw:fill", "semi"], ["tldraw:dash", "dashed"], ["tldraw:font", "mono"], ["tldraw:size", "l"]]) {
-      const style = [...(ed.styleProps["solidraw-table"]?.keys?.() ?? [])].find((s: any) => s.id === styleId);
-      if (style) ed.setStyleForSelectedShapes(style, value);
-    }
-  }, id);
+  await page.evaluate((shapeId) => { (window as any).__solidrawEditor.select(shapeId); }, id);
+  await page.waitForTimeout(300);
+  // Drive tldraw's own style panel buttons: they use the same code path a
+  // person does, and prove the panel offers the control for this shape type.
+  const click = async (testId: string) => {
+    const button = page.getByTestId(testId);
+    await button.waitFor({ state: "visible", timeout: 15_000 });
+    await button.click();
+  };
+  await click("style.color.blue");
+  // The table's own cell-text picker, rendered by our panel section.
+  await click("style.table-label-color.green");
+  await click("style.fill.semi");
+  await click("style.dash.dashed");
+  await click("style.font.mono");
+  await click("style.size.l");
   await expect.poll(() => read(FILE), { timeout: 20_000 }).toMatch(/<table[^>]*color="blue"/);
   await expect.poll(() => read(FILE)).toContain('labelColor="green"');
   await expect.poll(() => read(FILE)).toContain('fill="semi"');
@@ -169,6 +201,39 @@ test("the style panel edits table color, labelColor, fill, dash, font and size i
   await expectEditorSyncIdle(page);
   expectParses(FILE);
   await page.screenshot({ path: path.join(ARTIFACTS, "table-style-panel.png") });
+});
+
+test("editing a jagged table addresses the clicked cell, never a padding gap", async ({ page }) => {
+  save(FILE, scene(`<table x={40} y={40} w={360}><tr><td>only</td></tr><tr><td>a</td><td>b</td><td>c</td></tr></table>`));
+  await openEditor(page);
+  await expect.poll(async () => (await tableModel(page))?.type).toBe("solidraw-table");
+  // Row 0 has one cell; the layout pads it to three. Editing the pad must be
+  // ignored rather than writing to the second row's cells.
+  const pad = await page.evaluate((k) => {
+    const ed = (window as any).__solidrawEditor;
+    const s = ed.getCurrentPageShapes().find((s: any) => s.meta?.solidrawKey === k)!;
+    ed.select(s.id);
+    const host = ed.getContainer();
+    const boxes = [...host.querySelectorAll("[data-table-cell]")] as HTMLElement[];
+    // The last two boxes of row 0 are padding.
+    const r = boxes[1]!.getBoundingClientRect();
+    return { x: r.x + Math.min(r.width / 2, 24), y: r.y + r.height / 2 };
+  }, K("0"));
+  await page.mouse.dblclick(pad.x, pad.y);
+  await page.waitForTimeout(600);
+  const editing = await page.evaluate(() => (window as any).__solidrawEditor.getEditingShapeId());
+  if (editing) {
+    await page.keyboard.press("ControlOrMeta+a");
+    await page.keyboard.type("WRONG");
+    await page.keyboard.press("Escape");
+    await page.waitForTimeout(500);
+  }
+  expect(read(FILE)).not.toContain("WRONG");
+  // Editing the real cells of the second row still lands on the right cell.
+  await editCell(page, K("0"), 4, "middle");
+  await expect.poll(() => read(FILE), { timeout: 20_000 }).toContain("<td>a</td><td>middle</td><td>c</td>");
+  await expectEditorSyncIdle(page);
+  expectParses(FILE);
 });
 
 test("double-click editing a bare cell rewrites its JSX children; a marked edit upgrades to <text richText>", async ({ page }) => {

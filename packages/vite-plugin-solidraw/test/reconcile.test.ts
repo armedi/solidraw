@@ -79,3 +79,16 @@ test("two tables with equal attributes but different cells are distinct shapes b
   const sig = (text: string) => contentSignature({ node: table(text), file: "src/App.tsx" });
   expect(sig("A")).not.toBe(sig("B"));
 });
+
+test("an owner lookup inside a table resolves the table, not the cell text", async () => {
+  const { ownerNode, isShapeNode } = await import("../src/renderer/reconcile.ts");
+  const table: SolidrawNode = { type: "table", props: { "data-solidraw-id": "0" }, children: [], parent: null };
+  const row: SolidrawNode = { type: "tr", props: {}, children: [], parent: table };
+  const cell: SolidrawNode = { type: "td", props: {}, children: [], parent: row };
+  const text: SolidrawNode = { type: "text", props: {}, children: [], parent: cell };
+  table.children.push(row); row.children.push(cell); cell.children.push(text);
+  expect(isShapeNode(text)).toBe(false);
+  expect(isShapeNode(cell)).toBe(false);
+  expect(ownerNode(text)).toBe(table);
+  expect(ownerNode(row)).toBe(table);
+});

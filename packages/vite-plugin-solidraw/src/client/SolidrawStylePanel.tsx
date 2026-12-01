@@ -10,10 +10,15 @@
 import {
   DefaultStylePanel,
   DefaultStylePanelContent,
-  StylePanelButtonPicker,
-  StylePanelContextProvider,
   StylePanelSection,
+  StylePanelSubheading,
+  TldrawUiButtonIcon,
+  TldrawUiToolbar,
+  TldrawUiToolbarToggleGroup,
+  TldrawUiToolbarToggleItem,
   getColorStyleItems,
+  getColorValue,
+  useColorMode,
   useEditor,
   useRelevantStyles,
   useStylePanelContext,
@@ -21,28 +26,62 @@ import {
   type ReadonlySharedStyleMap,
   type SharedStyle,
   type StyleProp,
+  type TLDefaultColorStyle,
   type TLUiStylePanelProps,
 } from "tldraw";
 import { TableLabelColorStyle } from "./table-style.ts";
 
+
+/**
+ * The cell-text color picker. tldraw's own `StylePanelButtonPicker` only colors
+ * swatches for `DefaultColorStyle` and builds a translation key from `uiType`,
+ * which does not exist for a custom style. This mirrors its interaction
+ * (click, drag-to-scrub, history mark) with real swatches and plain labels.
+ */
 function TableLabelColorPicker() {
   const editor = useEditor();
-  const { styles } = useStylePanelContext();
+  const colorMode = useColorMode();
+  const { styles, onValueChange, onHistoryMark } = useStylePanelContext();
   const value = styles.get(TableLabelColorStyle);
-  const items = useValue(
-    "table label color items",
-    () => getColorStyleItems(editor.getCurrentTheme().colors[editor.getColorMode()]),
-    [editor],
-  );
+  const colors = editor.getCurrentTheme().colors[colorMode];
+  const items = getColorStyleItems(colors);
   if (value === undefined) return null;
+  const label = "Cell text";
+  const choose = (color: string) => {
+    onHistoryMark("table label color");
+    onValueChange(TableLabelColorStyle, color);
+  };
+  let pointing = false;
   return (
-    <StylePanelButtonPicker
-      title="Cell text"
-      uiType="table-label-color"
-      style={TableLabelColorStyle}
-      items={items}
-      value={value}
-    />
+    <>
+      <StylePanelSubheading>{label}</StylePanelSubheading>
+      <TldrawUiToolbar label={label}>
+        <TldrawUiToolbarToggleGroup type="single" value={value.type === "shared" ? value.value : ""}>
+          {items.map((item) => (
+            <TldrawUiToolbarToggleItem
+              key={item.value}
+              type="icon"
+              data-id={item.value}
+              data-testid={`style.table-label-color.${item.value}`}
+              value={item.value}
+              data-state={value.type === "shared" && value.value === item.value ? "on" : "off"}
+              title={item.value}
+              aria-label={item.value}
+              style={{ color: getColorValue(colors, item.value as TLDefaultColorStyle, "solid") }}
+              onPointerDown={() => {
+                choose(item.value);
+                pointing = true;
+              }}
+              onPointerEnter={() => { if (pointing) choose(item.value); }}
+              onClick={() => choose(item.value)}
+              onPointerUp={() => { pointing = false; }}
+            >
+              <TldrawUiButtonIcon icon={item.icon} />
+            </TldrawUiToolbarToggleItem>
+          ))}
+        </TldrawUiToolbarToggleGroup>
+      </TldrawUiToolbar>
+    </>
   );
 }
 
@@ -101,11 +140,9 @@ export function SolidrawStylePanel(props: TLUiStylePanelProps) {
     <DefaultStylePanel {...props} styles={styles}>
       <DefaultStylePanelContent />
       {isTable ? (
-        <StylePanelContextProvider styles={styles!}>
-          <StylePanelSection>
-            <TableLabelColorPicker />
-          </StylePanelSection>
-        </StylePanelContextProvider>
+        <StylePanelSection>
+          <TableLabelColorPicker />
+        </StylePanelSection>
       ) : null}
     </DefaultStylePanel>
   );

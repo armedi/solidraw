@@ -35,9 +35,15 @@ export function rotationDeg(rad: number) {
   return (rad * 180) / Math.PI;
 }
 
-/** Plain text of a cell's rich text, as the source of a bare `<td>` expects. */
+/**
+ * Plain text of a cell's rich text, as the source of a bare `<td>` expects.
+ * Spans inside one paragraph are one line; only paragraphs are newline-joined
+ * (`plainTextFromRichText` joins every span, which would split bold runs).
+ */
 function plainCellText(richText: unknown): string {
-  return plainTextFromRichText(richText);
+  const doc = richText as { content?: Array<{ content?: Array<{ text?: string }> }> } | null;
+  if (!doc || typeof doc !== "object") return "";
+  return (doc.content ?? []).map((block) => (block.content ?? []).map((span) => span.text ?? "").join("")).join("\n");
 }
 
 /**
@@ -228,13 +234,14 @@ export function tagForNewShape(shape: TLShape): string | null {
 }
 
 /**
- * A duplicated table becomes literal JSX children, generated here (the server
- * accepts markup only from its own serializer). Cells that came from code have
- * no path and are dropped: a copy contains literal content only.
+ * A duplicated table becomes literal JSX children. Byte-for-byte JSX text is
+ * only safe for plain words; anything else is written as a `{"…"}` expression,
+ * so a `<`, `&`, quote or newline in a cell can never become markup. Cells that
+ * came from code have no path and are dropped: a copy contains literal content
+ * only.
  */
 export function tableChildrenSource(rows: unknown): string | undefined {
   if (!Array.isArray(rows)) return undefined;
-  const escape = (s: string) => s.replace(/[{}<>&]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`);
   const body: string[] = [];
   for (const row of rows) {
     if (!Array.isArray(row)) continue;
@@ -245,7 +252,8 @@ export function tableChildrenSource(rows: unknown): string | undefined {
       const attrs = Number.isFinite(span) && span > 1 ? ` colSpan={${Math.floor(span)}}` : "";
       const tag = cell.header ? "th" : "td";
       const text = plainCellText(cell.richText);
-      cells.push(`<${tag}${attrs}>${escape(text)}</${tag}>`);
+      const value = /^[\p{L}\p{N} .,;:!?'()\-_/]+$/u.test(text) ? text : `{${JSON.stringify(text)}}`;
+      cells.push(`<${tag}${attrs}>${value}</${tag}>`);
     }
     // A row whose every cell is dynamic has nothing literal to copy.
     if (cells.length) body.push(`<tr>${cells.join("")}</tr>`);

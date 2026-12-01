@@ -48,6 +48,9 @@ import { isEventHandlerProp } from "../shared/event-props.ts";
 import {
   cellAtPoint,
   layoutTable,
+  TABLE_CELL_PADDING_X as TABLE_CELL_PADDING_X_DEFAULT,
+  TABLE_CELL_PADDING_Y as TABLE_CELL_PADDING_Y_DEFAULT,
+  TABLE_MIN_COLUMN_WIDTH,
   type Measure,
   type TableLayout,
 } from "../table/layout.ts";
@@ -61,33 +64,26 @@ import {
 const CELL_ALIGN = { start: "start", middle: "middle", end: "end" } as const;
 const TEXT_ALIGN = { start: "start", middle: "center", end: "end" } as const;
 
-/** Active cell per shape. Client state: it must not be a prop (it is not source). */
-const activeCells = new Map<TLShapeId, number>();
+/**
+ * The cell being edited, per shape: its row and its index *within that row*.
+ * Client state, because it is not source. A jagged row's padding cells have no
+ * source index and can never be the active cell.
+ */
+export type ActiveCell = { row: number; cell: number };
+const activeCells = new Map<TLShapeId, ActiveCell>();
 
-/** Flat index of a cell in reading order (row-major within its row). */
-export function cellIndexAt(layout: TableLayout, point: { x: number; y: number }): number | undefined {
+/** The source cell under a table-local point, or undefined for padding/no hit. */
+export function activeCellAt(layout: TableLayout, point: { x: number; y: number }): ActiveCell | undefined {
   const hit = cellAtPoint(layout, point);
-  if (!hit) return undefined;
-  return layout.cells.indexOf(hit);
+  if (!hit || hit.cellIndex == null) return undefined;
+  return { row: hit.row, cell: hit.cellIndex };
 }
 
-/** Resolve a cell by flat index (reading order). */
-export function cellOf(rows: TableCell[][], index: number): { row: number; col: number; cell: TableCell } | undefined {
-  let i = 0;
-  for (let r = 0; r < rows.length; r++) {
-    const row = rows[r]!;
-    for (let c = 0; c < row.length; c++) {
-      if (i === index) return { row: r, col: c, cell: row[c]! };
-      i++;
-    }
-  }
-  return undefined;
-}
-
-function flatCellIndex(rows: TableCell[][], row: number, col: number): number {
-  let i = 0;
-  for (let r = 0; r < row; r++) i += rows[r]!.length;
-  return i + col;
+/** The active cell's real (unpadded) cell, if it still exists. */
+function activeCellOf(rows: TableCell[][], active: ActiveCell | undefined): { row: number; cell: TableCell } | undefined {
+  if (!active) return undefined;
+  const cell = rows[active.row]?.[active.cell];
+  return cell ? { row: active.row, cell } : undefined;
 }
 
 /** tldraw's measurement callback, in the shape's own units. */
@@ -114,11 +110,10 @@ export function tableLayoutFor(editor: Editor, shape: TableShape, colorMode?: "l
   const active = activeCells.get(shape.id);
   const buffer = props.richText as TLRichText | undefined;
   const rows = props.rows.map((row) => row.map((cell) => cell));
-  // While a cell is edited the buffer is the live text; everything else comes
-  // from the source-derived grid.
-  if (active != null && buffer) {
-    const found = cellOf(rows, active);
-    if (found) found.cell = { ...found.cell, richText: buffer };
+  // While a cell is edited the buffer is the live text (so the row reflows as
+  // the user types); everything else comes from the source-derived grid.
+  if (active && buffer && rows[active.row]?.[active.cell]) {
+    rows[active.row]![active.cell] = { ...rows[active.row]![active.cell]!, richText: buffer };
   }
   return layoutTable({
     rows,
@@ -127,7 +122,7 @@ export function tableLayoutFor(editor: Editor, shape: TableShape, colorMode?: "l
     html: (cell) => renderHtmlFromRichTextForMeasurement(editor, (cell.richText ?? toRichText("")) as TLRichText),
     cellTheme: (cell) => {
       const style = getCellTextStyle(theme, mode, props, cell);
-      return { fontFamily: style.fontFamily, fontSize: style.fontSize, lineHeight: style.lineHeight };
+      return { fontFamily: style.fontFamily, fontSize: style.fontSize * style.scale, lineHeight: style.lineHeight };
     },
   });
 }
@@ -192,24 +187,41 @@ export class TableShapeUtil extends ShapeUtil<TableShape> {
   override onResize(shape: TableShape, info: TLResizeInfo<TableShape>) {
     const { newPoint, handle, scaleX, initialBounds, initialShape } = info;
     if (handle !== "left" && handle !== "right") {
-      // Corners and vertical edges keep the established height, and the canvas
-      // places the shape by its anchor like any other shape.
-      return { id: shape.id, type: shape.type, x: shape.x, y: shape.y, props: { ...shape.props } };
+      // Corners and vertical edges never change the height: a table is sized by
+      // its wrapped rows. Keep the origin too, so dragging a corner is a no-op
+      // rather than a jump.
+      return { id: shape.id, type: shape.type, x: initialShape.x, y: initialShape.y, props: { ...shape.props } };
     }
     const layout = tableLayoutFor(this.editor, initialShape);
-    const minWidth = Math.max(48, layout.columns.length * 48);
-    const nextWidth = Math.max(minWidth, Math.abs(initialBounds.width * scaleX));
-    const { x, y } = scaleX < 0 ? Vec.Sub(newPoint, Vec.FromAngle(shape.rotation).mul(nextWidth)) : newPoint;
-    return { id: shape.id, type: shape.type, x, y, props: { ...shape.props, w: nextWidth } };
+    const minWidth = Math.max(TABLE_MIN_COLUMN_WIDTH, layout.columns.length * TABLE_MIN_COLUMN_WIDTH);
+    const rawWidth = Math.abs(initialBounds.width * scaleX);
+    const nextWidth = Math.max(minWidth, rawWidth);
+    // Anchor the edge the user is not dragging: a right-hand drag keeps x, a
+    // left-hand drag moves x so the right edge stays put, even when the width
+    // is clamped at the minimum.
+    const delta = nextWidth - rawWidth;
+    const offset = handle === "left" ? Vec.FromAngle(shape.rotation).mul(delta) : Vec.FromAngle(shape.rotation).mul(0);
+    const anchor = handle === "left" ? Vec.Sub(newPoint, offset) : newPoint;
+    return { id: shape.id, type: shape.type, x: anchor.x, y: anchor.y, props: { ...shape.props, w: nextWidth } };
   }
 
   override onEditStart(shape: TableShape) {
     const layout = tableLayoutFor(this.editor, shape);
     const point = this.editor.getPointInShapeSpace(shape, this.editor.inputs.getCurrentPagePoint());
-    const index = cellIndexAt(layout, point) ?? activeCells.get(shape.id) ?? 0;
-    const found = cellOf(shape.props.rows, index);
+    const hit = cellAtPoint(layout, point);
+    // A click on a jagged row's padding, or outside the grid, must not borrow
+    // another cell's text: enter editing with nothing active so no label mounts
+    // and no commit can write. Enter-to-edit (no pointer on the shape) falls
+    // back to the previous cell or the first one.
+    if (hit && hit.cellIndex == null) {
+      activeCells.delete(shape.id);
+      this.editor.updateShape({ id: shape.id, type: shape.type, props: { richText: toRichText("") } });
+      return;
+    }
+    const active = (hit ? { row: hit.row, cell: hit.cellIndex! } : undefined) ?? activeCells.get(shape.id) ?? { row: 0, cell: 0 };
+    const found = activeCellOf(shape.props.rows, active);
     if (!found) return;
-    activeCells.set(shape.id, index);
+    activeCells.set(shape.id, active);
     this.editor.updateShape({
       id: shape.id,
       type: shape.type,
@@ -218,13 +230,12 @@ export class TableShapeUtil extends ShapeUtil<TableShape> {
   }
 
   override onEditEnd(shape: TableShape) {
-    const index = activeCells.get(shape.id);
-    if (index == null) return;
+    const active = activeCells.get(shape.id);
     activeCells.delete(shape.id);
-    const found = cellOf(shape.props.rows, index);
-    if (!found) return;
+    const found = activeCellOf(shape.props.rows, active);
+    if (!found || !active) return;
     const rows = shape.props.rows.map((row, r) =>
-      row.map((cell, c) => (r === found.row && c === found.col ? { ...cell, richText: shape.props.richText } : cell)),
+      r === active.row ? row.map((cell, c) => (c === active.cell ? { ...cell, richText: shape.props.richText } : cell)) : row,
     );
     this.editor.updateShape({ id: shape.id, type: shape.type, props: { rows, richText: toRichText("") } });
   }
@@ -262,7 +273,7 @@ export class TableShapeUtil extends ShapeUtil<TableShape> {
     const layout = tableLayoutFor(this.editor, shape, ctx.colorMode);
     const theme = this.editor.getCurrentTheme();
     const paint = getTablePaint(theme, ctx.colorMode, shape.props);
-    const lines = gridLines(layout);
+    const lines = gridLines(layout, shape.props.dash);
     return (
       <g>
         <rect width={layout.width} height={layout.height} fill={paint.bodyFill} />
@@ -284,13 +295,17 @@ export class TableShapeUtil extends ShapeUtil<TableShape> {
         ))}
         {layout.cells.map((c, i) => {
           const style = getCellTextStyle(theme, ctx.colorMode, shape.props, c.cell);
-          const padding = TABLE_CELL_PADDING;
           const richText = c.cell.header ? boldRichText(c.cell.richText) : ((c.cell.richText ?? toRichText("")) as TLRichText);
           return (
             <RichTextSVG
               key={`t${i}`}
               richText={richText}
-              bounds={new Box(c.x + padding / 2, c.y + padding / 2, Math.max(1, c.w - padding), Math.max(1, c.h - padding))}
+              bounds={new Box(
+                c.x + TABLE_CELL_PADDING_X / 2,
+                c.y + TABLE_CELL_PADDING_Y / 2,
+                Math.max(1, c.w - TABLE_CELL_PADDING_X),
+                Math.max(1, c.h - TABLE_CELL_PADDING_Y),
+              )}
               fontSize={style.fontSize * style.scale}
               fontFamily={style.fontFamily}
               lineHeight={style.lineHeight}
@@ -298,6 +313,7 @@ export class TableShapeUtil extends ShapeUtil<TableShape> {
               verticalAlign="middle"
               labelColor={style.color}
               padding={0}
+              showTextOutline={false}
             />
           );
         })}
@@ -306,21 +322,32 @@ export class TableShapeUtil extends ShapeUtil<TableShape> {
   }
 }
 
-const TABLE_CELL_PADDING = 20;
+const TABLE_CELL_PADDING_X = TABLE_CELL_PADDING_X_DEFAULT;
+const TABLE_CELL_PADDING_Y = TABLE_CELL_PADDING_Y_DEFAULT;
 
-/** Grid lines of a table: every column boundary, every row boundary, outer box. */
-function gridLines(layout: TableLayout) {
+/**
+ * Grid lines: every row boundary across the full width, and a vertical border
+ * at each cell edge except where a spanning cell covers it (so a `colSpan`
+ * cell's interior has no line, exactly like HTML's border collapse).
+ */
+function gridLines(layout: TableLayout, dash: string) {
+  if (dash === "none") return [];
   const lines: Array<{ x1: number; y1: number; x2: number; y2: number }> = [];
-  for (const x of [...layout.columnOffsets, layout.width]) lines.push({ x1: x, y1: 0, x2: x, y2: layout.height });
   for (const y of [...layout.rowOffsets, layout.height]) lines.push({ x1: 0, y1: y, x2: layout.width, y2: y });
+  layout.cells.forEach((cell) => {
+    const left = layout.columnOffsets[cell.col] ?? cell.x;
+    const right = left + cell.w;
+    lines.push({ x1: left, y1: cell.y, x2: left, y2: cell.y + cell.h });
+    lines.push({ x1: right, y1: cell.y, x2: right, y2: cell.y + cell.h });
+  });
   return lines;
 }
 
+/** Stroke dash pattern for a table border. `none` draws no lines at all. */
 function dashArray(dash: string, strokeWidth: number): string | undefined {
   switch (dash) {
     case "dashed": return `${strokeWidth * 4} ${strokeWidth * 3}`;
     case "dotted": return `${strokeWidth} ${strokeWidth * 2}`;
-    case "none": return undefined;
     default: return undefined;
   }
 }
@@ -341,7 +368,7 @@ function TableView({ shape }: { shape: TableShape }) {
   const theme = editor.getCurrentTheme();
   const paint = getTablePaint(theme, colorMode, shape.props);
   const active = activeCells.get(shape.id);
-  const lines = gridLines(layout);
+  const lines = gridLines(layout, shape.props.dash);
 
   return (
     <div style={{ position: "absolute", inset: 0, width: layout.width, height: layout.height }}>
@@ -379,7 +406,7 @@ function TableView({ shape }: { shape: TableShape }) {
           width: c.w,
           height: c.h,
           boxSizing: "border-box",
-          padding: TABLE_CELL_PADDING / 2,
+          padding: `${TABLE_CELL_PADDING_Y / 2}px ${TABLE_CELL_PADDING_X / 2}px`,
           display: "flex",
           alignItems: "center",
           justifyContent: style.textAlign === "middle" ? "center" : style.textAlign === "end" ? "flex-end" : "flex-start",
@@ -393,7 +420,8 @@ function TableView({ shape }: { shape: TableShape }) {
           whiteSpace: "pre-wrap",
           pointerEvents: "none",
         };
-        if (editing && active === i) {
+        const isActive = editing && !!active && c.row === active.row && c.cellIndex === active.cell;
+        if (isActive) {
           // The single live editor for this table, inside the cell being edited.
           // Only its own buffer is shown: the label is the whole table's editor,
           // and `onEditEnd` folds the buffer back into this cell.
@@ -409,9 +437,9 @@ function TableView({ shape }: { shape: TableShape }) {
                 lineHeight={style.lineHeight}
                 textAlign={TEXT_ALIGN[style.textAlign]}
                 verticalAlign="middle"
-                textWidth={c.w - TABLE_CELL_PADDING}
-                textHeight={c.h - TABLE_CELL_PADDING}
-                padding={TABLE_CELL_PADDING / 2}
+                textWidth={c.w - TABLE_CELL_PADDING_X}
+                textHeight={c.h - TABLE_CELL_PADDING_Y}
+                padding={0}
                 isSelected={isSelected}
                 wrap
                 showTextOutline={false}

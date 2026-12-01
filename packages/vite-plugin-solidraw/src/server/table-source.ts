@@ -14,6 +14,7 @@
  */
 // @ts-nocheck — Babel and recast ASTs are structurally compatible here; runtime is tested.
 import * as t from "@babel/types";
+import { isLiteralData, literalText } from "./patch-jsx.ts";
 
 export type TableCellKind = "explicit" | "bare" | "empty";
 
@@ -103,22 +104,45 @@ export function cellContent(cell: unknown): CellContent {
   return { kind: "bare", children };
 }
 
-/** True when content is authored in code (an expression, a component, a loop). */
+/** Inline rich-text tags whose children are cell text rather than code. */
+const INLINE_RICH_TAGS = new Set(["b", "strong", "i", "em", "u", "s", "strike", "a", "code", "br", "text"]);
+
+/** An attribute value that is authored as a literal (see patch-jsx `isLiteralData`). */
+function isLiteralAttribute(attr: t.JSXAttribute): boolean {
+  if (attr.value == null) return true;
+  if (t.isStringLiteral(attr.value)) return true;
+  if (!t.isJSXExpressionContainer(attr.value)) return false;
+  return isLiteralData(attr.value.expression);
+}
+
+/**
+ * True when content is authored in code (an expression, a component, an inline
+ * mark whose text or attributes are computed, a fragment with expressions).
+ * Every level is checked, because a rewritten cell would otherwise silently
+ * drop `<td><b>{row.name}</b></td>` or a component child.
+ */
 export function hasDynamicChildren(nodes: unknown[]): boolean {
   for (const child of nodes ?? []) {
     if (t.isJSXExpressionContainer(child)) {
       const e = child.expression;
-      if (t.isJSXEmptyExpression(e) || t.isStringLiteral(e) || t.isNumericLiteral(e)) continue;
-      return true;
+      if (t.isJSXEmptyExpression(e)) continue;
+      if (!isLiteralData(e)) return true;
+      continue;
     }
     if (t.isJSXSpreadChild(child)) return true;
-    if (
-      t.isJSXElement(child) &&
-      t.isJSXIdentifier(child.openingElement.name) &&
-      ["For", "Index", "Show", "Switch", "Match", "Dynamic"].includes(child.openingElement.name.name)
-    ) {
-      return true;
+    if (t.isJSXFragment(child)) {
+      if (hasDynamicChildren(child.children ?? [])) return true;
+      continue;
     }
+    if (!t.isJSXElement(child)) continue;
+    const name = child.openingElement.name;
+    // A component (`<Badge />`) or a member expression is code, not cell text.
+    if (!t.isJSXIdentifier(name)) return true;
+    if (["For", "Index", "Show", "Switch", "Match", "Dynamic"].includes(name.name)) return true;
+    if (!INLINE_RICH_TAGS.has(name.name)) return true;
+    if ((child.openingElement.attributes ?? []).some((a) => t.isJSXSpreadAttribute(a) || !isLiteralAttribute(a))) return true;
+    if (child.openingElement.selfClosing) continue;
+    if (hasDynamicChildren(child.children ?? [])) return true;
   }
   return false;
 }
@@ -162,9 +186,12 @@ function literalRichText(value: string): string | null {
   }
 }
 
-/** Below this, a JSX text child is safe verbatim; otherwise use an expression. */
+/**
+ * Whether a value can be written as a JSX text child verbatim. JSX would read
+ * `<`, `>`, `&` and `{` as markup, and leading/trailing space is trimmed.
+ */
 function safeJsxText(text: string): boolean {
-  return text.length > 0 && !/[{}\n\r]/.test(text) && text === text.trim() && !/^\s|\s$/.test(text) && text.length < 400;
+  return text.length > 0 && !/[{}<>&\n\r]/.test(text) && text === text.trim() && text.length < 400;
 }
 
 /**
@@ -204,32 +231,42 @@ function patchTextElement(
   doc: string,
   plain: string,
 ): { ok: true; content: string } | { ok: false; error: string; locked?: boolean } {
-  const props = text.openingElement.attributes ?? [];
+  const opening = text.openingElement;
+  const props = opening.attributes ?? [];
   if (props.some((a) => t.isJSXSpreadAttribute(a)) || hasDynamicChildren(text.children ?? [])) {
     return { ok: false, error: "This cell's <text> is computed and read-only", locked: true };
   }
   const valueAttr = props.find((a) => t.isJSXAttribute(a) && t.isJSXIdentifier(a.name) && (a.name.name === "text" || a.name.name === "richText")) as
     | t.JSXAttribute
     | undefined;
+  // The form SoliDraw's own `<text>` writeback uses: `text="…"` for an
+  // unmarked single line, `richText={…}` (or an expression for text that needs
+  // escaping) otherwise.
+  const replacement = marked || !safeAttributeText(plain)
+    ? `richText={${doc}}`
+    : `text=${literalText("text", plain, true)}`;
   if (valueAttr) {
-    // A computed `text={…}` / `richText={…}` is source-owned.
-    if (valueAttr.value && !t.isStringLiteral(valueAttr.value)) {
+    // Any literal value is rewritable, including a `richText={{…}}` or
+    // `text={"a\nb"}` that an earlier edit wrote.
+    if (!isLiteralAttribute(valueAttr)) {
       return { ok: false, error: "This cell's <text> value is computed and read-only", locked: true };
     }
-    const name = marked ? "richText" : "text";
-    const value = marked ? `{${doc}}` : JSON.stringify(plain);
-    // Replace the attribute's value (and its name, when the form switches).
-    const head = name === valueAttr.name.name ? "" : `${name}=`;
-    const start = name === valueAttr.name.name ? valueAttr.value!.start! : valueAttr.name.end! + 1;
-    return { ok: true, content: source.slice(0, start) + head + value + source.slice(valueAttr.value!.end!) };
+    // Replace the whole attribute: the name changes when the form switches, and
+    // a boolean `<text text />` has no value bytes of its own.
+    return { ok: true, content: source.slice(0, valueAttr.start!) + replacement + source.slice(valueAttr.end!) };
   }
-  const attr = marked ? `richText={${doc}}` : `text=${JSON.stringify(plain)}`;
-  if (text.openingElement.selfClosing) {
-    const at = text.openingElement.end - 2;
-    // Keep exactly one space before `/>`.
-    return { ok: true, content: source.slice(0, at).replace(/\s*$/, "") + " " + attr + " />" + source.slice(text.openingElement.end) };
-  }
-  return replaceChildren(source, text, marked, doc, plain);
+  // `<text>children</text>`: the value belongs in the children.
+  if (!opening.selfClosing && text.closingElement) return replaceChildren(source, text, marked, doc, plain);
+  const at = opening.selfClosing ? opening.end - 2 : opening.end - 1;
+  // Insert before `>` / `/>`, keeping exactly one space before the closer.
+  const before = source.slice(0, at).replace(/\s*$/, "");
+  const after = opening.selfClosing ? " />" + source.slice(opening.end) : ">" + source.slice(opening.end);
+  return { ok: true, content: before + " " + replacement + after };
+}
+
+/** True when `text="…"` can hold this value: no newline, quote, backslash or braces. */
+function safeAttributeText(text: string): boolean {
+  return text.length > 0 && !/["\\\n\r{}]/.test(text);
 }
 
 /** Replace an element's children with a single value node. */
@@ -242,11 +279,15 @@ function replaceChildren(
 ): { ok: true; content: string } | { ok: false; error: string } {
   const opening = element.openingElement;
   const tag = t.isJSXIdentifier(opening.name) ? opening.name.name : "";
-  const value = marked
-    ? `<text richText={${doc}} />`
-    : safeJsxText(plain)
-      ? plain
-      : `<text text={${JSON.stringify(plain)}} />`;
+  // A bare cell gets a text child, never a nested `<text>`; an explicit
+  // `<text>` reuses its tag and gets the value as children.
+  const value = tag === "text"
+    ? marked || !safeJsxText(plain)
+      ? `{${JSON.stringify(plain)}}`
+      : plain
+    : marked || !safeJsxText(plain)
+      ? `<text ${marked ? `richText={${doc}}` : `text={${JSON.stringify(plain)}}`} />`
+      : plain;
   if (opening.selfClosing) {
     // `<td />` → `<td>value</td>`: keep the opening tag's bytes, drop the slash.
     const openEnd = source.lastIndexOf("/>", opening.end);

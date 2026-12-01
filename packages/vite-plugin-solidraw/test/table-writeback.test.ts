@@ -121,8 +121,9 @@ describe("duplicate serialization", () => {
       { richText: JSON.parse(doc(""), {}) as never, span: 1, header: false },
     ]];
     const text = tableChildrenSource(rows)!;
-    // JSX text has escapes: `<` becomes `\u003c` so the markup cannot be read as a tag.
-    expect(text).toBe(`<tr><th>Name</th><th colSpan={2}>Value</th></tr><tr><td>a \\u003c b</td></tr>`);
+    // Text that JSX would read as markup is written as a string expression, so
+    // `<`, `&`, quotes and newlines can never become tags or entities.
+    expect(text).toBe(`<tr><th>Name</th><th colSpan={2}>Value</th></tr><tr><td>{"a < b"}</td></tr>`);
     // The generated markup parses as JSX and keeps the table's shape.
     const source = `export default () => <table>${text}</table>;`;
     const parsed = parseAst(source);
@@ -135,5 +136,93 @@ describe("duplicate serialization", () => {
     // Every cell of the row is dynamic, so the row has no content and the whole
     // copy would be an empty table: nothing to insert.
     expect(tableChildrenSource([[{ richText: JSON.parse(doc("x")), span: 1, header: false }]])).toBeUndefined();
+  });
+});
+
+/** Every patch must produce valid JSX and a table whose model still reads back. */
+function roundTrip(source: string, value: string, path = "0.0") {
+  const out = patch(source, value, path);
+  const parsed = parseAst(out);
+  expect(parsed.error).toBeUndefined();
+  return out;
+}
+
+describe("patchTableCell: output is always valid JSX and stays editable", () => {
+  test("a bare cell typed with <, >, & or quotes parses and keeps the text", () => {
+    for (const text of ["a < b", "a > b", "a & b", 'say "hi"', "line1\nline2", "{braces}", ""]) {
+      const out = roundTrip(page(`<td>x</td>`), doc(text));
+      // The original cell content is gone and the file still parses.
+      expect(out).not.toContain(`<td>x</td>`);
+    }
+  });
+
+  test("text= is never emitted with a quote or newline that breaks the attribute", () => {
+    const out = roundTrip(page(`<td><text color="red" text="old" /></td>`), doc('say "hi"'));
+    expect(out).not.toMatch(/text="say/);
+    expect(out).toContain("richText={");
+  });
+
+  test("a marked edit on an attribute cell switches cleanly to richText (no text=richText=)", () => {
+    const out = roundTrip(page(`<td><text textAlign="end" text="12ms" /></td>`), bold("12ms"));
+    expect(out).not.toContain("text=richText=");
+    expect(out).toContain(`richText={${bold("12ms")}}`);
+    expect(out).toContain('textAlign="end"');
+  });
+
+  test("a <text> with children gets its children rewritten, never a value attribute", () => {
+    const out = roundTrip(page(`<td><text textAlign="end">12ms</text></td>`), bold("12ms"));
+    expect(out).toContain(`<text textAlign="end">{${JSON.stringify("12ms")}}</text>`);
+    expect(out).not.toContain("<text textAlign=\"end\" text=");
+  });
+
+  test("a cell SoliDraw already upgraded to <text richText={…} /> is editable again", () => {
+    const once = roundTrip(page(`<td>x</td>`), bold("A"));
+    const twice = roundTrip(once, doc("B"));
+    expect(twice).toContain(`<text text="B" />`);
+    const thrice = roundTrip(twice, bold("C"));
+    expect(thrice).toContain(`richText={${bold("C")}}`);
+  });
+
+  test("a cell with a text={'…'} expression (multiline) is editable again", () => {
+    const once = roundTrip(page(`<td>x</td>`), doc("a\nb"));
+    expect(once).toContain("<text text=");
+    const twice = roundTrip(once, doc("c"));
+    expect(twice).toContain(`<text text="c" />`);
+  });
+
+  test("an empty cell stays a single quoted text child when the value is plain", () => {
+    expect(roundTrip(page(`<td />`), doc("Filled"))).toContain("<td>Filled</td>");
+  });
+});
+
+describe("patchTableCell: nested code is refused, not overwritten", () => {
+  const refused = (cell: string) => {
+    const src = page(cell);
+    return patchTableCell(src, theCell(src), doc("x"));
+  };
+
+  test("an expression inside an inline mark", () => {
+    expect(refused(`<td><b>{row.name}</b></td>`)).toMatchObject({ ok: false, locked: true });
+  });
+
+  test("an expression inside a fragment", () => {
+    expect(refused(`<td><>{row.name}</></td>`)).toMatchObject({ ok: false, locked: true });
+  });
+
+  test("a component child", () => {
+    expect(refused(`<td><Badge /></td>`)).toMatchObject({ ok: false, locked: true });
+  });
+
+  test("a computed link href", () => {
+    expect(refused(`<td><a href={url}>link</a></td>`)).toMatchObject({ ok: false, locked: true });
+  });
+
+  test("an expression nested in an explicit <text>", () => {
+    expect(refused(`<td><text><b>{x}</b></text></td>`)).toMatchObject({ ok: false, locked: true });
+  });
+
+  test("a literal inline mark is still editable", () => {
+    const src = page(`<td><b>OK</b></td>`);
+    expect(patchTableCell(src, theCell(src), doc("Fine"))).toMatchObject({ ok: true });
   });
 });

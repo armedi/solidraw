@@ -434,18 +434,20 @@ function flushBatch(reason: string) {
   // updated instead, so adding a row or editing a cell through a signal reaches
   // the canvas and creating a cell never leaves a stray shape behind.
   const inserted: SolidrawNode[] = [];
+  const dirtyOwners = new Set<SolidrawNode>();
   for (const node of insertedRaw) {
     if (isShapeNode(node)) { inserted.push(node); continue; }
     const owner = ownerNode(node);
-    if (owner && isShapeNode(owner)) propNodes.push(owner);
+    if (owner && isShapeNode(owner)) dirtyOwners.add(owner);
   }
   const removed: SolidrawNode[] = [];
   for (const node of removedRaw) {
     if (isShapeNode(node)) { removed.push(node); continue; }
     // trackStructural already redirected content removals to the atomic owner.
     const owner = ownerNode(node);
-    if (owner && isShapeNode(owner)) propNodes.push(owner);
+    if (owner && isShapeNode(owner)) dirtyOwners.add(owner);
   }
+  propNodes.push(...dirtyOwners);
 
   if (!removed.length && !inserted.length && !propNodes.length) return;
 
@@ -806,6 +808,7 @@ const runtime = createRenderer<SolidrawNode>({
   },
   replaceText(node: SolidrawNode, value: string) {
     node.props.text = value;
+    if (incrementalSyncPaused()) return;
     // A text node inside a table cell is content of the table, not a shape.
     const owner = ownerNode(node);
     if (owner && owner !== node && isShapeNode(owner)) {

@@ -9,7 +9,7 @@ import {
   printAst,
 } from "./jsx-locator.ts";
 import { literalText } from "./patch-jsx.ts";
-import { LAYOUT_TAGS } from "../shared/shapes.ts";
+import { isAtomicTag, LAYOUT_TAGS } from "../shared/shapes.ts";
 import { defaultPageFunction, findSceneRootPath, SCENE_ROOT_STABLE_ID, sceneRootJsxNode } from "./scene-root.ts";
 
 export type RemovedJsxElement = { text: string; parentStableId: string; index: number };
@@ -467,6 +467,7 @@ export function layoutSlotFingerprint(source: string): { slots: string; slotSet:
   const parsed = parseAst(source);
   if (parsed.error) return { slots: "", slotSet: "" };
   const slots: string[] = [];
+  const atomic = new Set([...LAYOUT_TAGS].filter((tag) => isAtomicTag(tag)));
   recast.types.visit(parsed.ast, {
     visitJSXElement(path) {
       for (const c of path.node.children ?? []) {
@@ -476,6 +477,10 @@ export function layoutSlotFingerprint(source: string): { slots: string; slotSet:
         const slice = source.slice(c.start, c.end).replace(/\s+/g, " ").trim();
         slots.push(slotHash(slice));
       }
+      // An atomic shape's content is not layout: a cell `<text>` is not a slot,
+      // so the visit stops here rather than descending into the table.
+      const name = path.node.openingElement.name;
+      if (t.isJSXIdentifier(name) && atomic.has(name.name)) return false;
       this.traverse(path);
     },
   });

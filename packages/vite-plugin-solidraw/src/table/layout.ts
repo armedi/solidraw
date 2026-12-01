@@ -66,6 +66,12 @@ export type CellBox = {
   y: number;
   w: number;
   h: number;
+  /**
+   * Index of this cell in its own row, or `undefined` for a synthetic cell that
+   * only pads a jagged row. Padding cells are drawn (so the border is
+   * rectangular) but never edited or written back.
+   */
+  cellIndex?: number;
 };
 
 export type TableLayout = {
@@ -85,18 +91,18 @@ export const TABLE_CELL_PADDING_Y = 12;
 export const TABLE_MIN_COLUMN_WIDTH = 48;
 export const TABLE_MAX_COLUMN_WIDTH = 280;
 
-/** Column widths for jagged rows (a cell spanning more columns fills the sum). */
-function normalizeRows(rows: TableCell[][]): TableCell[][] {
+type GridCell = { cell: TableCell; cellIndex?: number };
+
+/** Every row padded to the widest one; padding cells carry no source index. */
+function normalizeRows(rows: TableCell[][]): GridCell[][] {
   const columns = Math.max(0, ...rows.map((row) => row.reduce((n, cell) => n + cell.span, 0)));
   return rows.map((row) => {
+    const cells: GridCell[] = row.map((cell, cellIndex) => ({ cell, cellIndex }));
     const covered = row.reduce((n, cell) => n + cell.span, 0);
     const missing = Math.max(0, columns - covered);
-    if (missing === 0) return row;
-    return [...row, ...Array.from({ length: missing }, () => ({
-      richText: { type: "doc", content: [] },
-      span: 1,
-      header: false,
-    } as TableCell))];
+    const empty = { richText: { type: "doc", content: [] }, span: 1, header: false } as TableCell;
+    for (let i = 0; i < missing; i++) cells.push({ cell: empty });
+    return cells;
   });
 }
 
@@ -106,7 +112,7 @@ export function layoutTable(options: TableLayoutOptions): TableLayout {
   const minColumn = options.minColumnWidth ?? TABLE_MIN_COLUMN_WIDTH;
   const maxColumn = options.maxColumnWidth ?? TABLE_MAX_COLUMN_WIDTH;
   const rows = normalizeRows(options.rows);
-  const columnCount = Math.max(0, ...rows.map((row) => row.reduce((n, cell) => n + cell.span, 0)));
+  const columnCount = Math.max(0, ...rows.map((row) => row.reduce((n, { cell }) => n + cell.span, 0)));
 
   // Natural width of every column: the widest single-span cell, and for a
   // spanning cell, whatever it needs beyond the columns it already covers.
@@ -126,7 +132,7 @@ export function layoutTable(options: TableLayoutOptions): TableLayout {
 
   for (const row of rows) {
     let col = 0;
-    for (const cell of row) {
+    for (const { cell } of row) {
       if (cell.span === 1) {
         const size = measureCell(cell, null);
         // Soft wrap cap: a naturally sized column stops at `maxColumn` and the
@@ -140,7 +146,7 @@ export function layoutTable(options: TableLayoutOptions): TableLayout {
   // Spanning cells: grow the last covered column if the span needs more room.
   for (const row of rows) {
     let col = 0;
-    for (const cell of row) {
+    for (const { cell } of row) {
       if (cell.span > 1) {
         const size = measureCell(cell, null);
         const need = Math.min(maxColumn * cell.span, size.w + paddingX);
@@ -160,10 +166,8 @@ export function layoutTable(options: TableLayoutOptions): TableLayout {
     // Proportional distribution (HTML table-layout: auto), clamped to each
     // column's minimum, then the leftover redistributed so the total is exact.
     columns = natural.map((w, i) => Math.max(minWidths[i]!, (w / naturalTotal) * target));
-    let total = columns.reduce((a, b) => a + b, 0);
-    if (total > 0) columns = columns.map((w) => (w / total) * target);
     for (let pass = 0; pass < 4; pass++) {
-      total = columns.reduce((a, b) => a + b, 0);
+      const total = columns.reduce((a, b) => a + b, 0);
       const deficit = target - total;
       if (Math.abs(deficit) < 0.01) break;
       if (deficit > 0) {
@@ -193,7 +197,7 @@ export function layoutTable(options: TableLayoutOptions): TableLayout {
   for (const row of rows) {
     let height = 0;
     let col = 0;
-    for (const cell of row) {
+    for (const { cell } of row) {
       const cellWidth = columns.slice(col, col + cell.span).reduce((a, b) => a + b, 0);
       const size = measureCell(cell, Math.max(1, cellWidth - paddingX));
       // Empty cells keep one line of height, plus padding.
@@ -212,10 +216,10 @@ export function layoutTable(options: TableLayoutOptions): TableLayout {
   const cells: CellBox[] = [];
   rows.forEach((row, rowIndex) => {
     let col = 0;
-    for (const cell of row) {
+    for (const { cell, cellIndex } of row) {
       const cellWidth = columns.slice(col, col + cell.span).reduce((a, b) => a + b, 0);
       cells.push({
-        row: rowIndex, col, span: cell.span, cell,
+        row: rowIndex, col, span: cell.span, cell, cellIndex,
         x: columnOffsets[col]!, y: rowOffsets[rowIndex]!,
         w: cellWidth, h: rowHeights[rowIndex]!,
       });
