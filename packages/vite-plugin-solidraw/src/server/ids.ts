@@ -10,7 +10,7 @@
  * `{Name}.0`, `{Name}.0.1`, … so their ids stay stable when unrelated
  * components change.
  */
-import { LAYOUT_TAGS as ALL_LAYOUT_TAGS } from "../shared/shapes.ts";
+import { isAtomicTag, LAYOUT_TAGS as ALL_LAYOUT_TAGS } from "../shared/shapes.ts";
 
 export const LAYOUT_TAGS = ALL_LAYOUT_TAGS;
 /** Optional explicit override a user may write by hand; never auto-inserted. */
@@ -111,6 +111,8 @@ function collectComponentScopes(ast: AnyNode): Set<string> {
   const visitInScope = (node: AnyNode, scopeName: string) => {
     if (isLayoutElement(node)) {
       mark(scopeName);
+      // Atomic content (table cells, Mermaid source) is not layout elements.
+      if (isAtomicTag(jsxTagName(node) ?? "")) return;
       for (const c of childNodes(node)) visitInScope(c, scopeName);
       return;
     }
@@ -179,6 +181,8 @@ export function computeStructuralIds(ast: AnyNode): Array<{ node: AnyNode; id: s
       const id = own ?? formatScopedId(local, scopeName, defaultScope, multiComponentFile);
       if (!own) counter.n++;
       out.push({ node, id });
+      // Descendants of an atomic tag are content, not elements with ids.
+      if (isAtomicTag(jsxTagName(node) ?? "")) return;
       const inner = { n: 0 };
       for (const c of childNodes(node)) visitInScope(c, scopeName, id, inner);
       return;

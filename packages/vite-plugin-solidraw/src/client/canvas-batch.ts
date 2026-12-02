@@ -168,7 +168,7 @@ export class CanvasBatchWriter {
         for (const [handle, loc] of Object.entries(elements)) {
           const updated = loc.stableId === "__root__" ? loc : receipt.locators.get(loc.stableId);
           if (!updated) {
-            const referenced = batch.operations.some((op) => "target" in op && op.target === handle || "parent" in op && op.parent === handle || "children" in op && op.children.includes(handle) || op.method === "patchArrowTerminal" && typeof op.value !== "string" && op.value.ref === handle);
+            const referenced = batch.operations.some((op) => "target" in op && op.target === handle || "parent" in op && op.parent === handle || "children" in op && Array.isArray(op.children) && op.children.includes(handle) || op.method === "patchArrowTerminal" && typeof op.value !== "string" && op.value.ref === handle);
             if (referenced) return { ok: false, error: `Source edit refused: ${handle} no longer exists` };
             continue;
           }

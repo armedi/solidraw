@@ -147,6 +147,34 @@ export default function ArchitecturePage() {
 
 ## Authoring decisions
 
+### Tables
+
+`<table>` is **one** shape: move, rotate, resize, style and delete act on the
+whole grid. Rows are `<tr>` (bare, or inside `<thead>`/`<tbody>`), cells are
+`<th>`/`<td>` and take only `colSpan`. There is no `h`; the height follows the
+wrapped rows.
+
+```tsx
+<table x={40} y={40} w={420} labelColor="black" size="s">
+  <thead><tr><th>Endpoint</th><th colSpan={2}>Latency</th></tr></thead>
+  <tr><td>Auth</td><td><text textAlign="end" color="green">12ms</text></td></tr>
+  <tr><td><b>Search</b></td><td><text textAlign="end">30ms</text></td></tr>
+</table>
+```
+
+- **Bare or explicit cells.** `<td>Auth</td>` uses the table's `labelColor` /
+  `font` / `size`; `<td><text textAlign="end" color="green">12ms</text></td>`
+  overrides them for that cell. Alignment is `"start" | "middle" | "end"`.
+- **Width.** Omit `w` to size columns to content (capped at a wrap width); set
+  `w` to share that width across columns in proportion to their content.
+  Horizontal resize on canvas writes `w`; height stays automatic.
+- **Editing.** Double-click a literal cell to edit it with tldraw's text editor.
+  A plain edit rewrites the cell's children; adding formatting upgrades it to
+  `<text richText={…} />`. A cell produced by code (`<td>{row.name}</td>`,
+  `<For>`) is read-only on the canvas, while the table itself stays movable.
+- **No `rowSpan`, no per-cell `align`/`color`, no `h`.** Use `<text>` for cell
+  styling. `<th>` (and cells in `<thead>`) are bold with a tint of `color`.
+
 ### Native shapes or `<mermaid>`?
 
 - **`<mermaid>`** for graphs a layout engine should place: flowcharts, sequence,
@@ -183,6 +211,7 @@ edited on the canvas: the edit is refused and snaps back.
 | `image`, `video` | `image`, `video` | Media via `src` |
 | `bookmark`, `embed` | `bookmark`, `embed` | Via `url` |
 | `mermaid` | diagram | Source as text children or `code` |
+| `table` (`thead` `tbody` `tr` `th` `td`) | table | One shape; see below |
 
 Every shape accepts `x`, `y`, `rotation` (degrees), `opacity` (0–1), `isLocked`,
 `id`, and `ref`; box shapes also take `w` / `h`.

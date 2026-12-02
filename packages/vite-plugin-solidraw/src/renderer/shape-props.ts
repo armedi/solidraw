@@ -1,10 +1,11 @@
 /** Map Solid layout nodes ↔ tldraw shape records (props + meta). */
-import { b64Vecs, getIndices, type TLShape } from "tldraw";
+import { b64Vecs, getIndices, toRichText, type TLRichText, type TLShape } from "tldraw";
 import { MERMAID_DEFAULT_SIZE } from "../mermaid/diagram.ts";
 import { mermaidSourceOf } from "../mermaid/source.ts";
 import { plainTextFromRichText, richTextFromProp } from "../shared/rich-text.ts";
 import type { PlanEntry, SolidrawNode } from "./reconcile.ts";
 import { textOf } from "./reconcile.ts";
+import { tableCells, tableSignature } from "../table/model.ts";
 import { isEventHandlerProp } from "../shared/event-props.ts";
 import {
   ARROW_HEADS,
@@ -80,7 +81,10 @@ export function signature(entry: PlanEntry): string {
     if (isEventHandlerProp(k) || typeof v === "function") continue;
     props[k] = isSolidrawNode(v) ? `@ref:${nodeSourceKey(v)}` : v;
   }
-  return JSON.stringify([entry.node.type, entry.file, props, textOf(entry.node)]);
+  // A table's text lives in its cells, not in props/text children: two tables
+  // with equal attributes but different grids must not share an identity.
+  const extra = entry.node.type.toLowerCase() === "table" ? tableSignature(tableCells(entry.node)) : "";
+  return JSON.stringify([entry.node.type, entry.file, props, textOf(entry.node), extra]);
 }
 
 function nodeSourceKey(n: SolidrawNode): string {
@@ -188,6 +192,22 @@ export function shapeRecord(entry: PlanEntry, parentId: string, existing?: TLSha
   switch (type) {
     case "solidraw-mermaid":
       props = { source: mermaidSourceOf(n), w: Number(prev.w ?? MERMAID_DEFAULT_SIZE.w), h: Number(prev.h ?? MERMAID_DEFAULT_SIZE.h), fontReady: Boolean(prev.fontReady) };
+      break;
+    case "solidraw-table":
+      props = {
+        // A declared width is the source's `w`; `0` means content-sized and is
+        // never read from the previous record (the JSX owns that decision).
+        w: num(p.w ?? p.width, 0),
+        color: pickStyle(p.color, STYLE_COLORS, String(prev.color ?? "black")),
+        labelColor: pickStyle(p.labelColor, STYLE_COLORS, String(prev.labelColor ?? "black")),
+        fill: pickStyle(p.fill, STYLE_FILLS, String(prev.fill ?? "none")),
+        dash: pickStyle(p.dash ?? p.stroke, STYLE_DASHES, String(prev.dash ?? "solid")),
+        font: pickStyle(p.font, STYLE_FONTS, String(prev.font ?? "sans")),
+        size: pickStyle(p.size, STYLE_SIZES, String(prev.size ?? "s")),
+        rows: tableCells(n),
+        // Editing buffer only. A reconcile during an edit must not reset it.
+        richText: (prev.richText as TLRichText | undefined) ?? toRichText(""),
+      };
       break;
     case "geo":
       props = geoProps(n, prev);

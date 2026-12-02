@@ -17,7 +17,7 @@ import {
   type PatchProps,
   type SolidrawSource,
 } from "./design-bridge.ts";
-import { shapeToPatchProps, tagForNewShape } from "./shape-patch.ts";
+import { shapeToPatchProps, tableChildrenSource, tagForNewShape } from "./shape-patch.ts";
 import { CanvasBatch, CanvasBatchWriter, sourceOf } from "./canvas-batch.ts";
 import {
   adoptedSource,
@@ -75,11 +75,37 @@ const GEO_JSX_PROPS = new Set([
   "richText",
 ]);
 
+/**
+ * Table-level JSX props. Cells travel as separate `cell:<path>` keys and are
+ * routed to the cell patcher, never to the table element's attributes.
+ */
+const TABLE_JSX_PROPS = new Set([
+  "x",
+  "y",
+  "w",
+  "rotation",
+  "opacity",
+  "color",
+  "labelColor",
+  "fill",
+  "dash",
+  "font",
+  "size",
+  "isLocked",
+]);
+
 function filterPatchProps(shape: TLShape, changed: PatchProps, bound: boolean): PatchProps {
   if (shape.type === "solidraw-mermaid") {
     const out: PatchProps = {};
     for (const key of ["x", "y", "rotation", "opacity"] as const) {
       if (changed[key] !== undefined) out[key] = changed[key];
+    }
+    return out;
+  }
+  if (shape.type === "solidraw-table") {
+    const out: PatchProps = {};
+    for (const [k, v] of Object.entries(changed)) {
+      if (TABLE_JSX_PROPS.has(k) || k.startsWith("cell:")) out[k] = v;
     }
     return out;
   }
@@ -104,6 +130,12 @@ function filterPatchProps(shape: TLShape, changed: PatchProps, bound: boolean): 
 }
 
 function filterInsertProps(shape: TLShape, props: PatchProps): PatchProps {
+  if (shape.type === "solidraw-table") {
+    // A new table is inserted from its generated rows, not from cell keys.
+    const out: PatchProps = {};
+    for (const [k, v] of Object.entries(props)) if (k !== "rows" && !k.startsWith("cell:") && TABLE_JSX_PROPS.has(k)) out[k] = v;
+    return out;
+  }
   if (shape.type !== "geo" && shape.type !== "solidraw-rect") return props;
   const out: PatchProps = {};
   for (const [k, v] of Object.entries(props)) if (GEO_JSX_PROPS.has(k)) out[k] = v;
@@ -959,7 +991,10 @@ export function wireCanvasToCode(editor: Editor, entryFile: string | null) {
       const fromSource = new Map<string, Set<string>>();
       for (const intent of intents.values()) {
         if (!intent.source) continue;
-        const keys = new Set(Object.keys(intent.props).map((k) => k === "text" ? "richText" : k === "fontSize" ? "size" : k));
+        // A refused cell edit restores the table's `rows` (cells are rebuilt
+        // from source; there is no per-cell canvas prop to discard).
+        const keys = new Set(Object.keys(intent.props).map((k) =>
+          k === "text" ? "richText" : k === "fontSize" ? "size" : k.startsWith("cell:") ? "rows" : k));
         if (!keys.size) continue;
         const ids = new Set<string>([...byShape].filter(([, key]) => key === intent.key).map(([id]) => id));
         if (intent.shape) ids.add(intent.shape.id);
@@ -1184,6 +1219,9 @@ export function wireCanvasToCode(editor: Editor, entryFile: string | null) {
           bindInstance(intent, shape);
         }
         const props = filterInsertProps(shape, desiredProps(intent));
+        // A duplicated/pasted table carries its literal grid; the server turns
+        // it into child markup (raw JSX is never accepted from the client).
+        const tableRows = intent.tag === "table" ? tableChildrenSource((shape.props as { rows?: unknown }).rows) : undefined;
         if (!props.rotation) delete props.rotation;
         if (props.opacity === 1) delete props.opacity;
         if (intent.tag === "text" && !String(props.text ?? "").trim()) {
@@ -1210,7 +1248,10 @@ export function wireCanvasToCode(editor: Editor, entryFile: string | null) {
         intent.state = "inserted";
         intent.file = parent.source.file;
         const parentHandle = batch.source(parent.handle, parent.source);
-        batch.operation(intent.file, { method: "insertJsxChild", parent: parentHandle, tag: intent.tag, props, as: shape.id });
+        batch.operation(intent.file, {
+          method: "insertJsxChild", parent: parentHandle, tag: intent.tag, props, as: shape.id,
+          ...(tableRows ? { children: tableRows } : {}),
+        });
         insertedThisFlush.add(shape.id);
         insertApplied.push({ intent, handle: shape.id, file: intent.file });
         ackProps(intent, props, intent.props);

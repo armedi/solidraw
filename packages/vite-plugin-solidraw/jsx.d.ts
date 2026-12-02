@@ -227,6 +227,8 @@ type GeoProps = BoxProps & {
 type TextProps = LayoutCommon & {
   w?: number;
   text?: string;
+  /** Serialized rich text (tldraw doc JSON); what a formatted cell edit writes. */
+  richText?: unknown;
   color?: SolidrawStyleColor | string;
   fontSize?: "s" | "m" | "l" | "xl" | string;
   size?: "s" | "m" | "l" | "xl" | string;
@@ -330,6 +332,31 @@ export namespace JSX {
        * blocked with an explanation instead of being flattened.
        */
       mermaid: LayoutCommon & { code?: string; source?: string; children?: unknown };
+
+      /**
+       * A grid of cells rendered as one atomic shape. Rows are `<tr>` children
+       * of `<table>` (bare, or inside `<thead>`/`<tbody>`); cells are `<th>` /
+       * `<td>`. There is no `h`: the height always follows the wrapped rows.
+       *
+       * Cell text is `<text>` content. Write it bare (`<td>Auth</td>`) or
+       * explicitly (`<td><text textAlign="end">12ms</text></td>`); bare cells get
+       * the table's defaults and an explicit `<text>` overrides them per cell.
+       */
+      table: LayoutCommon & {
+        w?: number;
+        color?: SolidrawStyleColor | string;
+        labelColor?: SolidrawStyleColor | string;
+        fill?: "none" | "semi" | "solid" | "pattern" | "fill" | "lined-fill";
+        dash?: "draw" | "solid" | "dashed" | "dotted" | "none";
+        font?: "draw" | "sans" | "serif" | "mono";
+        size?: "s" | "m" | "l" | "xl";
+        children?: unknown;
+      };
+      thead: { children?: unknown };
+      tbody: { children?: unknown };
+      tr: { children?: unknown };
+      th: { colSpan?: number; children?: unknown };
+      td: { colSpan?: number; children?: unknown };
 
       /* Inline text tags: rendered into tldraw richText by the text/geo/note tags. */
       b: InlineTextProps;

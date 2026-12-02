@@ -9,6 +9,7 @@ import { commitSource, enqueue } from "./file-store.ts";
 import { patchJsxAttribute } from "./patch-jsx.ts";
 import { ensureRefOnElement, patchArrowTerminal } from "./ref-jsx.ts";
 import { deleteJsxElement, insertJsxChild, moveJsxToParent, reorderJsxChildrenByKeys, restoreJsxElement, unwrapJsxGroup, wrapJsxChildrenInGroup } from "./jsx-structure.ts";
+import { cellAtPath, hasDynamicChildren, patchTableCell, tableRows } from "./table-source.ts";
 import { sceneRootJsxNode, SCENE_ROOT_STABLE_ID } from "./scene-root.ts";
 import { recordedHistory, sourceRevision, type RecordedWrite } from "./source-revision.ts";
 
@@ -47,13 +48,40 @@ function locator(node: t.JSXElement, stableId: string): SourceLocator {
   return { stableId, line: node.loc!.start.line, column: node.loc!.start.column, tag: jsxTagName(node as never)! };
 }
 
+/**
+ * Reject inserted table markup that is not a literal `tr`/`th`/`td` grid. The
+ * CLI generates it, but the HTTP endpoint is callable by anything, and this
+ * markup is spliced into the user's file verbatim.
+ */
+function expectTableChildren(source: string) {
+  const parsed = parseAst(`const table = <table>${source}</table>;`);
+  if (parsed.error) throw Object.assign(new Error(`Inserted table markup does not parse: ${parsed.error}`), { locked: true });
+  const statement = (parsed.ast as t.File).program.body[0];
+  const table = (t.isVariableDeclaration(statement) ? statement.declarations[0]?.init : undefined) as t.JSXElement | undefined;
+  if (!t.isJSXElement(table)) throw Object.assign(new Error("Inserted table markup does not parse"), { locked: true });
+  const rows = tableRows(table) as Array<{ row: unknown; cells: unknown[] }>;
+  for (const row of rows) {
+    const rowElement = row.row as t.JSXElement;
+    if (!t.isJSXElement(rowElement) || !t.isJSXIdentifier(rowElement.openingElement.name) || rowElement.openingElement.name.name !== "tr") {
+      throw Object.assign(new Error("Inserted table markup may only contain literal rows"), { locked: true });
+    }
+    for (const cell of row.cells) {
+      const element = cell as t.JSXElement;
+      if (!t.isJSXElement(element)) throw Object.assign(new Error("Inserted table markup may only contain literal cells"), { locked: true });
+      const name = element.openingElement.name;
+      if (!t.isJSXIdentifier(name) || (name.name !== "th" && name.name !== "td")) throw Object.assign(new Error("Inserted table markup may only contain literal cells"), { locked: true });
+      if (hasDynamicChildren(element.children ?? [])) throw Object.assign(new Error("Inserted table markup must be literal"), { locked: true });
+    }
+  }
+}
+
 /** Handles an operation names; every other element in a batch is context. */
 function referencedHandles(batch: SourceBatch): Set<string> {
   const out = new Set<string>();
   for (const op of batch.operations) {
     if ("target" in op) out.add(op.target);
     if ("parent" in op) out.add(op.parent);
-    if ("children" in op) for (const c of op.children) out.add(c);
+    if ("children" in op && Array.isArray(op.children)) for (const c of op.children) out.add(c);
     if (op.method === "patchArrowTerminal" && typeof op.value !== "string") out.add(op.value.ref);
   }
   return out;
@@ -217,6 +245,19 @@ async function commitSourceBatch(fullPath: string, batch: SourceBatch, log: (mes
         for (const [prop, value] of Object.entries(omitEventHandlerProps(props))) {
           if (value == null) continue;
           const l = check(handle, "layout");
+          if (prop.startsWith("cell:")) {
+            // A table cell is addressed by its static path in the current
+            // revision; the table element itself is the batch target.
+            const tablePath = findJsxElementPath(current().ast, { stableId: l.stableId, line: l.line, column: l.column }) as { node: t.JSXElement } | null;
+            const table = tablePath?.node;
+            if (!table) throw Object.assign(new Error(`No table with id ${l.stableId}`), { locked: true });
+            const cell = cellAtPath(table, prop.slice(5));
+            const result = cell
+              ? patchTableCell(content, cell, String(value))
+              : { ok: false as const, error: `Cell ${prop.slice(5)} is not a literal cell in this table`, locked: true };
+            apply(result as never);
+            continue;
+          }
           apply(patchJsxAttribute(content, l.line, l.column, prop, value, l.stableId));
         }
       };
@@ -275,9 +316,17 @@ async function commitSourceBatch(fullPath: string, batch: SourceBatch, log: (mes
             patch(op.target, op.props); break;
           case "reorderJsxChildren":
             apply(reorderJsxChildrenByKeys(content, p!.line, p!.column, op.children.map((h) => check(h, "layout").stableId), p!.stableId)); break;
-          case "insertJsxChild":
+          case "insertJsxChild": {
             if (!LAYOUT_TAGS.has(op.tag)) throw new Error("Expected a layout tag to insert");
-            apply(insertJsxChild(content, p!.line, p!.column, op.tag, { ...omitEventHandlerProps(op.props), [marker]: identities.get(op.as)! }, p!.stableId)); break;
+            // `children` markup is accepted only for a table, and only when it
+            // is a literal grid: the client never gets to write arbitrary JSX.
+            if (op.children != null) {
+              if (op.tag !== "table") throw new Error("Only a table may be inserted with children");
+              expectTableChildren(op.children);
+            }
+            apply(insertJsxChild(content, p!.line, p!.column, op.tag, { ...omitEventHandlerProps(op.props), [marker]: identities.get(op.as)! }, p!.stableId, op.children));
+            break;
+          }
           case "restoreJsxElement": {
             // Mark the exact restored root before insertion; never guess it by
             // its content, position or a patcher's best-effort return locator.

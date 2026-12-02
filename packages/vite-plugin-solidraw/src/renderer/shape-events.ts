@@ -106,8 +106,13 @@ export class ShapePointerEvent implements SolidrawPointerEvent {
 }
 
 export function layoutChain(node: SolidrawNode): SolidrawNode[] {
+  // Content of an atomic shape (a table cell's text) belongs to the atomic
+  // shape: it is the innermost handler target, and events still bubble to
+  // enclosing frames and groups above it.
+  let start: SolidrawNode | null = node;
+  while (start && !shapeTypeForElement(start.type)) start = start.parent;
   const chain: SolidrawNode[] = [];
-  let cur: SolidrawNode | null = node;
+  let cur: SolidrawNode | null = start;
   while (cur) {
     if (shapeTypeForElement(cur.type)) chain.push(cur);
     cur = cur.parent;

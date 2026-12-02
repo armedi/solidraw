@@ -32,6 +32,7 @@ Convenience geo tags map to tldraw `geo` with a fixed `geo` kind; use `<geo geo=
 | `bookmark` | `bookmark` | `x y w h url rotation opacity` |
 | `embed` | `embed` | `x y w h url rotation opacity` |
 | `mermaid` | one Pele SVG diagram object | `x y rotation opacity isLocked`, source as children, `code`, or `source`; non-resizable |
+| `table` (+ `thead` `tbody` `tr` `th` `td`) | one table object | `x y w rotation opacity isLocked color labelColor fill dash font size`; cell text as children; **no `h`**; `colSpan` on `th`/`td` |
 
 Shared on all tags: `x`, `y`, `rotation` (full precision degrees in source), `opacity`, `isLocked`, optional `meta` (JSON primitives merged into shape meta, never overwriting SoliDraw keys), and Solid-style pointer handlers (below).
 
@@ -46,6 +47,27 @@ Shared on all tags: `x`, `y`, `rotation` (full precision degrees in source), `op
 The **runtime value** of `id` is used, so computed values and ids forwarded through a component (`<Card id="a" />` → `<frame id={props.id}>`) both work. It must be a non-empty string; anything else (missing, empty, non-string) means "no public id". Ids must be unique within a page when one is selected. The literal `id="*"` is reserved by the exporter's wildcard and cannot be selected on its own.
 
 `id` does not change the element's **canvas identity** (`data-solidraw-id` / `meta.solidrawKey` stay structural), never becomes a tldraw shape prop, and is never written back by canvas edits — move, resize and style edits leave it untouched.
+
+### Tables
+
+A `<table>` is **one** shape, like `<mermaid>`, so a move, rotate, resize, delete or style change acts on the whole grid. Rows are `<tr>` children of the table, either bare or inside an optional `<thead>`/`<tbody>`; cells are `<th>` / `<td>` and take only `colSpan`.
+
+```tsx
+<table x={40} y={40} w={420} color="blue" labelColor="black" fill="none" font="sans" size="s">
+  <thead><tr><th>Endpoint</th><th colSpan={2}>Latency</th></tr></thead>
+  <tbody>
+    <tr><td>Auth</td><td><text textAlign="end" color="green">12ms</text></td><td>OK</td></tr>
+    <tr><td><b>Search</b></td><td><text textAlign="end">30ms</text></td><td>Slow</td></tr>
+  </tbody>
+</table>
+```
+
+- **Cell text is rich text.** Write it bare (`<td>Auth</td>`, `<td><b>OK</b></td>`) or explicit (`<td><text textAlign="end" color="green">12ms</text></td>`). Bare cells use the table's `labelColor` / `font` / `size`; an explicit `<text>` overrides them for that cell. Alignment is always `"start" | "middle" | "end"`.
+- **Height is automatic.** There is no `h`: the table grows to fit its wrapped rows.
+- **Width.** Omit `w` and columns size to their content, capped at a soft wrap width. Set `w` (or drag the side handles on canvas) and columns share that width in proportion to their content, wrapping text; the height grows to match.
+- **Borders and headers.** Full outer and inner grid borders use `color`; `<th>` cells (and cells in `<thead>`) are bold with a subtle tint of `color`, in light and dark mode.
+- **Editing cells.** Double-click any literal cell to edit it with tldraw's own text editor. A plain edit rewrites the cell's JSX children; adding formatting upgrades the cell to `<text richText={…} />`. Explicit `<text>` cells patch that element. A cell produced by code (`<td>{row.name}</td>`, `<For>`) is read-only on the canvas: the edit is refused and the canvas restores, while the table itself stays movable and stylable if its own props are literal.
+- **No `rowSpan`, no per-cell `align` / `color` props, no `h`.** Use `<text>` for cell-level styling.
 
 ### Shape events
 

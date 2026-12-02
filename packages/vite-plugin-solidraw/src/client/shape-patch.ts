@@ -35,6 +35,38 @@ export function rotationDeg(rad: number) {
   return (rad * 180) / Math.PI;
 }
 
+/**
+ * Plain text of a cell's rich text, as the source of a bare `<td>` expects.
+ * Spans inside one paragraph are one line; only paragraphs are newline-joined
+ * (`plainTextFromRichText` joins every span, which would split bold runs).
+ */
+function plainCellText(richText: unknown): string {
+  const doc = richText as { content?: Array<{ content?: Array<{ text?: string }> }> } | null;
+  if (!doc || typeof doc !== "object") return "";
+  return (doc.content ?? []).map((block) => (block.content ?? []).map((span) => span.text ?? "").join("")).join("\n");
+}
+
+/**
+ * Table cells are written back as one scalar prop per cell, `cell:<path>`.
+ * Values are canonical rich-text JSON (a string), so the existing per-key
+ * intent diff, acknowledgement and refusal machinery works unchanged.
+ */
+function tableCellProps(rows: unknown): PatchProps {
+  const props: PatchProps = {};
+  if (!Array.isArray(rows)) return props;
+  let index = 0;
+  for (const row of rows) {
+    if (!Array.isArray(row)) continue;
+    for (const cell of row) {
+      const path = typeof cell?.path === "string" ? cell.path : undefined;
+      const value = JSON.stringify(cell?.richText ?? null);
+      props[`cell:${path ?? `~${index}`}`] = value;
+      index++;
+    }
+  }
+  return props;
+}
+
 export function shapeToPatchProps(shape: TLShape, editor?: Editor): PatchProps {
   const p = shape.props as Record<string, unknown>;
   const props: PatchProps = {
@@ -48,6 +80,13 @@ export function shapeToPatchProps(shape: TLShape, editor?: Editor): PatchProps {
   const type = shape.type === "solidraw-rect" ? "geo" : shape.type;
   if (type === "solidraw-mermaid") {
     props.code = String(p.source ?? "");
+  } else if (type === "solidraw-table") {
+    for (const k of ["color", "labelColor", "fill", "dash", "font", "size"]) {
+      if (typeof p[k] === "string") props[k] = p[k] as string;
+    }
+    // An auto-sized table has no `w` in source; only a declared width is written.
+    if (Number(p.w) > 0) props.w = round2(Number(p.w));
+    Object.assign(props, tableCellProps(p.rows));
   } else if (type === "geo") {
     props.w = round2(Number(p.w));
     props.h = round2(Number(p.h));
@@ -192,4 +231,32 @@ export function tagForNewShape(shape: TLShape): string | null {
     if ((GEO_KINDS as readonly string[]).includes(geo)) return tagFromTldrawShape("geo", { geo }) ?? "geo";
   }
   return null;
+}
+
+/**
+ * A duplicated table becomes literal JSX children. Byte-for-byte JSX text is
+ * only safe for plain words; anything else is written as a `{"…"}` expression,
+ * so a `<`, `&`, quote or newline in a cell can never become markup. Cells that
+ * came from code have no path and are dropped: a copy contains literal content
+ * only.
+ */
+export function tableChildrenSource(rows: unknown): string | undefined {
+  if (!Array.isArray(rows)) return undefined;
+  const body: string[] = [];
+  for (const row of rows) {
+    if (!Array.isArray(row)) continue;
+    const cells: string[] = [];
+    for (const cell of row) {
+      if (!cell || typeof cell.path !== "string") continue;
+      const span = Number(cell.span);
+      const attrs = Number.isFinite(span) && span > 1 ? ` colSpan={${Math.floor(span)}}` : "";
+      const tag = cell.header ? "th" : "td";
+      const text = plainCellText(cell.richText);
+      const value = /^[\p{L}\p{N} .,;:!?'()\-_/]+$/u.test(text) ? text : `{${JSON.stringify(text)}}`;
+      cells.push(`<${tag}${attrs}>${value}</${tag}>`);
+    }
+    // A row whose every cell is dynamic has nothing literal to copy.
+    if (cells.length) body.push(`<tr>${cells.join("")}</tr>`);
+  }
+  return body.length ? body.join("") : undefined;
 }

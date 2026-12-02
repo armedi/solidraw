@@ -9,7 +9,7 @@ import {
   printAst,
 } from "./jsx-locator.ts";
 import { literalText } from "./patch-jsx.ts";
-import { LAYOUT_TAGS } from "../shared/shapes.ts";
+import { isAtomicTag, LAYOUT_TAGS } from "../shared/shapes.ts";
 import { defaultPageFunction, findSceneRootPath, SCENE_ROOT_STABLE_ID, sceneRootJsxNode } from "./scene-root.ts";
 
 export type RemovedJsxElement = { text: string; parentStableId: string; index: number };
@@ -77,6 +77,7 @@ function insertIntoJsxContainer(
   container,
   tag: string,
   props: Record<string, string | number | boolean>,
+  children?: string,
 ) {
   if (hasComputedChildren(container.children)) {
     return { ok: false as const, error: "Parent children are computed — insert locked", locked: true };
@@ -84,7 +85,9 @@ function insertIntoJsxContainer(
   const attrs = Object.entries(props)
     .filter(([, v]) => v !== undefined)
     .map(([name, v]) => `${name}=${literalText(name, v, true)}`);
-  const el = `<${tag}${attrs.length ? " " + attrs.join(" ") : ""} />`;
+  const open = `<${tag}${attrs.length ? " " + attrs.join(" ") : ""}`;
+  // `children` is server-generated literal markup (a duplicated table's rows).
+  const el = children ? `${open}>${children}</${tag}>` : `${open} />`;
 
   let anchorStart: number;
   let parentIndent: string;
@@ -228,6 +231,7 @@ export function insertJsxChild(
   tag: string,
   props: Record<string, string | number | boolean>,
   parentStableId?: string,
+  children?: string,
 ): StructureResult {
   let parsed = parseAst(source);
   if (parsed.error) return { ok: false, error: parsed.error };
@@ -254,7 +258,7 @@ export function insertJsxChild(
     container = parentPath.node;
   }
 
-  const inserted = insertIntoJsxContainer(source, container, tag, props);
+  const inserted = insertIntoJsxContainer(source, container, tag, props, children);
   if (!inserted.ok) return inserted;
   let content = inserted.content;
 
@@ -463,6 +467,7 @@ export function layoutSlotFingerprint(source: string): { slots: string; slotSet:
   const parsed = parseAst(source);
   if (parsed.error) return { slots: "", slotSet: "" };
   const slots: string[] = [];
+  const atomic = new Set([...LAYOUT_TAGS].filter((tag) => isAtomicTag(tag)));
   recast.types.visit(parsed.ast, {
     visitJSXElement(path) {
       for (const c of path.node.children ?? []) {
@@ -472,6 +477,10 @@ export function layoutSlotFingerprint(source: string): { slots: string; slotSet:
         const slice = source.slice(c.start, c.end).replace(/\s+/g, " ").trim();
         slots.push(slotHash(slice));
       }
+      // An atomic shape's content is not layout: a cell `<text>` is not a slot,
+      // so the visit stops here rather than descending into the table.
+      const name = path.node.openingElement.name;
+      if (t.isJSXIdentifier(name) && atomic.has(name.name)) return false;
       this.traverse(path);
     },
   });

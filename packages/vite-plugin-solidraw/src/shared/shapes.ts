@@ -1,13 +1,7 @@
 /**
  * JSX tag ↔ native tldraw shape mapping shared by renderer, canvas sync, ids, and AST tools.
  */
-import type {
-  TLDefaultColorStyle,
-  TLDefaultDashStyle,
-  TLDefaultFillStyle,
-  TLDefaultSizeStyle,
-  TLShape,
-} from "tldraw";
+import type { TLDefaultColorStyle, TLDefaultDashStyle, TLDefaultFillStyle, TLDefaultFontStyle, TLDefaultSizeStyle, TLRichText, TLShape } from "tldraw";
 
 /** Stored props of the `<mermaid>` diagram shape. */
 export type MermaidShapeProps = {
@@ -28,15 +22,65 @@ export type SolidrawRectShapeProps = {
   size: TLDefaultSizeStyle;
 };
 
+/**
+ * One table cell, already normalized from JSX (`<td>Hi</td>` and
+ * `<td><text>Hi</text></td>` both arrive as rich text).
+ *
+ * Style fields are present only when the cell's own `<text>` sets them; an
+ * absent field means "use the table's `labelColor` / `font` / `size`". Keeping
+ * them absent (never `undefined`) matters: shape props are compared as JSON and
+ * validated as a closed object.
+ */
+export type TableCell = {
+  richText: TLRichText;
+  /** `colSpan`, clamped to >= 1 by the renderer. */
+  span: number;
+  /** `<th>`, or any cell inside `<thead>`. */
+  header: boolean;
+  /**
+   * Static source path `row.column` used to address the cell for writeback.
+   * Absent when the cell is produced by code (dynamic, therefore read-only).
+   */
+  path?: string;
+  /** The cell had no explicit `<text>`; source writeback rewrites its children. */
+  bare?: boolean;
+  color?: TLDefaultColorStyle;
+  font?: TLDefaultFontStyle;
+  size?: TLDefaultSizeStyle;
+  textAlign?: "start" | "middle" | "end";
+  scale?: number;
+};
+
+/** Stored props of the `<table>` shape. */
+export type TableShapeProps = {
+  /** Declared total width; `0` means "size to content". */
+  w: number;
+  color: TLDefaultColorStyle;
+  labelColor: TLDefaultColorStyle;
+  fill: TLDefaultFillStyle;
+  dash: TLDefaultDashStyle;
+  font: TLDefaultFontStyle;
+  size: TLDefaultSizeStyle;
+  rows: TableCell[][];
+  /**
+   * Editing buffer only: while a cell is being edited tldraw writes this (see
+   * `RichTextLabel`), and `onEditEnd` folds it into the active cell. Empty when
+   * no cell is being edited. It is never written back to source.
+   */
+  richText: TLRichText;
+};
+
 declare module "tldraw" {
   export interface TLGlobalShapePropsMap {
     "solidraw-mermaid": MermaidShapeProps;
     "solidraw-rect": SolidrawRectShapeProps;
+    "solidraw-table": TableShapeProps;
   }
 }
 
 export type MermaidShape = TLShape<"solidraw-mermaid">;
 export type SolidrawRectShape = TLShape<"solidraw-rect">;
+export type TableShape = TLShape<"solidraw-table">;
 
 /** Native tldraw geo kinds (GeoShapeGeoStyle). */
 export const GEO_KINDS = [
@@ -105,7 +149,28 @@ export const LAYOUT_TAGS = new Set([
   "bookmark",
   "embed",
   "mermaid",
+  "table",
 ]);
+
+/**
+ * Tags rendered as one atomic tldraw shape whose JSX children are *content*,
+ * not separate shapes. They take a structural id and a slot like any other
+ * layout element, but nothing inside them is a layout element: the renderer
+ * does not descend, structural ids are not minted for descendants, and a cell's
+ * `<text>` is never a slot for reorder/group/insert.
+ */
+export const ATOMIC_TAGS = new Set(["mermaid", "table"]);
+
+export function isAtomicTag(tag: string): boolean {
+  return ATOMIC_TAGS.has(tag.toLowerCase());
+}
+
+/** `<table>` structure tags. Content of a table; never layout elements themselves. */
+export const TABLE_STRUCTURE_TAGS = new Set(["thead", "tbody", "tr", "th", "td"]);
+
+export function isTableStructureTag(tag: string): boolean {
+  return TABLE_STRUCTURE_TAGS.has(tag.toLowerCase());
+}
 
 /** Shapes that may wrap layout children in JSX (tldraw parent containers). */
 export const CONTAINER_TAGS = new Set(["frame", "group"]);
@@ -141,6 +206,7 @@ export function tagToTldrawType(tag: string): string | null {
     return t;
   }
   if (t === "mermaid") return "solidraw-mermaid";
+  if (t === "table") return "solidraw-table";
   return null;
 }
 
@@ -155,6 +221,7 @@ export function tagFromTldrawShape(type: string, props?: Record<string, unknown>
   }
   if (type === "solidraw-rect") return "rect"; // legacy shapes on canvas
   if (type === "solidraw-mermaid") return "mermaid";
+  if (type === "solidraw-table") return "table";
   if (LAYOUT_TAGS.has(type)) return type;
   return null;
 }
@@ -179,6 +246,7 @@ export const STYLE_FILLS = ["none", "semi", "solid", "pattern", "fill", "lined-f
 export const STYLE_DASHES = ["draw", "solid", "dashed", "dotted", "none"] as const;
 export const STYLE_SIZES = ["s", "m", "l", "xl"] as const;
 export const STYLE_FONTS = ["draw", "sans", "serif", "mono"] as const;
+
 export const STYLE_ALIGNS = ["start", "middle", "end", "start-legacy", "end-legacy", "middle-legacy"] as const;
 export const STYLE_VERTICAL_ALIGNS = ["start", "middle", "end"] as const;
 export const STYLE_TEXT_ALIGNS = ["start", "middle", "end", "start-legacy", "end-legacy"] as const;
