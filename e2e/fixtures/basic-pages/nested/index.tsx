@@ -5,7 +5,7 @@ import Badge from "../../../../examples/basic/components/Badge";
 export default function NestedPage() {
   return (
     <frame name="Nested" w={480} h={320}>
-      <text x={32} y={48} text="Nested page folder" />
+      <text x={32} y={48}>Nested page folder</text>
       <Badge />
     </frame>
   );

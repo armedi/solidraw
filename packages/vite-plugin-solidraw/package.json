@@ -45,7 +45,7 @@
     "build:watch": "node build.mjs --watch",
     "prepare": "node build.mjs",
     "prepack": "node build.mjs",
-    "typecheck": "tsc --noEmit -p tsconfig.json"
+    "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.parity.json"
   },
   "peerDependencies": {
     "solid-js": "^2.0.3",
@@ -63,6 +63,7 @@
     "@solidjs/vite-plugin": "3.0.1",
     "@solidjs/web": "^2.0.3",
     "@tldraw/editor": "5.6.2",
+    "@tldraw/tlschema": "5.6.2",
     "magic-string": "^0.30.17",
     "pele": "^1.13.0",
     "react": "^18.3.1",

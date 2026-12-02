@@ -25,7 +25,20 @@ export type ParentRef =
 
 export type TerminalDesire =
   | { kind: "point"; x: number; y: number }
-  | { kind: "target"; ref: ShapeRef };
+  | {
+      kind: "target";
+      ref: ShapeRef;
+      /** Non-default TLArrowBindingProps for this terminal. */
+      binding?: ArrowBindingValues;
+    };
+
+/** The TLArrowBindingProps subset SoliDraw carries through JSX. */
+export type ArrowBindingValues = {
+  normalizedAnchor: { x: number; y: number };
+  isExact: boolean;
+  isPrecise: boolean;
+  snap: string;
+};
 
 export type Change<T> = Readonly<{ value: T; seq: number }>;
 export type PropChanges = Record<string, Change<PatchProps[string]>>;
@@ -69,8 +82,15 @@ export function sameParent(a: ParentRef, b: ParentRef): boolean {
 export function sameTerminal(a: TerminalDesire | undefined, b: TerminalDesire | undefined): boolean {
   if (!a || !b) return a === b;
   if (a.kind === "point" && b.kind === "point") return a.x === b.x && a.y === b.y;
-  if (a.kind === "target" && b.kind === "target") return a.ref.key === b.ref.key;
+  if (a.kind === "target" && b.kind === "target") {
+    return a.ref.key === b.ref.key && JSON.stringify(a.binding ?? null) === JSON.stringify(b.binding ?? null);
+  }
   return false;
+}
+
+/** Retarget a terminal without dropping its binding props. */
+export function redirectTerminalDesire(desire: TerminalDesire, oldKey: string, replacement: ShapeRef): TerminalDesire {
+  return desire.kind === "target" && desire.ref.key === oldKey ? { ...desire, ref: replacement } : desire;
 }
 
 /** A page-parent source from a locator that may not carry a key yet. */

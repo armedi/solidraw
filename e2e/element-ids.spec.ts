@@ -16,7 +16,7 @@ const page = (jsx: string) => `/** @solidraw-page-id solidraw-e2e000000000004 */
 export const name = "Diagrams";
 import { createSignal } from "solid-js";
 function Card(props: { id: string }) {
-  return <frame x={400} y={40} w={220} h={140} id={props.id}><text x={12} y={12} text="card" /></frame>;
+  return <frame x={400} y={40} w={220} h={140} id={props.id}><text x={12} y={12}>card</text></frame>;
 }
 export default function DiagramsPage() {
   const [name] = createSignal("signal-id");
@@ -33,7 +33,7 @@ const ELEMENTS = `
       <Card id="card-a" />
       <rect x={40} y={200} w={120} h={80} id="" />
       <rect x={40} y={320} w={120} h={80} id={42} />
-      <text x={40} y={440} text="signalled" id={name()} />
+      <text x={40} y={440} id={name()}>signalled</text>
 `;
 
 /** Every shape's public id and shape props, keyed by structural key. */

@@ -19,7 +19,7 @@ const nodes: ConvertedNode[] = [
   { tag: "rect", props: { x: 1.234, y: -2, w: 30, h: 20, color: "black" } },
   { tag: "group", props: { x: 40, opacity: 0.5 }, children: [
     { tag: "line", props: { points: [{ x: 0, y: 0 }, { x: 10.126, y: 20 }] } },
-    { tag: "text", props: { text: 'Native "label"\n<&gt;>', richText: { type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: "Label" }] }] } } },
+    { tag: "text", props: {}, text: 'Native "label"\n<&gt;>' },
   ] },
 ];
 const read = () => readFileSync(full, "utf8");
@@ -65,11 +65,11 @@ describe("Mermaid eligibility", () => {
 
   test.each([
     ["dynamic-source", `<mermaid code="graph TD; A-->B">{source}</mermaid>`],
-    ["dynamic-source", `<mermaid code="graph TD; A-->B"><text text="not source" /></mermaid>`],
+    ["dynamic-source", `<mermaid code="graph TD; A-->B"><text>not source</text></mermaid>`],
     ["dynamic-source", `<mermaid>{source}</mermaid>`],
     ["dynamic-source", `<mermaid code={getSource()} />`],
     ["dynamic-source", `<mermaid>{\`graph TD; A[${"${label}"}]\`}</mermaid>`],
-    ["dynamic-source", `<mermaid><text text="not source" /></mermaid>`],
+    ["dynamic-source", `<mermaid><text>not source</text></mermaid>`],
     ["dynamic-source", `<mermaid children={getSource()} />`],
     ["spread-props", `<mermaid {...props} code="graph TD; A-->B" />`],
     ["not-single-instance", `<For each={items}>{() => ${tag}}</For>`],

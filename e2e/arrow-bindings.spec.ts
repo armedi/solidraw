@@ -17,11 +17,11 @@ export default function DiagramsPage() {
     <group x={300} y={160} rotation={${rotation}} opacity={${opacity}}>
       <group x={0} y={0}>
         <geo x={20} y={10} w={140} h={70} />
-        <text x={20} y={110} text="One" />
+        <text x={20} y={110}>One</text>
       </group>
       <group x={0} y={200}>
         <geo x={20} y={0} w={140} h={70} />
-        <text x={20} y={100} text="Two" />
+        <text x={20} y={100}>Two</text>
       </group>
       <arrow name="A" x={260} y={40} start={{ x: 0, y: 0 }} end={{ x: 120, y: 0 }} />
 ${two ? '      <arrow name="B" x={260} y={120} start={{ x: 0, y: 0 }} end={{ x: 120, y: 0 }} />\n' : ""}      <line x={260} y={220} points={[{ x: 0, y: 0 }, { x: 70, y: 50 }, { x: 140, y: 0 }]} />
@@ -107,7 +107,7 @@ async function arrows(page: Page) {
   });
 }
 const boundTerminals = (live: { bindings: unknown[] }[]) => live.reduce((n, a) => n + a.bindings.length, 0);
-const sourceBoundTerminals = (source: string) => (source.match(/<arrow\b[^>]*>/g) ?? []).reduce((n, a) => n + (a.match(/\b(?:start|end)=\{\w+\}/g) ?? []).length, 0);
+const sourceBoundTerminals = (source: string) => (source.match(/<arrow\b[^>]*>/g) ?? []).reduce((n, a) => n + (a.match(/\b(?:start|end)=\{(?:\w+|\{ to: )/g) ?? []).length, 0);
 async function count(page: Page) { return page.evaluate(() => (window as any).__solidrawEditor.getCurrentPageShapes().length); }
 async function idle(page: Page) { await expectEditorSyncIdle(page, { timeout: 25_000, ms: 300 }); }
 async function dragShape(page: Page, key: string, dx: number) {
@@ -133,7 +133,7 @@ for (const [rotation, opacity] of [[30, 0.6]]) {
     await expect.poll(() => count(page)).toBe(9);
     const initial = (await arrows(page))[0];
     await bind(page, "A", "end", K("0.1.0"));
-    await expect.poll(() => read(FILE)).toMatch(/<arrow[^>]*end=\{geo0_1_0\}/);
+    await expect.poll(() => read(FILE)).toMatch(/<arrow[^>]*end=\{(?:geo0_1_0|\{ to: geo0_1_0,)/);
     await idle(page);
     const attached = read(FILE);
     expect(attached).toContain(`<geo x={20} y={0} w={140} h={70} ref={geo0_1_0} />`);
@@ -166,20 +166,20 @@ for (const [rotation, opacity] of [[30, 0.6]]) {
     const a = await shapeId(page, "A"), b = await shapeId(page, "B");
     hmr.hold();
     await bind(page, a, "start", K("0.0.0"));
-    await expect.poll(() => read(FILE)).toMatch(/<arrow name="A"[^>]*start=\{geo0_0_0\}/);
+    await expect.poll(() => read(FILE)).toMatch(/<arrow name="A"[^>]*start=\{(?:geo0_0_0|\{ to: geo0_0_0,)/);
     const conflict = conflictResponse(page);
     await bind(page, b, "end", K("0.1.0"));
     await conflict;
     hmr.release();
-    await expect.poll(() => read(FILE), { timeout: 15_000 }).toMatch(/<arrow name="B"[^>]*end=\{geo0_1_0\}/);
+    await expect.poll(() => read(FILE), { timeout: 15_000 }).toMatch(/<arrow name="B"[^>]*end=\{(?:geo0_1_0|\{ to: geo0_1_0,)/);
     await idle(page);
     hmr.hold();
     await bind(page, a, "end", K("0.1.0"));
-    await expect.poll(() => read(FILE)).toMatch(/<arrow name="A"[^>]*start=\{geo0_0_0\} end=\{geo0_1_0\}/);
+    await expect.poll(() => read(FILE)).toMatch(/<arrow name="A"[^>]*start=\{(?:geo0_0_0|\{ to: geo0_0_0,)[^>]*?end=\{(?:geo0_1_0|\{ to: geo0_1_0,)/);
     const conflict2 = conflictResponse(page);
     await bind(page, b, "start", K("0.0.0"));
     await conflict2; hmr.release();
-    await expect.poll(() => read(FILE), { timeout: 15_000 }).toMatch(/<arrow name="B"[^>]*start=\{geo0_0_0\} end=\{geo0_1_0\}/);
+    await expect.poll(() => read(FILE), { timeout: 15_000 }).toMatch(/<arrow name="B"[^>]*start=\{(?:geo0_0_0|\{ to: geo0_0_0,)[^>]*?end=\{(?:geo0_1_0|\{ to: geo0_1_0,)/);
     await idle(page);
     const live = await arrows(page);
     expect(live).toHaveLength(2); expect(await count(page)).toBe(10);
@@ -303,7 +303,7 @@ test("a computed-prop refusal rolls back all shapes in the file and restores the
 // that the two agree would pass a no-op undo that left the binding in place.
 test("Undo after attach removes the binding, and undo after detach restores it", async ({ page }) => {
   save(FILE, fixture()); await openEditor(page, { pageName: "Diagrams" });
-  await bind(page, "A", "end", K("0.1.0")); await expect.poll(() => read(FILE)).toContain("end={geo0_1_0}"); await idle(page);
+  await bind(page, "A", "end", K("0.1.0")); await expect.poll(() => read(FILE)).toMatch(/end=\{(?:geo0_1_0|\{ to: geo0_1_0,)/); await idle(page);
   await focusTldrawApplication(page); await page.keyboard.press("Control+z"); await page.waitForTimeout(2000);
   await expect.poll(() => page.evaluate(() => !(window as any).__solidrawCanvasSyncFlushing?.() && (window as any).__solidrawEditor?.getCurrentPage().name === "Diagrams").catch(() => false), { timeout: 20_000 }).toBe(true); await idle(page);
   expect(read(FILE)).toMatch(/<arrow[^>]*end=\{\{ x:/);
@@ -312,12 +312,68 @@ test("Undo after attach removes the binding, and undo after detach restores it",
   expect((await arrows(page)).length).toBe((read(FILE).match(/<arrow\b/g) ?? []).length);
 
   save(FILE, fixture()); await reloadEditor(page, { pageName: "Diagrams" });
-  await bind(page, "A", "end", K("0.1.0")); await expect.poll(() => read(FILE)).toContain("end={geo0_1_0}"); await idle(page);
+  await bind(page, "A", "end", K("0.1.0")); await expect.poll(() => read(FILE)).toMatch(/end=\{(?:geo0_1_0|\{ to: geo0_1_0,)/); await idle(page);
   await detach(page, "A"); await expect.poll(() => read(FILE)).toMatch(/<arrow[^>]*end=\{\{ x:/); await idle(page);
   await focusTldrawApplication(page); await page.keyboard.press("Control+z"); await page.waitForTimeout(2000);
   await expect.poll(() => page.evaluate(() => !(window as any).__solidrawCanvasSyncFlushing?.() && (window as any).__solidrawEditor?.getCurrentPage().name === "Diagrams").catch(() => false), { timeout: 20_000 }).toBe(true); await idle(page);
-  expect(read(FILE)).toMatch(/<arrow[^>]*end=\{geo0_1_0\}/);
+  expect(read(FILE)).toMatch(/<arrow[^>]*end=\{(?:geo0_1_0|\{ to: geo0_1_0,)/);
   expect(sourceBoundTerminals(read(FILE))).toBe(1);
   expect(boundTerminals(await arrows(page))).toBe(1);
   expect((await arrows(page)).length).toBe((read(FILE).match(/<arrow\b/g) ?? []).length);
+});
+
+test("canvas binding props round-trip as an object terminal and defaults collapse to a bare ref", async ({ page }) => {
+  save(FILE, fixture()); await openEditor(page, { pageName: "Diagrams" });
+  const a = await shapeId(page, "A");
+  await bind(page, a, "end", K("0.1.0"));
+  await expect.poll(() => read(FILE)).toMatch(/end=\{(?:geo0_1_0|\{ to: geo0_1_0,)/);
+  await idle(page);
+
+  // A binding prop change (the same call an anchor drag or the elbow snap makes).
+  const update = (props: Record<string, unknown>) => page.evaluate(({ a, props }) => {
+    const ed = (window as any).__solidrawEditor;
+    const binding = ed.getBindingsFromShape(a, "arrow").find((b: any) => b.props.terminal === "end");
+    ed.updateBinding({ ...binding, props: { ...binding.props, ...props } });
+  }, { a, props });
+  await update({ normalizedAnchor: { x: 0.25, y: 0.5 }, isPrecise: true, isExact: true, snap: "edge" });
+  await expect.poll(() => read(FILE)).toMatch(/end=\{\{ to: geo0_1_0, normalizedAnchor: \{ x: 0.25, y: 0.5 \}, isExact: true, isPrecise: true, snap: "edge" \}\}/);
+  await idle(page);
+
+  // A reload must read the non-default props back from source, not just the ref.
+  const bindingProps = () => page.evaluate(() => {
+    const ed = (window as any).__solidrawEditor;
+    const arrow = ed.getCurrentPageShapes().find((s: any) => s.type === "arrow");
+    const b = ed.getBindingsFromShape(arrow.id, "arrow").find((x: any) => x.props.terminal === "end");
+    return { ...b.props };
+  });
+  await reloadEditor(page, { pageName: "Diagrams" });
+  expect(await bindingProps()).toMatchObject({
+    terminal: "end",
+    normalizedAnchor: { x: 0.25, y: 0.5 },
+    isExact: true,
+    isPrecise: true,
+    snap: "edge",
+  });
+
+  const afterReload = await shapeId(page, "A");
+  await page.evaluate(({ a, props }) => {
+    const ed = (window as any).__solidrawEditor;
+    const binding = ed.getBindingsFromShape(a, "arrow").find((b: any) => b.props.terminal === "end");
+    ed.updateBinding({ ...binding, props: { ...binding.props, ...props } });
+  }, { a: afterReload, props: { normalizedAnchor: { x: 0.5, y: 0.5 }, isPrecise: false, isExact: false, snap: "none" } });
+  await expect.poll(() => read(FILE)).toMatch(/<arrow name="A"[^>]*end=\{geo0_1_0\}/);
+  await idle(page);
+
+  await reloadEditor(page, { pageName: "Diagrams" });
+  // Defaults were never written, so default props are restored after reload.
+  expect(await bindingProps()).toMatchObject({
+    terminal: "end",
+    normalizedAnchor: { x: 0.5, y: 0.5 },
+    isExact: false,
+    isPrecise: false,
+    snap: "none",
+  });
+  const live = await arrows(page);
+  expect(live).toHaveLength(1);
+  expect(live[0]!.bindings).toEqual([{ terminal: "end", target: K("0.1.0") }]);
 });

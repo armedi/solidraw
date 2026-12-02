@@ -59,12 +59,12 @@ test("ungroup at scene root preserves all native children, page transforms, opac
       <diamond name="diamond" x={20} y={0} w={20} h={10} />
       <line name="line" points={[{x: -5, y: 1}, {x: 15, y: 3}]} />
       <arrow name="arrow" start={{x: -5, y: 1}} end={{x: 15, y: 3}} />
-      <text name="text" x={30} y={40} text="Hello" />
+      <text name="text" x={30} y={40}>Hello</text>
       <draw name="draw" segments={[{type: "free", points: [{x: 2, y: 3}, {x: 4, y: 5}]}]} />
       <ellipse name="ellipse" x={5} y={10} />
       <group name="nested" x={50} y={60} rotation={20} opacity={0.25}>
         <rect name="innerA" x={3} y={4} />
-        <text name="innerB" x={5} y={6} text="Inner" />
+        <text name="innerB" x={5} y={6}>Inner</text>
       </group>
     </group>
   </>`);
@@ -105,7 +105,7 @@ test("wrap, reorder and unwrap use the complete native layout vocabulary at the 
 });
 
 test.each(["__root__", "0"])("delete returns exact text and restore puts it back at layout slot under %s", async (parentStableId) => {
-  const element = `<group x={10} y={20}>\n  <line points={[{x:0,y:0},{x:20,y:10}]} />\n  <text text={'keep this formatting'} />\n</group>`;
+  const element = `<group x={10} y={20}>\n  <line points={[{x:0,y:0},{x:20,y:10}]} />\n  <text>keep this formatting</text>\n</group>`;
   setup(parentStableId === "__root__" ? `<><rect /><Badge />${element}<ellipse /></>` : `<frame><rect /><Badge />${element}<ellipse /></frame>`);
   const stableId = parentStableId === "__root__" ? "1" : "0.1";
   const deleted = success(await api.deleteJsxElement(context(), { file, stableId }));

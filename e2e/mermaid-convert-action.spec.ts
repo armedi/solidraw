@@ -48,7 +48,7 @@ export default function Diagrams() {
   let diagramRef;
   const [clicks, setClicks] = createSignal(0);
   return (<>${jsx}
-    <text x={0} y={620} w={520} text={\`Clicks \${clicks()}\`} />
+    <text x={0} y={620} w={520}>{\`Clicks \${clicks()}\`}</text>
   </>);
 }
 `;
@@ -59,9 +59,9 @@ const COMPLEX_SOURCE = `flowchart LR
   B -->|yes| C((Gamma))`;
 
 const COMPLEX_JSX = `
-  <rect x={0} y={0} w={240} h={120} color="red" fill="solid" text="Above" />
+  <rect x={0} y={0} w={240} h={120} color="red" fill="solid">Above</rect>
   <mermaid x={40} y={240} rotation={15} opacity={0.7} ref={diagramRef} onClick={() => setClicks((n) => n + 1)}>{\`${COMPLEX_SOURCE}\`}</mermaid>
-  <rect x={0} y={760} w={240} h={120} color="blue" fill="solid" text="Below" />`;
+  <rect x={0} y={760} w={240} h={120} color="blue" fill="solid">Below</rect>`;
 
 const SIMPLE_SOURCE = `flowchart LR
   A[One] --> B[Two]`;
@@ -392,7 +392,7 @@ async function readShapeMeta(page: Page, shapeId: string) {
 test("the action is offered only for exactly one selected diagram", async ({ page }) => {
   test.setTimeout(180_000);
   await openFixture(page, `
-    <rect x={0} y={0} w={240} h={120} color="red" fill="solid" text="Other" />
+    <rect x={0} y={0} w={240} h={120} color="red" fill="solid">Other</rect>
     <mermaid x={40} y={700}>{\`${COMPLEX_SOURCE}\`}</mermaid>
     <mermaid x={700} y={700}>{\`${SIMPLE_SOURCE}\`}</mermaid>
   `, "", 2);

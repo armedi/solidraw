@@ -236,7 +236,7 @@ test("binding an arrow terminal to a shape whose insert is in flight survives ad
 
   // The terminal is written as a ref, and the canvas binding still reaches the
   // new element (it may be renumbered by an unrelated z-order write).
-  expect(read(FILE)).toMatch(/<arrow[^>]*end=\{\w+\}/);
+  expect(read(FILE)).toMatch(/<arrow[^>]*end=\{(?:\w+|\{ to: \w+)/);
   const [binding] = await bound();
   expect(binding!.term).toBe("end");
   expect(await page.evaluate((id) => {
@@ -391,11 +391,11 @@ test("resizing, restyling and labelling a provisional shape are all written afte
   await expectEditorSyncIdle(page, { ms: 600 });
 
   const src = expectParses(FILE);
-  const rect = src.match(/<rect\b[^>]*\/>/)?.[0] ?? "";
+  const rect = src.match(/<rect\b[^>]*>[\s\S]*?<\/rect>/)?.[0] ?? "";
   expect(rect).toContain(`w={${desired.w}}`);
   expect(rect).toContain(`h={${desired.h}}`);
   expect(rect).toContain('color="red"');
-  expect(rect).toContain('text="Queued label"');
+  expect(rect).toContain('>Queued label</rect>');
   const after = await geoNear(page, desired.x);
   expect(after).toMatchObject({ w: desired.w, h: desired.h, color: "red" });
   expect(after?.text).toContain("Queued label");
@@ -403,7 +403,7 @@ test("resizing, restyling and labelling a provisional shape are all written afte
 });
 
 test("moving a provisional shape into a frame writes the move after adoption", async ({ page }) => {
-  save(FILE, fixture(`<frame x={400} y={100} w={400} h={300}><text x={20} y={20} text="In frame" /></frame>`));
+  save(FILE, fixture(`<frame x={400} y={100} w={400} h={300}><text x={20} y={20}>In frame</text></frame>`));
   await openEditor(page, { pageName: "Diagrams" });
   await expectEditorSyncIdle(page, { ms: 300 });
 
@@ -600,7 +600,7 @@ test("a binding made while the receipt is held survives HMR creating the canonic
   gate.reply();
   await expectEditorSyncIdle(page, { ms: 600 });
 
-  expect(read(FILE)).toMatch(/<arrow[^>]*end=\{\w+\}/);
+  expect(read(FILE)).toMatch(/<arrow[^>]*end=\{(?:\w+|\{ to: \w+)/);
   const bindings = await liveArrowBindings(page);
   expect(bindings).toHaveLength(1);
   expect(bindings[0]!.term).toBe("end");
@@ -768,7 +768,7 @@ test("adoption preserves an earlier provisional color and a later canonical posi
 });
 
 test("an outside replacement cannot inherit a queued drag on its deleted predecessor", async ({ page }) => {
-  save(FILE, fixture(`<geo x={100} y={100} w={100} h={60} /><geo x={300} y={100} w={100} h={60} /><text x={100} y={300} text="Anchor" />`));
+  save(FILE, fixture(`<geo x={100} y={100} w={100} h={60} /><geo x={300} y={100} w={100} h={60} /><text x={100} y={300}>Anchor</text>`));
   const loads = await openEditor(page, { pageName: "Diagrams" });
   await expect.poll(async () => Object.values(await shapes(page)).map((s) => `${s.type}:${s.x}:${s.y}`).sort())
     .toEqual(["geo:100:100", "geo:300:100", "text:100:300"]);
@@ -802,7 +802,7 @@ test("an outside replacement cannot inherit a queued drag on its deleted predece
 
 test("an outside deletion of a byte-identical sibling refuses its pending edit", async ({ page }) => {
   const geo = `<geo x={100} y={100} w={100} h={60} />`;
-  save(FILE, fixture(geo + geo + `<text x={400} y={300} text="Anchor" />`));
+  save(FILE, fixture(geo + geo + `<text x={400} y={300}>Anchor</text>`));
   await openEditor(page, { pageName: "Diagrams" });
   await expectEditorSyncIdle(page, { ms: 300 });
   const gate = await commitThenHold(page);
@@ -1126,7 +1126,7 @@ test("after an ABA of our own writes, a later recolor stays on its element", asy
 });
 
 test("a refusal restores the canvas from source, and a later edit writes only itself", async ({ page }) => {
-  save(FILE, fixture(`<geo x={100} y={100} w={100} h={60} /><geo x={300} y={100} w={100} h={60} /><text x={100} y={300} text="Anchor" />`));
+  save(FILE, fixture(`<geo x={100} y={100} w={100} h={60} /><geo x={300} y={100} w={100} h={60} /><text x={100} y={300}>Anchor</text>`));
   await openEditor(page, { pageName: "Diagrams" });
   await expect.poll(async () => Object.values(await shapes(page)).length).toBe(3);
   await expectEditorSyncIdle(page, { ms: 300 });
@@ -1140,7 +1140,7 @@ test("a refusal restores the canvas from source, and a later edit writes only it
   await selectAndFocus(page, b);
   await page.getByTestId("style.color.green").click();
   expect(await canvasColors(page, [a, b])).toEqual(["red", "green"]);
-  const outside = read(FILE).replace('text="Anchor"', 'text="Anchor2"');
+  const outside = read(FILE).replace('>Anchor</text>', '>Anchor2</text>');
   save(FILE, outside);
   await expect.poll(() => page.evaluate(() => (window as any).__solidrawEditor.getCurrentPageShapes()
     .some((s: any) => s.type === "text" && JSON.stringify(s.props.richText).includes("Anchor2")))).toBe(true);
@@ -1196,7 +1196,7 @@ test("a multi-select recolor of an adopted and a provisional shape writes both",
   await expectEditorSyncIdle(page, { ms: 300 });
   const a = Object.values(await shapes(page))[0]!.id;
   const hold = await holdBatches(page);
-  await page.evaluate(() => (window as any).__solidrawEditor.createShapes([{ id: "shape:probe-new", type: "geo", x: 400, y: 100, props: { w: 100, h: 60 } }]));
+  await page.evaluate(() => { (window as any).__solidrawEditor.createShapes([{ id: "shape:probe-new", type: "geo", x: 400, y: 100, props: { w: 100, h: 60 } }]); });
   await expect.poll(hold.count).toBe(1);
   await page.evaluate((a) => {
     const ed = (window as any).__solidrawEditor;

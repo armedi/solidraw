@@ -11,7 +11,7 @@ const babelIds = (code: string) =>
 const table = (body: string) => `export default function App() { return (<>
   <rect x={0} y={0} w={10} h={10} />
   <table x={10} y={20}>${body}</table>
-  <text x={0} y={300} text="after" />
+  <text x={0} y={300}>after</text>
 </>); }\n`;
 
 describe("structural ids and tables", () => {
@@ -21,10 +21,10 @@ describe("structural ids and tables", () => {
   });
 
   test("adding or removing a table does not renumber sibling elements", () => {
-    const before = `export default function App() { return <><rect /><text text="x" /></>; }`;
-    const withTable = `export default function App() { return <><rect /><table><tr><td>a</td></tr></table><text text="x" /></>; }`;
+    const before = `export default function App() { return <><rect /><text>x</text></>; }`;
+    const withTable = `export default function App() { return <><rect /><table><tr><td>a</td></tr></table><text>x</text></>; }`;
     expect(babelIds(withTable)).toEqual(["0", "1", "2"]);
-    const removed = `export default function App() { return <><rect /><text text="x" /></>; }`;
+    const removed = `export default function App() { return <><rect /><text>x</text></>; }`;
     expect(babelIds(removed)).toEqual(babelIds(before));
   });
 
@@ -105,7 +105,7 @@ describe("table content is not a layout slot", () => {
     // The table is one slot. Its cells' `<text>` elements must not each be one,
     // or editing them would look like a sibling reorder.
     const withCells = layoutSlotFingerprint(
-      `const page = <><table><tr><td><text text="A" /></td><td><text text="B" /></td></tr></table></>;`,
+      `const page = <><table><tr><td><text>A</text></td><td><text>B</text></td></tr></table></>;`,
     );
     const bareTable = layoutSlotFingerprint(`const page = <><table><tr><td>A</td><td>B</td></tr></table></>;`);
     expect(withCells.slots).toBe(bareTable.slots);

@@ -1,6 +1,6 @@
 import type { Editor, TLArrowBinding, TLShapeId } from "tldraw";
 import { nodeFile, nodeSourceId, type PlanEntry, type SolidrawNode } from "./reconcile.ts";
-import { isSolidrawNode, shapeRecord } from "./shape-props.ts";
+import { isSolidrawNode, shapeRecord, type ArrowTerminalSpec } from "./shape-props.ts";
 import { tagToTldrawType } from "../shared/shapes.ts";
 
 /**
@@ -142,32 +142,45 @@ export function syncArrowBindings(
     const terminals = rec._arrowTerminals;
     if (!terminals) continue;
     const arrowId = entry.node.shapeId;
-    const wantStart = terminalTarget(terminals.start, entry.node, refNodes, keyToShapeId);
-    const wantEnd = terminalTarget(terminals.end, entry.node, refNodes, keyToShapeId);
     const existing = editor.getBindingsFromShape(arrowId, "arrow") as TLArrowBinding[];
     const byTerminal = new Map(existing.map((b) => [b.props.terminal, b]));
-    const upsert = (terminal: "start" | "end", toId: TLShapeId | null) => {
+    const upsert = (terminal: "start" | "end", spec: typeof terminals.start) => {
+      const want = withBindingDefaults(spec?.binding);
+      const toId = spec ? terminalTarget(spec.target, entry.node, refNodes, keyToShapeId) : null;
       const cur = byTerminal.get(terminal);
       if (toId) {
-        if (cur && cur.toId === toId) return;
+        if (cur && cur.toId === toId) {
+          const same =
+            cur.props.normalizedAnchor.x === want.normalizedAnchor.x &&
+            cur.props.normalizedAnchor.y === want.normalizedAnchor.y &&
+            cur.props.isExact === want.isExact &&
+            cur.props.isPrecise === want.isPrecise &&
+            cur.props.snap === want.snap;
+          if (same) return;
+          editor.updateBinding({ ...cur, props: { ...cur.props, ...want } });
+          return;
+        }
         if (cur) editor.deleteBinding(cur.id);
         editor.createBinding({
           type: "arrow",
           fromId: arrowId,
           toId,
-          props: {
-            terminal,
-            normalizedAnchor: { x: 0.5, y: 0.5 },
-            isExact: false,
-            isPrecise: false,
-            snap: "none",
-          },
+          props: { terminal, ...want },
         });
       } else if (cur) {
         editor.deleteBinding(cur.id);
       }
     };
-    upsert("start", wantStart);
-    upsert("end", wantEnd);
+    upsert("start", terminals.start);
+    upsert("end", terminals.end);
   }
+}
+
+function withBindingDefaults(binding: ArrowTerminalSpec["binding"]) {
+  return {
+    normalizedAnchor: binding?.normalizedAnchor ?? { x: 0.5, y: 0.5 },
+    isExact: binding?.isExact ?? false,
+    isPrecise: binding?.isPrecise ?? false,
+    snap: (binding?.snap ?? "none") as TLArrowBinding["props"]["snap"],
+  };
 }

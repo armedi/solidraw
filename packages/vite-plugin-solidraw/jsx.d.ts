@@ -7,8 +7,35 @@
  * event types. `vite-plugin-solidraw/jsx` stays available for the plugin
  * package; the plugin also exposes this file as `/jsx-runtime` and
  * `/jsx-dev-runtime`.
+ *
+ * Every native tag is derived from the matching `@tldraw/tlschema`
+ * `TL*ShapeProps` type, so a field is accepted exactly when tldraw stores it.
+ * Structural `TLBaseShape` fields stay implicit: `parentId` and `index` come
+ * from JSX nesting/order, `type` is the tag name and `typeName` is `"shape"`.
+ * `x`, `y`, `rotation`, `opacity`, `isLocked` and `meta` stay on
+ * `LayoutCommon`, alongside SoliDraw's own `ref`, `id` and event handlers.
  */
 import type { Element as SolidElement } from "solid-js";
+import type {
+  TLDrawShapeProps,
+  TLDrawShapeSegment,
+  TLArrowBindingProps,
+  TLArrowShapeProps,
+  TLBookmarkShapeProps,
+  TLEmbedShapeProps,
+  TLFrameShapeProps,
+  TLGeoShapeProps,
+  TLGroupShapeProps,
+  TLHighlightShapeProps,
+  TLImageShapeProps,
+  TLLineShapeProps,
+  TLLineShapePoint,
+  TLNoteShapeProps,
+  TLRichText,
+  TLTextShapeProps,
+  TLVideoShapeProps,
+  VecModel,
+} from "@tldraw/tlschema";
 
 /** Node values produced by the SoliDraw universal renderer. */
 type RendererNode = {
@@ -17,43 +44,6 @@ type RendererNode = {
   children: RendererNode[];
   parent: RendererNode | null;
 };
-
-type SolidrawStyleColor =
-  | "black"
-  | "grey"
-  | "light-violet"
-  | "violet"
-  | "blue"
-  | "light-blue"
-  | "yellow"
-  | "orange"
-  | "green"
-  | "light-green"
-  | "light-red"
-  | "red"
-  | "white";
-
-type GeoKind =
-  | "rectangle"
-  | "ellipse"
-  | "triangle"
-  | "diamond"
-  | "pentagon"
-  | "hexagon"
-  | "octagon"
-  | "star"
-  | "rhombus"
-  | "rhombus-2"
-  | "oval"
-  | "trapezoid"
-  | "heart"
-  | "cloud"
-  | "x-box"
-  | "check-box"
-  | "arrow-up"
-  | "arrow-down"
-  | "arrow-left"
-  | "arrow-right";
 
 /**
  * Pointer event delivered to shape handlers.
@@ -135,7 +125,7 @@ export type SolidrawEventHandler<E extends SolidrawPointerEvent = SolidrawPointe
   | ((event: E) => void)
   | [(data: any, event: E) => void, any];
 
-type ShapeEventProps = {
+export type ShapeEventProps = {
   onClick?: SolidrawEventHandler;
   onclick?: SolidrawEventHandler;
   "on:click"?: SolidrawEventHandler;
@@ -183,7 +173,14 @@ type ShapeEventProps = {
   "on:dragend"?: SolidrawEventHandler;
 };
 
-type LayoutCommon = ShapeEventProps & {
+/**
+ * Structural fields SoliDraw places on every native shape tag.
+ *
+ * `parentId` / `index` / `type` / `typeName` are implicit (see the file header);
+ * `x` / `y` / `rotation` / `opacity` / `isLocked` / `meta` map to the tldraw
+ * record's own fields. `ref` and `id` are SoliDraw bridges, not tldraw props.
+ */
+export type LayoutCommon = ShapeEventProps & {
   x?: number;
   y?: number;
   rotation?: number;
@@ -199,45 +196,92 @@ type LayoutCommon = ShapeEventProps & {
   id?: string;
 };
 
-type BoxProps = LayoutCommon & {
-  w?: number;
-  h?: number;
-  width?: number;
-  height?: number;
-};
+/**
+ * Branded string ids (`IndexKey`, `TLAssetId`) cannot be written as JSX
+ * literals, so only their brand is removed; every other literal union (colors,
+ * dash styles, …) is kept exactly as tldraw defines it.
+ */
+type Unbrand<T> = T extends string
+  ? string extends T
+    ? T
+    : T extends { __brand: unknown }
+      ? string
+      : T extends { __type__: unknown }
+        ? string
+        : T
+  : T extends readonly (infer U)[]
+    ? Unbrand<U>[]
+    : T extends object
+      ? { [K in keyof T]: Unbrand<T[K]> }
+      : T;
 
-type GeoProps = BoxProps & {
-  geo?: GeoKind;
-  color?: SolidrawStyleColor | string;
-  labelColor?: SolidrawStyleColor | string;
-  fill?: "none" | "semi" | "solid" | "pattern" | "fill" | "lined-fill";
-  dash?: "draw" | "solid" | "dashed" | "dotted" | "none";
-  size?: "s" | "m" | "l" | "xl";
-  font?: "draw" | "sans" | "serif" | "mono";
-  align?: "start" | "middle" | "end" | "start-legacy" | "end-legacy" | "middle-legacy";
-  verticalAlign?: "start" | "middle" | "end";
-  growY?: number;
-  scale?: number;
-  url?: string;
-  text?: string;
-  /** @deprecated Native tldraw geo has no corner radius; ignored at render time. */
-  r?: number;
-};
+/** A native tldraw shape's props, all optional for JSX attributes. */
+type NativeProps<P> = { [K in keyof P]?: Unbrand<P[K]> };
 
-type TextProps = LayoutCommon & {
-  w?: number;
-  text?: string;
-  /** Serialized rich text (tldraw doc JSON); what a formatted cell edit writes. */
-  richText?: unknown;
-  color?: SolidrawStyleColor | string;
-  fontSize?: "s" | "m" | "l" | "xl" | string;
-  size?: "s" | "m" | "l" | "xl" | string;
-  font?: "draw" | "sans" | "serif" | "mono";
-  textAlign?: "start" | "middle" | "end" | "start-legacy" | "end-legacy";
-  scale?: number;
-  autoSize?: boolean;
-  children?: unknown;
-};
+/**
+ * Geo tags keep the same props as `<geo>`; the five convenience tags fix the
+ * `geo` kind (`rect` → rectangle, …) and are reversible on write-back.
+ */
+export type GeoProps = LayoutCommon & NativeProps<TLGeoShapeProps> & { children?: unknown };
+
+export type TextProps = LayoutCommon & NativeProps<TLTextShapeProps> & { children?: unknown };
+
+export type NoteProps = LayoutCommon & NativeProps<TLNoteShapeProps> & { children?: unknown };
+
+/** A draw/highlight segment as authored in JSX, or the stored base64 form. */
+export type DrawSegmentProp =
+  | TLDrawShapeSegment
+  | { type: "free" | "straight"; points: VecModel[]; dim?: 2 | 3 };
+
+export type DrawProps = LayoutCommon &
+  Omit<NativeProps<TLDrawShapeProps>, "segments"> & { segments?: DrawSegmentProp[] };
+
+export type HighlightProps = LayoutCommon &
+  Omit<NativeProps<TLHighlightShapeProps>, "segments"> & { segments?: DrawSegmentProp[] };
+
+export type LineProps = LayoutCommon &
+  Omit<NativeProps<TLLineShapeProps>, "points"> & {
+    /** tldraw's index-keyed point records, or the compact JSX point list. */
+    points?: Record<string, Unbrand<TLLineShapePoint>> | Unbrand<VecModel>[];
+  };
+
+/** The four binding props `arrow` start/end can carry besides the target. */
+export type ArrowBindingProps = Partial<Omit<TLArrowBindingProps, "terminal">>;
+
+/**
+ * The value of a `ref={name}` variable when it is given an explicit type.
+ * It is intentionally nominal so an object terminal is still checked strictly;
+ * an untyped `let boxA;` (the documented pattern) is `any` and also works.
+ */
+export interface SolidrawShapeRef {
+  readonly __solidrawShapeRef?: never;
+}
+
+/**
+ * A terminal is an unbound point, a shape ref (`start={boxA}`), or a binding
+ * object (`start={{ to: boxA, normalizedAnchor: … }}`).
+ */
+export type ArrowTerminal = VecModel | ({ to: unknown } & ArrowBindingProps) | SolidrawShapeRef;
+
+export type ArrowProps = LayoutCommon &
+  Omit<NativeProps<TLArrowShapeProps>, "start" | "end"> & {
+    start?: ArrowTerminal;
+    end?: ArrowTerminal;
+    children?: unknown;
+  };
+
+export type FrameProps = LayoutCommon & NativeProps<TLFrameShapeProps> & { children?: unknown };
+
+export type GroupProps = LayoutCommon & NativeProps<TLGroupShapeProps> & { children?: unknown };
+
+/** `src` is SoliDraw's bridge: it creates the TLAsset record a shape points at. */
+export type ImageProps = LayoutCommon & NativeProps<TLImageShapeProps> & { src?: string };
+
+export type VideoProps = LayoutCommon & NativeProps<TLVideoShapeProps> & { src?: string };
+
+export type BookmarkProps = LayoutCommon & NativeProps<TLBookmarkShapeProps>;
+
+export type EmbedProps = LayoutCommon & NativeProps<TLEmbedShapeProps>;
 
 export namespace JSX {
   export type Element = SolidElement | RendererNode | ArrayElement;
@@ -247,133 +291,97 @@ export namespace JSX {
   }
 
   export interface IntrinsicElements {
-      geo: GeoProps & { children?: unknown };
-      rect: GeoProps;
-      ellipse: GeoProps;
-      triangle: GeoProps;
-      diamond: GeoProps;
-      star: GeoProps;
-      text: TextProps;
-      note: TextProps &
-        BoxProps & {
-          labelColor?: SolidrawStyleColor | string;
-          fontSizeAdjustment?: number;
-        };
-      arrow: LayoutCommon & {
-        start?: { x: number; y: number } | unknown;
-        end?: { x: number; y: number } | unknown;
-        bend?: number;
-        text?: string;
-        label?: string;
-        kind?: "arc" | "elbow";
-        color?: SolidrawStyleColor | string;
-        labelColor?: SolidrawStyleColor | string;
-        fill?: string;
-        dash?: string;
-        size?: string;
-        font?: string;
-        arrowheadStart?: string;
-        arrowheadEnd?: string;
-        startHead?: string;
-        endHead?: string;
-        labelPosition?: number;
-        scale?: number;
-      };
-      line: LayoutCommon & {
-        w?: number;
-        h?: number;
-        color?: string;
-        dash?: string;
-        size?: string;
-        spline?: "line" | "cubic";
-        scale?: number;
-        points?: Array<{ x: number; y: number }>;
-      };
-      draw: LayoutCommon & {
-        color?: string;
-        fill?: string;
-        dash?: string;
-        size?: string;
-        scale?: number;
-        isComplete?: boolean;
-        isClosed?: boolean;
-        isPen?: boolean;
-        segments?: unknown[];
-      };
-      highlight: LayoutCommon & {
-        color?: string;
-        size?: string;
-        scale?: number;
-        isComplete?: boolean;
-        isPen?: boolean;
-        segments?: unknown[];
-      };
-      frame: BoxProps & {
-        name?: string;
-        color?: SolidrawStyleColor | string;
-        children?: unknown;
-      };
-      group: LayoutCommon & { children?: unknown };
-      image: BoxProps & { src?: string; url?: string; altText?: string; playing?: boolean; flipX?: boolean; flipY?: boolean };
-      video: BoxProps & { src?: string; url?: string; altText?: string; playing?: boolean; autoplay?: boolean; time?: number };
-      bookmark: BoxProps & { url?: string };
-      embed: BoxProps & { url?: string };
-      /**
-       * Mermaid syntax rendered locally by Pele as one non-resizable diagram.
-       * Source is `code` / `source` or text children. Canvas edits write only
-       * x/y/rotation/opacity; deleting the object removes this tag.
-       *
-       * The explicit "Convert to editable shapes" action replaces this tag in
-       * the page source with a `<group>` of ordinary shape tags, frozen from
-       * the displayed picture. Retained attributes (x/y/rotation/opacity,
-       * handlers, `ref`, and others) move verbatim to that `<group>`; the
-       * original Mermaid source is not kept and there is no reverse action.
-       * Dynamic/reused tags, render errors, and ambiguous instances are
-       * blocked with an explanation instead of being flattened.
-       */
-      mermaid: LayoutCommon & { code?: string; source?: string; children?: unknown };
+    geo: GeoProps;
+    rect: GeoProps;
+    ellipse: GeoProps;
+    triangle: GeoProps;
+    diamond: GeoProps;
+    star: GeoProps;
+    text: TextProps;
+    note: NoteProps;
+    arrow: ArrowProps;
+    line: LineProps;
+    draw: DrawProps;
+    highlight: HighlightProps;
+    frame: FrameProps;
+    group: GroupProps;
+    image: ImageProps;
+    video: VideoProps;
+    bookmark: BookmarkProps;
+    embed: EmbedProps;
+    /**
+     * Mermaid syntax rendered locally by Pele as one non-resizable diagram.
+     * Source is `code` / `source` or text children. Canvas edits write only
+     * x/y/rotation/opacity; deleting the object removes this tag.
+     *
+     * The explicit "Convert to editable shapes" action replaces this tag in
+     * the page source with a `<group>` of ordinary shape tags, frozen from
+     * the displayed picture. Retained attributes (x/y/rotation/opacity,
+     * handlers, `ref`, and others) move verbatim to that `<group>`; the
+     * original Mermaid source is not kept and there is no reverse action.
+     * Dynamic/reused tags, render errors, and ambiguous instances are
+     * blocked with an explanation instead of being flattened.
+     */
+    mermaid: LayoutCommon & { code?: string; source?: string; children?: unknown };
 
-      /**
-       * A grid of cells rendered as one atomic shape. Rows are `<tr>` children
-       * of `<table>` (bare, or inside `<thead>`/`<tbody>`); cells are `<th>` /
-       * `<td>`. There is no `h`: the height always follows the wrapped rows.
-       *
-       * Cell text is `<text>` content. Write it bare (`<td>Auth</td>`) or
-       * explicitly (`<td><text textAlign="end">12ms</text></td>`); bare cells get
-       * the table's defaults and an explicit `<text>` overrides them per cell.
-       */
-      table: LayoutCommon & {
-        w?: number;
-        color?: SolidrawStyleColor | string;
-        labelColor?: SolidrawStyleColor | string;
-        fill?: "none" | "semi" | "solid" | "pattern" | "fill" | "lined-fill";
-        dash?: "draw" | "solid" | "dashed" | "dotted" | "none";
-        font?: "draw" | "sans" | "serif" | "mono";
-        size?: "s" | "m" | "l" | "xl";
-        children?: unknown;
-      };
-      thead: { children?: unknown };
-      tbody: { children?: unknown };
-      tr: { children?: unknown };
-      th: { colSpan?: number; children?: unknown };
-      td: { colSpan?: number; children?: unknown };
+    /**
+     * A grid of cells rendered as one atomic shape. Rows are `<tr>` children
+     * of `<table>` (bare, or inside `<thead>`/`<tbody>`); cells are `<th>` /
+     * `<td>`. There is no `h`: the height always follows the wrapped rows.
+     *
+     * Cell text is `<text>` content. Write it bare (`<td>Auth</td>`) or
+     * explicitly (`<td><text textAlign="end">12ms</text></td>`); bare cells get
+     * the table's defaults and an explicit `<text>` overrides them per cell.
+     */
+    table: LayoutCommon & {
+      w?: number;
+      color?: SolidrawStyleColor | string;
+      labelColor?: SolidrawStyleColor | string;
+      fill?: "none" | "semi" | "solid" | "pattern" | "fill" | "lined-fill";
+      dash?: "draw" | "solid" | "dashed" | "dotted" | "none";
+      font?: "draw" | "sans" | "serif" | "mono";
+      size?: "s" | "m" | "l" | "xl";
+      children?: unknown;
+    };
+    thead: { children?: unknown };
+    tbody: { children?: unknown };
+    tr: { children?: unknown };
+    th: { colSpan?: number; children?: unknown };
+    td: { colSpan?: number; children?: unknown };
 
-      /* Inline text tags: rendered into tldraw richText by the text/geo/note tags. */
-      b: InlineTextProps;
-      strong: InlineTextProps;
-      i: InlineTextProps;
-      em: InlineTextProps;
-      u: InlineTextProps;
-      s: InlineTextProps;
-      strike: InlineTextProps;
-      a: InlineTextProps;
-      code: InlineTextProps;
-      br: { children?: never };
+    /* Inline text tags: rendered into tldraw richText by the text/geo/note tags. */
+    b: InlineTextProps;
+    strong: InlineTextProps;
+    i: InlineTextProps;
+    em: InlineTextProps;
+    u: InlineTextProps;
+    s: InlineTextProps;
+    strike: InlineTextProps;
+    a: InlineTextProps;
+    code: InlineTextProps;
+    br: { children?: never };
   }
 }
+
+type SolidrawStyleColor =
+  | "black"
+  | "grey"
+  | "light-violet"
+  | "violet"
+  | "blue"
+  | "light-blue"
+  | "yellow"
+  | "orange"
+  | "green"
+  | "light-green"
+  | "light-red"
+  | "red"
+  | "white";
 
 type InlineTextProps = {
   children?: unknown;
   href?: string;
   url?: string;
 };
+
+export type { TLRichText, TLShapeCrop } from "@tldraw/tlschema";

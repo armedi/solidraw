@@ -19,6 +19,8 @@ import {
 } from "./design-bridge.ts";
 import { shapeToPatchProps, tableChildrenSource, tagForNewShape } from "./shape-patch.ts";
 import { CanvasBatch, CanvasBatchWriter, sourceOf } from "./canvas-batch.ts";
+import { plainTextFromRichText } from "../shared/rich-text.ts";
+import { REMOVE_PROP } from "../shared/source-batch.ts";
 import {
   adoptedSource,
   desiredProps,
@@ -27,6 +29,7 @@ import {
   sameParent,
   sameTerminal,
   sourceIndex,
+  redirectTerminalDesire,
   TERMINALS,
   type AdoptedSource,
   type Change,
@@ -38,6 +41,7 @@ import {
   type Terminal,
   type TerminalDesire,
 } from "./shape-intent.ts";
+import type { ArrowBindingValues } from "./shape-intent.ts";
 
 export { sourceOf };
 
@@ -48,6 +52,33 @@ export { shapeToPatchProps };
 
 const byIndex = (a: TLShape, b: TLShape) => (a.index < b.index ? -1 : a.index > b.index ? 1 : 0);
 const round2 = (n: number) => Math.round(n * 100) / 100;
+const bindingValues = (b: { normalizedAnchor: { x: number; y: number }; isExact: boolean; isPrecise: boolean; snap: string }): ArrowBindingValues => ({
+  normalizedAnchor: { x: b.normalizedAnchor.x, y: b.normalizedAnchor.y },
+  isExact: b.isExact,
+  isPrecise: b.isPrecise,
+  snap: b.snap,
+});
+const DEFAULT_BINDING: ArrowBindingValues = {
+  normalizedAnchor: { x: 0.5, y: 0.5 },
+  isExact: false,
+  isPrecise: false,
+  snap: "none",
+};
+const isDefaultBinding = (b: ArrowBindingValues) =>
+  b.normalizedAnchor.x === DEFAULT_BINDING.normalizedAnchor.x &&
+  b.normalizedAnchor.y === DEFAULT_BINDING.normalizedAnchor.y &&
+  b.isExact === DEFAULT_BINDING.isExact &&
+  b.isPrecise === DEFAULT_BINDING.isPrecise &&
+  b.snap === DEFAULT_BINDING.snap;
+
+/** Plain label carried by a `richText` patch prop (used to detect an empty insert). */
+function plainOfRichProp(value: unknown): string {
+  try {
+    return plainTextFromRichText(JSON.parse(String(value ?? "")));
+  } catch {
+    return "";
+  }
+}
 const sameRefs = (a: { key: string }[], b: { key: string }[]) =>
   a.length === b.length && a.every((ref, i) => ref.key === b[i]!.key);
 
@@ -69,7 +100,8 @@ const GEO_JSX_PROPS = new Set([
   "url",
   "growY",
   "scale",
-  "text",
+  "flipX",
+  "flipY",
   "geo",
   "isLocked",
   "richText",
@@ -130,15 +162,16 @@ function filterPatchProps(shape: TLShape, changed: PatchProps, bound: boolean): 
 }
 
 function filterInsertProps(shape: TLShape, props: PatchProps): PatchProps {
+  const withoutRemovals = Object.fromEntries(Object.entries(props).filter(([, v]) => v !== REMOVE_PROP));
   if (shape.type === "solidraw-table") {
     // A new table is inserted from its generated rows, not from cell keys.
     const out: PatchProps = {};
-    for (const [k, v] of Object.entries(props)) if (k !== "rows" && !k.startsWith("cell:") && TABLE_JSX_PROPS.has(k)) out[k] = v;
+    for (const [k, v] of Object.entries(withoutRemovals)) if (k !== "rows" && !k.startsWith("cell:") && TABLE_JSX_PROPS.has(k)) out[k] = v;
     return out;
   }
-  if (shape.type !== "geo" && shape.type !== "solidraw-rect") return props;
+  if (shape.type !== "geo" && shape.type !== "solidraw-rect") return withoutRemovals;
   const out: PatchProps = {};
-  for (const [k, v] of Object.entries(props)) if (GEO_JSX_PROPS.has(k)) out[k] = v;
+  for (const [k, v] of Object.entries(withoutRemovals)) if (GEO_JSX_PROPS.has(k)) out[k] = v;
   return out;
 }
 
@@ -338,7 +371,13 @@ export function wireCanvasToCode(editor: Editor, entryFile: string | null) {
       const target = editor.getShape(binding.toId);
       if (target) {
         const targetIntent = ensureIntent(target);
-        if (targetIntent) return { kind: "target", ref: { kind: "intent", key: targetIntent.key } };
+        if (targetIntent) {
+          return {
+            kind: "target",
+            ref: { kind: "intent", key: targetIntent.key },
+            binding: bindingValues(binding.props),
+          };
+        }
       }
     }
     const point = (shape.props as Record<string, unknown>)[term] as { x: number; y: number } | undefined;
@@ -776,8 +815,7 @@ export function wireCanvasToCode(editor: Editor, entryFile: string | null) {
    * Rewrite all indexes and references together; never mutate a record's key. */
   function redirectRefs(oldKey: string, replacement: ShapeRef, parentReplacement: ParentRef = replacement) {
     const parent = (ref: ParentRef) => ref.kind === "intent" && ref.key === oldKey ? parentReplacement : ref;
-    const terminal = (desire: TerminalDesire): TerminalDesire =>
-      desire.kind === "target" && desire.ref.key === oldKey ? { kind: "target", ref: replacement } : desire;
+    const terminal = (desire: TerminalDesire): TerminalDesire => redirectTerminalDesire(desire, oldKey, replacement);
     for (const intent of intents.values()) {
       if (intent.parent) intent.parent = { ...intent.parent, value: parent(intent.parent.value) };
       intent.fromParent = parent(intent.fromParent);
@@ -994,7 +1032,7 @@ export function wireCanvasToCode(editor: Editor, entryFile: string | null) {
         // A refused cell edit restores the table's `rows` (cells are rebuilt
         // from source; there is no per-cell canvas prop to discard).
         const keys = new Set(Object.keys(intent.props).map((k) =>
-          k === "text" ? "richText" : k === "fontSize" ? "size" : k.startsWith("cell:") ? "rows" : k));
+          k.startsWith("cell:") ? "rows" : k));
         if (!keys.size) continue;
         const ids = new Set<string>([...byShape].filter(([, key]) => key === intent.key).map(([id]) => id));
         if (intent.shape) ids.add(intent.shape.id);
@@ -1069,13 +1107,14 @@ export function wireCanvasToCode(editor: Editor, entryFile: string | null) {
         const binding = editor
           .getBindingsFromShape(intent.shape.id, "arrow")
           .find((b) => (b.props as { terminal: string }).terminal === term);
-        let value: string | { ref: string };
+        let value: string | { ref: string; binding?: ArrowBindingValues };
         if (desire.kind === "target") {
           const resolved = resolveShapeRef(desire.ref);
           if (resolved === "wait") continue;
           if (!resolved) throw new Error("Arrow target no longer exists");
           if (resolved.source.file !== file) throw new Error("Arrow target has no source locator in this file");
-          value = { ref: batch.source(resolved.handle, resolved.source) };
+          const ref = batch.source(resolved.handle, resolved.source);
+          value = desire.binding && !isDefaultBinding(desire.binding) ? { ref, binding: desire.binding } : { ref };
         } else {
           value = JSON.stringify({ x: desire.x, y: desire.y });
           if (binding) withoutCanvasSync(() => editor.deleteBindings([binding]));
@@ -1224,7 +1263,7 @@ export function wireCanvasToCode(editor: Editor, entryFile: string | null) {
         const tableRows = intent.tag === "table" ? tableChildrenSource((shape.props as { rows?: unknown }).rows) : undefined;
         if (!props.rotation) delete props.rotation;
         if (props.opacity === 1) delete props.opacity;
-        if (intent.tag === "text" && !String(props.text ?? "").trim()) {
+        if (intent.tag === "text" && !plainOfRichProp(props.richText).trim()) {
           // A new text shape is empty until its label editor commits. Flushing
           // between creation and the first keystroke (flush() awaits before it
           // reads the shapes) must not treat that as "the user cancelled": the
@@ -1241,7 +1280,7 @@ export function wireCanvasToCode(editor: Editor, entryFile: string | null) {
           delete props.start;
           delete props.end;
           for (const k of Object.keys(props)) {
-            if (["x", "y", "color", "kind", "arrowheadStart", "arrowheadEnd", "bend", "text", "scale"].includes(k)) continue;
+            if (["x", "y", "rotation", "opacity", "color", "fill", "dash", "size", "kind", "arrowheadStart", "arrowheadEnd", "bend", "richText", "labelPosition", "elbowMidPoint", "font", "labelColor", "scale"].includes(k)) continue;
             delete props[k];
           }
         }
@@ -1419,13 +1458,43 @@ export function wireCanvasToCode(editor: Editor, entryFile: string | null) {
     const targetShapeId = liveShapeForIntent(intents.get(ref.key))?.id;
     if (!arrow || arrow.type !== "arrow" || !targetShapeId) return;
     const existing = editor.getBindingsFromShape(arrow.id, "arrow").find((b) => (b.props as { terminal: string }).terminal === term);
-    if (existing) return;
+    const binding = desire.binding ?? DEFAULT_BINDING;
+    const props = {
+      normalizedAnchor: binding.normalizedAnchor,
+      isExact: binding.isExact,
+      isPrecise: binding.isPrecise,
+      snap: binding.snap as never,
+    };
+    if (existing) {
+      const same =
+        existing.toId === targetShapeId &&
+        existing.props.normalizedAnchor.x === props.normalizedAnchor.x &&
+        existing.props.normalizedAnchor.y === props.normalizedAnchor.y &&
+        existing.props.isExact === props.isExact &&
+        existing.props.isPrecise === props.isPrecise &&
+        existing.props.snap === props.snap;
+      if (same) return;
+      withoutCanvasSync(() => editor.store.mergeRemoteChanges(() => editor.run(() => {
+        if (existing.toId !== targetShapeId) {
+          editor.deleteBindings([existing]);
+          editor.createBinding({
+            type: "arrow",
+            fromId: arrow.id,
+            toId: targetShapeId,
+            props: { terminal: term, ...props },
+          });
+        } else {
+          editor.updateBinding({ ...existing, props: { ...existing.props, ...props } });
+        }
+      }, { history: "ignore" })));
+      return;
+    }
     withoutCanvasSync(() => editor.store.mergeRemoteChanges(() => editor.run(() => {
       editor.createBinding({
         type: "arrow",
         fromId: arrow.id,
         toId: targetShapeId,
-        props: { terminal: term, normalizedAnchor: { x: 0.5, y: 0.5 }, isExact: false, isPrecise: false, snap: "none" },
+        props: { terminal: term, ...props },
       });
     }, { history: "ignore" })));
   }

@@ -37,12 +37,12 @@ export default function EffectThrow() {
   createRenderEffect(() => {
     throw new Error("T2 effect boom");
   });
-  return <text x={20} y={20} text="never rendered" />;
+  return <text x={20} y={20}>never rendered</text>;
 }
 `;
 
 const GOOD = `export default function Good() {
-  return <text x={40} y={40} text="after the failures" />;
+  return <text x={40} y={40}>after the failures</text>;
 }
 `;
 
@@ -152,7 +152,7 @@ export default function Driven() {
   globalThis.__t2CreateEffect = createEffect;
   return (
     <>
-      <text x={20} y={20} text={"tick " + tick()} />
+      <text x={20} y={20}>{"tick " + tick()}</text>
       <rect x={20} y={60} w={120} h={60} />
     </>
   );

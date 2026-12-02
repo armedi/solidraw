@@ -9,7 +9,8 @@ const pluginDir = path.resolve(here, "../vite-plugin-solidraw");
 const JSX_HEADER = `/**
  * SoliDraw JSX tags (\`rect\`, \`text\`, \`frame\`, …).
  *
- * Optional types for a project whose only runtime dependency is \`solid-js\`.
+ * Optional types for a project whose runtime dependency is \`solid-js\`; props
+ * are derived from \`@tldraw/tlschema\` so consumers also need that package.
  * Install \`solidraw\` as a devDependency and add:
  *
  *   /// <reference types="solidraw/jsx" />

@@ -2,12 +2,14 @@ import { expect, test } from "vitest";
 import { DefaultDashStyle, DefaultFillStyle, toRichText, type TLShape } from "tldraw";
 import { shapeToPatchProps } from "../src/client/shape-patch.ts";
 import { shapeRecord } from "../src/renderer/shape-props.ts";
-import type { PlanEntry } from "../src/renderer/reconcile.ts";
+import type { PlanEntry, SolidrawNode } from "../src/renderer/reconcile.ts";
 
+const textNode = (text: string): SolidrawNode => ({ type: "#text", props: { text }, children: [], parent: null });
 const plainText = (richText: unknown): string => {
   const doc = richText as { content?: Array<{ content?: Array<{ text?: string }> }> } | undefined;
   return (doc?.content ?? []).flatMap((block) => block.content ?? []).map((span) => span.text ?? "").join("");
 };
+const parseRich = (value: unknown) => JSON.parse(String(value));
 
 test("25-point line JSX round-trips in fractional-index order, not object insertion order", () => {
   const points = Array.from({ length: 25 }, (_, i) => ({ x: i * 12, y: i % 2 ? 40 : 0 }));
@@ -24,12 +26,12 @@ test("25-point line JSX round-trips in fractional-index order, not object insert
   expect(JSON.parse(String(patch.points))).toEqual(points);
 });
 
-test("arrow labels map to richText on the canvas and back to source text or richText", () => {
+test("arrow labels map to richText on the canvas and back to a richText patch", () => {
   const entry: PlanEntry = {
     key: "a.tsx#0", file: "a.tsx", sourceId: "0", parentKey: null, siblingIndex: 0,
     node: {
-      type: "arrow", parent: null, children: [],
-      props: { x: 10, y: 20, start: { x: 0, y: 0 }, end: { x: 100, y: 0 }, text: "Hello" },
+      type: "arrow", parent: null, children: [textNode("Hello")],
+      props: { x: 10, y: 20, start: { x: 0, y: 0 }, end: { x: 100, y: 0 } },
     },
   };
   const record = shapeRecord(entry, "page:1");
@@ -38,8 +40,7 @@ test("arrow labels map to richText on the canvas and back to source text or rich
 
   const shape = { ...record, props: { ...record.props, richText: toRichText("Edited") } } as unknown as TLShape;
   const patch = shapeToPatchProps(shape);
-  expect(patch.text).toBe("Edited");
-  expect(patch.richText).toBeUndefined();
+  expect(plainText(parseRich(patch.richText))).toBe("Edited");
 
   const bold = {
     type: "doc",
@@ -47,26 +48,25 @@ test("arrow labels map to richText on the canvas and back to source text or rich
   };
   const richEntry: PlanEntry = {
     ...entry,
-    node: { ...entry.node, props: { ...entry.node.props, text: undefined, richText: bold } },
+    node: { ...entry.node, children: [], props: { ...entry.node.props, richText: bold } },
   };
   expect(shapeRecord(richEntry, "page:1").props.richText).toEqual(bold);
 
   const markedShape = { ...record, props: { ...record.props, richText: bold } } as unknown as TLShape;
-  expect(JSON.parse(String(shapeToPatchProps(markedShape).richText))).toEqual(bold);
+  expect(parseRich(shapeToPatchProps(markedShape).richText)).toEqual(bold);
 });
 
-test("arrow labels cleared on the canvas write empty text to source", () => {
+test("arrow labels cleared on the canvas write empty rich text to source", () => {
   const entry: PlanEntry = {
     key: "a.tsx#0", file: "a.tsx", sourceId: "0", parentKey: null, siblingIndex: 0,
     node: {
-      type: "arrow", parent: null, children: [],
-      props: { x: 0, y: 0, start: { x: 0, y: 0 }, end: { x: 100, y: 0 }, text: "Label" },
+      type: "arrow", parent: null, children: [textNode("Label")],
+      props: { x: 0, y: 0, start: { x: 0, y: 0 }, end: { x: 100, y: 0 } },
     },
   };
   const record = shapeRecord(entry, "page:1");
   const patch = shapeToPatchProps({ ...record, props: { ...record.props, richText: toRichText("") } } as unknown as TLShape);
-  expect(patch.text).toBe("");
-  expect(patch.richText).toBeUndefined();
+  expect(plainText(parseRich(patch.richText))).toBe("");
 });
 
 test("every fill style tldraw 5's panel offers survives canvas → source → canvas", () => {

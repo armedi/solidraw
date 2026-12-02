@@ -7,11 +7,11 @@ export default function App() {
     <>
       <frame name="Inner" x={240} y={80} w={360} h={150}>
         <rect x={20} y={30} w={120} h={90} color="blue" />
-        <text x={30} y={160} text="Inside frame" />
+        <text x={30} y={160}>Inside frame</text>
         <Badge />
       </frame>
-      <rect x={620} y={400} w={160} h={100} r={8} color="violet" fill="semi" />
-      <text x={60} y={380} text="Top-level label" />
+      <rect x={620} y={400} w={160} h={100} color="violet" fill="semi" />
+      <text x={60} y={380}>Top-level label</text>
     </>
   );
 }

@@ -13,28 +13,30 @@ SoliDraw is an editor for **SolidJS** UI code. Your `.tsx` files on disk are the
 
 ## JSX tags (native tldraw shapes)
 
-Convenience geo tags map to tldraw `geo` with a fixed `geo` kind; use `<geo geo="…">` for any kind. `<rect>` is native **geo** (`geo="rectangle"`). Corner radius **`r` is not supported** on native geo (ignored); use a plain rectangle or accept square corners.
+Convenience geo tags map to tldraw `geo` with a fixed `geo` kind; use `<geo geo="…">` for any kind. `<rect>` is native **geo** (`geo="rectangle"`). Props are derived from `@tldraw/tlschema`, so only native fields are accepted: there is no corner-radius `r`, and aliases such as `width`/`height`/`fontSize`/`startHead`/`endHead`/`label`/`stroke`/`text` do not exist.
 
 | Tag | Maps to | Main props (literal-only from canvas) |
 |-----|---------|----------------------------------------|
-| `rect`, `ellipse`, `triangle`, `diamond`, `star`, … | `geo` | `x y w h rotation opacity color labelColor fill dash size font align verticalAlign growY scale url` + text via `text` or children |
+| `rect`, `ellipse`, `triangle`, `diamond`, `star`, … | `geo` | `x y w h rotation opacity color labelColor fill dash size font align verticalAlign growY scale flipX flipY url richText` + label children |
 | `geo` | `geo` | above + **`geo`** kind |
-| `text` | `text` | `x y text/w/h autoSize scale color size/fontSize font textAlign rotation opacity` |
-| `note` | `note` | `x y w h text scale color labelColor size font align verticalAlign growY url fontSizeAdjustment` |
-| `arrow` | `arrow` | `x y start end` (point or **ref**), `bend text kind color fill dash size font labelColor arrowheadStart arrowheadEnd labelPosition scale rotation opacity` |
-| `line` | `line` | `x y points[] color dash size spline scale rotation opacity` |
-| `draw` | `draw` | `x y segments[] color fill dash size scale isComplete isClosed isPen rotation opacity` |
-| `highlight` | `highlight` | `x y segments[] color size scale isComplete isPen rotation opacity` |
+| `text` | `text` | `x y w autoSize scale color size font textAlign richText rotation opacity` + label children |
+| `note` | `note` | `x y scale color labelColor size font align verticalAlign growY url richText fontSizeAdjustment textLastEditedBy rotation opacity` + label children |
+| `arrow` | `arrow` | `x y start end` (point, **ref**, or `{ to: ref, …binding props }`), `bend kind color fill dash size font labelColor richText arrowheadStart arrowheadEnd labelPosition elbowMidPoint scale rotation opacity` + label children |
+| `line` | `line` | `x y points color dash size spline scale rotation opacity` |
+| `draw` | `draw` | `x y segments color fill dash size scale scaleX scaleY isComplete isClosed isPen rotation opacity` |
+| `highlight` | `highlight` | `x y segments color size scale scaleX scaleY isComplete isPen rotation opacity` |
 | `frame` | `frame` | `name x y w h rotation opacity color` + children |
 | `group` | `group` | `x y rotation opacity` + children |
-| `image` | `image` | `x y w h src/url altText playing flipX flipY rotation opacity` |
-| `video` | `video` | `x y w h src/url altText playing autoplay time rotation opacity` |
-| `bookmark` | `bookmark` | `x y w h url rotation opacity` |
+| `image` | `image` | `x y w h src url assetId altText playing crop flipX flipY rotation opacity` |
+| `video` | `video` | `x y w h src url assetId altText playing autoplay time rotation opacity` |
+| `bookmark` | `bookmark` | `x y w h url assetId rotation opacity` |
 | `embed` | `embed` | `x y w h url rotation opacity` |
 | `mermaid` | one Pele SVG diagram object | `x y rotation opacity isLocked`, source as children, `code`, or `source`; non-resizable |
 | `table` (+ `thead` `tbody` `tr` `th` `td`) | one table object | `x y w rotation opacity isLocked color labelColor fill dash font size`; cell text as children; **no `h`**; `colSpan` on `th`/`td` |
 
 Shared on all tags: `x`, `y`, `rotation` (full precision degrees in source), `opacity`, `isLocked`, optional `meta` (JSON primitives merged into shape meta, never overwriting SoliDraw keys), and Solid-style pointer handlers (below).
+
+`note` also exposes tldraw's `fontSizeAdjustment` and `textLastEditedBy`; the editor recomputes them on note text edits, so treat them as machine-managed values rather than layout inputs.
 
 ### Element ids
 
@@ -66,7 +68,7 @@ A `<table>` is **one** shape, like `<mermaid>`, so a move, rotate, resize, delet
 - **Height is automatic.** There is no `h`: the table grows to fit its wrapped rows.
 - **Width.** Omit `w` and columns size to their content, capped at a soft wrap width. Set `w` (or drag the side handles on canvas) and columns share that width in proportion to their content, wrapping text; the height grows to match.
 - **Borders and headers.** Full outer and inner grid borders use `color`; `<th>` cells (and cells in `<thead>`) are bold with a subtle tint of `color`, in light and dark mode.
-- **Editing cells.** Double-click any literal cell to edit it with tldraw's own text editor. A plain edit rewrites the cell's JSX children; adding formatting upgrades the cell to `<text richText={…} />`. Explicit `<text>` cells patch that element. A cell produced by code (`<td>{row.name}</td>`, `<For>`) is read-only on the canvas: the edit is refused and the canvas restores, while the table itself stays movable and stylable if its own props are literal.
+- **Editing cells.** Double-click any literal cell to edit it with tldraw's own text editor. A plain edit rewrites the cell's JSX children; adding formatting upgrades the cell to `<text richText={…} />`. An explicit `<text>` cell keeps its element: plain edits write its children, formatted edits write `richText={…}` and clear the children. A cell produced by code (`<td>{row.name}</td>`, `<For>`) is read-only on the canvas: the edit is refused and the canvas restores, while the table itself stays movable and stylable if its own props are literal.
 - **No `rowSpan`, no per-cell `align` / `color` props, no `h`.** Use `<text>` for cell-level styling.
 
 ### Shape events
@@ -123,7 +125,13 @@ let b;
 <arrow start={a} end={b} />
 ```
 
-Code → canvas creates tldraw arrow **bindings**. Canvas → code: rebinding writes `start={refName}` / `end={refName}`; if the target had no ref, SoliDraw adds `let refName;` and `ref={refName}` on that element. Unbinding writes a `{x,y}` point literal.
+Code → canvas creates tldraw arrow **bindings**. A terminal can also carry tldraw's binding props verbatim:
+
+```tsx
+<arrow start={{ to: a, normalizedAnchor: { x: 0.75, y: 0.5 }, isPrecise: true }} end={b} />
+```
+
+Canvas → code preserves `normalizedAnchor`, `isExact`, `isPrecise` and `snap`: rebinding writes `start={refName}` when all four are defaults and `start={{ to: refName, … }}` otherwise; if the target had no ref, SoliDraw adds `let refName;` and `ref={refName}` on that element. Unbinding writes a `{x,y}` point literal.
 
 ### Mermaid
 
@@ -303,6 +311,8 @@ export default {
   order: ["index", "about"],
 } satisfies PagesMeta;
 ```
+
+Every native tag's props are derived from `@tldraw/tlschema` (`Partial<TL*ShapeProps>` with structural fields implicit), so the compiler accepts exactly what the canvas stores — no aliases and no extra SoliDraw-only props. `@tldraw/tlschema` is a dependency of `solidraw`, so it resolves from its own install.
 
 `solidraw/jsx` is the intrinsic-element map (`rect`, `text`, `frame`, …), copied from the plugin package so app code never names `vite-plugin-solidraw`. With `"jsxImportSource": "solidraw"`, TypeScript resolves the same file through `solidraw/jsx-runtime`; the triple-slash reference stays for the event types (`SolidrawPointerEvent`). `PagesMeta` is a type-only export: `dist/index.js` does not import Vite, and `import type` is erased. The editor process never loads this package.
 
@@ -559,6 +569,8 @@ Metrics exposed on `window.__solidrawSyncMetrics()`: `hmrBatchCount`, `fallbackR
 **Top-level shapes.** tldraw frames are optional. The scene entry’s returned JSX (a single element or a fragment) is the **scene root** (`__root__` in the API). Any literal `frame` / `rect` / `text` at that root (or inside components rendered there) becomes a page-level shape when tldraw’s `parentId` is the page. Canvas inserts and reparents follow tldraw’s parent chain: page → scene root (wrapping a lone root element in `<>…</>` when needed); managed frame/group → that JSX node. See `e2e/fixtures/scene/TopLevelApp.tsx`, `e2e/fixtures/scene/FramelessApp.tsx`, and `e2e/toplevel.spec.ts`.
 
 **Canvas → code.** User edits go to the middleware, which edits the file through a per-file queue: the edit is built from the latest on-disk content inside the lock, the result must parse, the write is atomic (temp file + rename), and unchanged content is not written. User changes in the tldraw store are collected per gesture and flushed once the pointer is up and no text is being edited, sending only the props that actually changed — one drag / one style-panel click / one text edit = one write. Prop patches are **text splices of just the attribute value** (your formatting and comments survive); inserts, deletes and z-order reorders are splices too. A shape drawn with a toolbar tool is provisional: it's replaced by the JSX-rendered shape (and selected) once the insert lands. The write then flows back through the HMR path above: exactly one reconcile per save.
+
+Text content is written in the property's native JSX form: a plain edit on `<text>`, geo, `<note>` or `<arrow>` rewrites **children** and removes any `richText` attribute; a formatted (marked or multi-block) edit writes `richText={…}` and clears the children. Computed children, nested shapes, spreads and computed text attributes are refused with a lock instead of being overwritten. Deleting the label text in source keeps the canvas label (so a transient render cannot erase it); clear it on the canvas, or author an explicit `richText` value.
 
 ### Element identity: no ids in your source
 

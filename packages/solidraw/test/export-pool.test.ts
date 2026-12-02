@@ -38,7 +38,7 @@ const TIMEOUT = 180_000;
 const STABLE_PAGE = `export default function Stable() {
   return (
     <frame name="Stable" w={420} h={240}>
-      <text x={20} y={40} text="Stable heading" color="black" font="sans" />
+      <text x={20} y={40} color="black" font="sans" >Stable heading</text>
       <rect x={20} y={70} w={150} h={60} color="blue" fill="solid" dash="solid" />
       <rect x={200} y={70} w={150} h={60} color="green" fill="semi" dash="dashed" />
       <rect x={200} y={150} w={150} h={60} color="red" fill="none" dash="dotted" />
@@ -52,7 +52,7 @@ const FRESH_PAGE = `import FreshChild from "../components/FreshChild.tsx";
 export default function Fresh() {
   return (
     <frame name="Fresh" w={420} h={220}>
-      <text x={20} y={40} text="Version one" color="black" font="sans" />
+      <text x={20} y={40} color="black" font="sans" >Version one</text>
       <FreshChild />
     </frame>
   );
@@ -60,7 +60,7 @@ export default function Fresh() {
 `;
 
 const FRESH_CHILD = `export default function FreshChild() {
-  return <text x={20} y={100} text="Child one" color="blue" font="sans" />;
+  return <text x={20} y={100} color="blue" font="sans" >Child one</text>;
 }
 `;
 
@@ -433,7 +433,7 @@ describe("ExportPool", () => {
 
       writeFileSync(
         path.join(project, "pages/added.tsx"),
-        `export default function Added() {\n  return <text x={0} y={0} text="Added page" color="black" font="sans" />;\n}\n`,
+        `export default function Added() {\n  return <text x={0} y={0} color="black" font="sans" >Added page</text>;\n}\n`,
       );
       const added = await run("added", "four");
       expect(added).toContain("Added page");
@@ -722,7 +722,7 @@ describe("ExportPool", () => {
       const project = createProject({
         "pages/noisy.tsx": `export default function Noisy() {
   console.error("T4 marker");
-  return <text x={0} y={0} text="Noisy page" color="black" font="sans" />;
+  return <text x={0} y={0} color="black" font="sans" >Noisy page</text>;
 }
 `,
       });

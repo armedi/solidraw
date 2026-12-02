@@ -32,8 +32,8 @@ export default function Page() {
   let db;
   return (
     <frame name="Architecture" w={800} h={400}>
-      <rect ref={api} x={40} y={80} w={200} h={100} color="blue" fill="semi" text="API" />
-      <rect ref={db} x={520} y={80} w={200} h={100} color="green" fill="semi" text="Postgres" />
+      <rect ref={api} x={40} y={80} w={200} h={100} color="blue" fill="semi">API</rect>
+      <rect ref={db} x={520} y={80} w={200} h={100} color="green" fill="semi">Postgres</rect>
       <arrow start={api} end={db} />
       <mermaid x={40} y={240}>{`flowchart LR
   UI --> API --> DB`}</mermaid>
@@ -74,6 +74,10 @@ npx playwright@1.64.0 install chromium
 ```
 
 Projects made with `create-solidraw` already have this set up.
+
+Props are typed from `@tldraw/tlschema` (the same schema the canvas stores),
+so `solidraw` declares `@tldraw/tlschema` as a dependency and consumer
+typechecking resolves it from `solidraw`'s own install.
 
 ## Agents
 

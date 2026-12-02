@@ -71,7 +71,7 @@ function cellTextProps(text: Node | null, bare: boolean) {
   const out: Partial<TableCell> = {};
   if (!bare && p.color != null) out.color = pickStyle(p.color, STYLE_COLORS, "black") as TLDefaultColorStyle;
   if (!bare && p.font != null) out.font = pickStyle(p.font, STYLE_FONTS, "sans") as TLDefaultFontStyle;
-  if (!bare && (p.size != null || p.fontSize != null)) out.size = pickStyle(p.size ?? p.fontSize, STYLE_SIZES, "s") as TLDefaultSizeStyle;
+  if (!bare && p.size != null) out.size = pickStyle(p.size, STYLE_SIZES, "s") as TLDefaultSizeStyle;
   if (!bare && p.textAlign != null) {
     const align = pickStyle(p.textAlign, STYLE_TEXT_ALIGNS, "start");
     out.textAlign = align === "middle" ? "middle" : align === "end" ? "end" : "start";

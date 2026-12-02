@@ -42,14 +42,14 @@ const DETERMINISTIC_PAGE = `export default function Deterministic() {
     <>
       <rect id="filled" x={0} y={0} w={120} h={60} dash="solid" color="red" fill="solid" />
       <rect id="outline" x={160} y={0} w={120} h={60} dash="solid" color="blue" />
-      <text id="label" x={0} y={100} text="Deterministic export" />
+      <text id="label" x={0} y={100}>Deterministic export</text>
     </>
   );
 }
 `;
 
 const FRESH_COMPONENT = `export default function Label(props: { text: string }) {
-  return <text x={40} y={40} text={props.text + " component1"} />;
+  return <text x={40} y={40}>{props.text + " component1"}</text>;
 }
 `;
 

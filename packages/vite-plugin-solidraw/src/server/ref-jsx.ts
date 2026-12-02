@@ -2,7 +2,7 @@
 import * as t from "@babel/types";
 import recast from "recast";
 import { findJsxElementPath, parseAst } from "./jsx-locator.ts";
-import { literalText } from "./patch-jsx.ts";
+import { arrowTerminalExpression, isLiteralData } from "./jsx-text.ts";
 import { LAYOUT_TAGS } from "../shared/shapes.ts";
 
 export type RefPatchResult =
@@ -75,24 +75,21 @@ function insertLetDeclaration(source: string, elPath, name: string) {
   return source;
 }
 
-function arrowTerminalInner(value: string): string {
-  if (value.startsWith("@ref:")) return value.slice(5);
-  if (value.startsWith("{")) {
-    try {
-      const o = JSON.parse(value) as { x?: number; y?: number };
-      if (typeof o.x === "number" && typeof o.y === "number") {
-        const rx = Math.round(o.x * 100) / 100;
-        const ry = Math.round(o.y * 100) / 100;
-        return ` x: ${rx}, y: ${ry} `;
-      }
-    } catch {
-      /* fall through */
-    }
-  }
-  return value;
+/** An existing terminal that may be replaced: a bare ref or a literal point/binding object. */
+function isEditableTerminal(value: unknown): boolean {
+  if (!value || !t.isJSXExpressionContainer(value)) return true;
+  const expr = value.expression;
+  if (t.isIdentifier(expr)) return true;
+  if (!t.isObjectExpression(expr)) return isLiteralData(expr);
+  return expr.properties.every((prop) => {
+    if (!t.isObjectProperty(prop) || prop.computed) return false;
+    const key = t.isIdentifier(prop.key) ? prop.key.name : t.isStringLiteral(prop.key) ? prop.key.value : null;
+    if (key === "to") return t.isIdentifier(prop.value);
+    return isLiteralData(prop.value);
+  });
 }
 
-/** Patch arrow `start`/`end` to a ref identifier or point object literal. */
+/** Patch arrow `start`/`end` to a ref identifier, binding object, or point literal. */
 export function patchArrowTerminal(
   source: string,
   line: number,
@@ -107,15 +104,16 @@ export function patchArrowTerminal(
   if (!elPath) return { ok: false, error: "Arrow element not found" };
   const opening = elPath.node.openingElement;
   if (!t.isJSXIdentifier(opening.name, { name: "arrow" }) || !["start", "end"].includes(prop)) return { ok: false, error: "Arrow terminal edits require an <arrow> and start/end" };
+  const terminal = arrowTerminalExpression(value);
+  if (!terminal) return { ok: false, error: "Arrow terminal value is not a ref, binding object, or point" };
   const attrs = opening.attributes ?? [];
   const attr = attrs.find((a) => t.isJSXAttribute(a) && t.isJSXIdentifier(a.name) && a.name.name === prop);
-  const inner = arrowTerminalInner(value).trim();
-  const isPoint = inner.includes(":") && !value.startsWith("@ref:");
-  const expr = isPoint ? `{{ ${inner} }}` : `{${inner}}`;
+  if (attr?.value && !isEditableTerminal(attr.value)) {
+    return { ok: false, error: "Arrow terminal is computed and read-only", locked: true };
+  }
+  const expr = terminal.expr;
   let next: string;
-  if (attr?.value && t.isJSXExpressionContainer(attr.value)) {
-    next = source.slice(0, attr.value.start) + expr + source.slice(attr.value.end);
-  } else if (attr?.value) {
+  if (attr?.value) {
     next = source.slice(0, attr.value.start) + expr + source.slice(attr.value.end);
   } else {
     const anchor = attrs.length ? attrs[attrs.length - 1].end : opening.name.end;
@@ -123,5 +121,5 @@ export function patchArrowTerminal(
   }
   const reparsed = parseAst(next);
   if (reparsed.error) return { ok: false, error: reparsed.error };
-  return { ok: true, content: next, refName: value.startsWith("@ref:") ? value.slice(5) : "" };
+  return { ok: true, content: next, refName: terminal.refName };
 }

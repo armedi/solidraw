@@ -84,7 +84,7 @@ test("source reconciles update locks and remove locked nested shapes", async ({ 
   await openEditor(page, { pageName: "Diagrams" });
   const lockState = () => page.evaluate(() => (window as any).__solidrawEditor.getCurrentPageShapes().map((s: any) => [s.meta?.solidrawKey, s.isLocked]));
   await expect.poll(lockState).toContainEqual([K("1"), true]);
-  save(FILE, source.replace('<rect x={0} y={0} w={100} h={80} isLocked={true} />', '<text x={0} y={0} isLocked={true} text="Replaced" />'));
+  save(FILE, source.replace('<rect x={0} y={0} w={100} h={80} isLocked={true} />', '<text x={0} y={0} isLocked={true}>Replaced</text>'));
   await expect.poll(async () => (await shapes(page))[K("0.0")]?.type).toBe("text");
   await expect.poll(async () => Object.values(await shapes(page)).filter((s) => s.type === "geo").length).toBe(2);
   save(FILE, source.replaceAll("isLocked={true}", "isLocked={false}"));
@@ -100,7 +100,7 @@ test("source reconciles update locks and remove locked nested shapes", async ({ 
 });
 
 test("arrow labels round-trip from source text through canvas richText edits", async ({ page }) => {
-  save(FILE, scene(`<arrow x={40} y={40} start={{x:0,y:0}} end={{x:180,y:0}} text="Hello" />`));
+  save(FILE, scene(`<arrow x={40} y={40} start={{x:0,y:0}} end={{x:180,y:0}}>Hello</arrow>`));
   await openEditor(page, { pageName: "Diagrams" });
   const labelText = () => page.evaluate(() => {
     const ed = (window as any).__solidrawEditor;
@@ -120,7 +120,7 @@ test("arrow labels round-trip from source text through canvas richText edits", a
       props: { richText: { type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: "Edited" }] }] } },
     });
   });
-  await expect.poll(() => read(FILE)).toContain('text="Edited"');
+  await expect.poll(() => read(FILE)).toContain('>Edited</arrow>');
   await expectEditorSyncIdle(page);
   expectParses(FILE);
   await reloadEditor(page, { pageName: "Diagrams" });

@@ -1,6 +1,7 @@
 import {
-  getPointsFromDrawSegment,
+  b64Vecs,
   sortByIndex,
+  toRichText,
   type IndexKey,
   type Editor,
   type TLArrowBinding,
@@ -8,25 +9,49 @@ import {
   type TLDrawShapeSegment,
   type TLShape,
 } from "tldraw";
-import { plainTextFromRichText, richTextToSourceLiteral } from "../shared/rich-text.ts";
 import { GEO_KINDS, tagFromTldrawShape } from "../shared/shapes.ts";
 import { type PatchProps } from "./design-bridge.ts";
+import { REMOVE_PROP } from "../shared/source-batch.ts";
 
-function richTextToPlain(richText: unknown): string {
-  return plainTextFromRichText(richText);
+/** Serialize a shape's rich text for the server's plain-vs-formatted writer. */
+function richTextProp(richText: unknown): string {
+  return JSON.stringify(richText && typeof richText === "object" ? richText : toRichText(""));
+}
+
+const DEFAULT_BINDING = { normalizedAnchor: { x: 0.5, y: 0.5 }, isExact: false, isPrecise: false, snap: "none" };
+
+/**
+ * Encode a bound terminal. Only non-default binding props are carried (the
+ * renderer fills the rest from tldraw's defaults), and the anchor is rounded
+ * like every other written coordinate, so a pointer-derived 0.49999999 anchor
+ * does not make the source unreadable.
+ */
+function arrowBindingValue(ref: string, binding: TLArrowBinding["props"]): string {
+  const anchor = { x: round2(binding.normalizedAnchor.x), y: round2(binding.normalizedAnchor.y) };
+  const props: Record<string, unknown> = {};
+  if (anchor.x !== DEFAULT_BINDING.normalizedAnchor.x || anchor.y !== DEFAULT_BINDING.normalizedAnchor.y) {
+    props.normalizedAnchor = anchor;
+  }
+  if (binding.isExact !== DEFAULT_BINDING.isExact) props.isExact = binding.isExact;
+  if (binding.isPrecise !== DEFAULT_BINDING.isPrecise) props.isPrecise = binding.isPrecise;
+  if (binding.snap !== DEFAULT_BINDING.snap) props.snap = binding.snap;
+  if (!Object.keys(props).length) return `@ref:${ref}`;
+  return `@bind:${JSON.stringify({ to: ref, ...props })}`;
 }
 
 const round2 = (n: number) => Math.round(n * 100) / 100;
 
-/** Draw/highlight store segments as base64 paths; source uses point lists. */
-function drawSegmentsToProp(segments: unknown, scaleX: unknown, scaleY: unknown) {
+/**
+ * Draw/highlight store segments as base64 paths; source uses point lists.
+ * The raw decoded points are written (not `getPointsFromDrawSegment`): for a
+ * `straight` segment tldraw stores two endpoints, but that helper interpolates
+ * a full polyline, which reads back as a collapsed 1px segment.
+ */
+function drawSegmentsToProp(segments: unknown) {
   if (!Array.isArray(segments)) return [];
-  const sx = Number(scaleX ?? 1);
-  const sy = Number(scaleY ?? 1);
   return (segments as TLDrawShapeSegment[]).map((segment) => ({
     type: segment.type,
-    points: getPointsFromDrawSegment(segment, Number.isFinite(sx) ? sx : 1, Number.isFinite(sy) ? sy : 1)
-      .map((pt) => ({ x: round2(pt.x), y: round2(pt.y), z: round2(pt.z) })),
+    points: b64Vecs.decodePoints(segment.path, segment.dim ?? 3).map((pt) => ({ x: round2(pt.x), y: round2(pt.y), z: round2(pt.z ?? 0.5) })),
   }));
 }
 
@@ -99,11 +124,9 @@ export function shapeToPatchProps(shape: TLShape, editor?: Editor): PatchProps {
     }
     props.growY = Number(p.growY ?? 0);
     props.scale = Number(p.scale ?? 1);
-    if (p.richText) {
-      const serialized = JSON.stringify(p.richText);
-      if (serialized.includes('"marks"')) props.richText = richTextToSourceLiteral(p.richText);
-      else props.text = richTextToPlain(p.richText);
-    }
+    props.flipX = Boolean(p.flipX);
+    props.flipY = Boolean(p.flipY);
+    props.richText = richTextProp(p.richText);
   } else if (type === "frame") {
     props.w = round2(Number(p.w));
     props.h = round2(Number(p.h));
@@ -112,40 +135,31 @@ export function shapeToPatchProps(shape: TLShape, editor?: Editor): PatchProps {
   } else if (type === "group") {
     // position only
   } else if (type === "text") {
-    if (p.richText) {
-      const serialized = JSON.stringify(p.richText);
-      if (serialized.includes('"marks"')) props.richText = richTextToSourceLiteral(p.richText);
-      else props.text = richTextToPlain(p.richText);
-    } else props.text = richTextToPlain(p.richText);
+    props.richText = richTextProp(p.richText);
     if (typeof p.color === "string") props.color = p.color;
-    if (typeof p.size === "string") props.fontSize = p.size;
+    if (typeof p.size === "string") props.size = p.size;
     if (typeof p.font === "string") props.font = p.font;
     if (typeof p.textAlign === "string") props.textAlign = p.textAlign;
     props.scale = Number(p.scale ?? 1);
     props.w = round2(Number(p.w));
     if (p.autoSize === false) props.autoSize = false;
   } else if (type === "note") {
-    if (p.richText) {
-      const serialized = JSON.stringify(p.richText);
-      if (serialized.includes('"marks"')) props.richText = richTextToSourceLiteral(p.richText);
-      else props.text = richTextToPlain(p.richText);
-    } else props.text = richTextToPlain(p.richText);
+    props.richText = richTextProp(p.richText);
     for (const k of ["color", "labelColor", "size", "font", "align", "verticalAlign", "url"]) {
       if (typeof p[k] === "string") props[k] = p[k] as string;
     }
     props.growY = Number(p.growY ?? 0);
     props.scale = Number(p.scale ?? 1);
+    if (p.fontSizeAdjustment != null) props.fontSizeAdjustment = Number(p.fontSizeAdjustment);
+    if (typeof p.textLastEditedBy === "string") props.textLastEditedBy = p.textLastEditedBy;
   } else if (type === "arrow") {
     for (const k of ["color", "fill", "dash", "size", "font", "labelColor", "kind"]) {
       if (typeof p[k] === "string") props[k] = p[k] as string;
     }
     props.bend = Number(p.bend ?? 0);
-    if (p.richText) {
-      const serialized = JSON.stringify(p.richText);
-      if (serialized.includes('"marks"')) props.richText = richTextToSourceLiteral(p.richText);
-      else props.text = richTextToPlain(p.richText);
-    } else props.text = "";
+    props.richText = richTextProp(p.richText);
     props.labelPosition = Number(p.labelPosition ?? 0.5);
+    if (typeof p.elbowMidPoint === "number") props.elbowMidPoint = p.elbowMidPoint;
     if (typeof p.arrowheadStart === "string") props.arrowheadStart = p.arrowheadStart;
     if (typeof p.arrowheadEnd === "string") props.arrowheadEnd = p.arrowheadEnd;
     props.scale = Number(p.scale ?? 1);
@@ -165,13 +179,19 @@ export function shapeToPatchProps(shape: TLShape, editor?: Editor): PatchProps {
   } else if (type === "draw" || type === "highlight") {
     if (typeof p.color === "string") props.color = p.color;
     if (typeof p.size === "string") props.size = p.size;
-    if (typeof p.dash === "string") props.dash = p.dash;
     props.scale = Number(p.scale ?? 1);
-    props.segments = JSON.stringify(drawSegmentsToProp(p.segments, p.scaleX, p.scaleY));
+    // Points are written in the shape's own (unscaled) space, with the live
+    // lazy-resize factors alongside them. Baking the factors into the points
+    // would re-apply a source `scaleX` on every reconcile.
+    props.segments = JSON.stringify(drawSegmentsToProp(p.segments));
+    // Always written so returning to 1 (undoing a resize) is a change too.
+    props.scaleX = Number(p.scaleX ?? 1);
+    props.scaleY = Number(p.scaleY ?? 1);
     props.isComplete = Boolean(p.isComplete);
     props.isPen = Boolean(p.isPen);
     if (type === "draw") {
       if (typeof p.fill === "string") props.fill = p.fill;
+      if (typeof p.dash === "string") props.dash = p.dash;
       props.isClosed = Boolean(p.isClosed);
     }
   } else if (type === "image" || type === "video") {
@@ -184,9 +204,17 @@ export function shapeToPatchProps(shape: TLShape, editor?: Editor): PatchProps {
       if (assetSrc) props.src = assetSrc;
     }
     if (!props.src && typeof p.url === "string" && p.url) props.src = p.url;
-    if (type === "video") {
+    if (type === "image") {
+      props.playing = Boolean(p.playing);
+      props.flipX = Boolean(p.flipX);
+      props.flipY = Boolean(p.flipY);
+      // `null` means "uncropped"; the sentinel removes an existing attribute
+      // (an insert skips it).
+      props.crop = p.crop == null ? REMOVE_PROP : JSON.stringify(p.crop);
+    } else {
       props.playing = Boolean(p.playing);
       props.autoplay = Boolean(p.autoplay);
+      props.time = Number(p.time ?? 0);
     }
     if (typeof p.altText === "string" && p.altText) props.altText = p.altText;
   } else if (type === "bookmark" || type === "embed") {
@@ -210,7 +238,7 @@ function patchArrowTerminals(shape: TLShape, editor: Editor, props: PatchProps) 
       const target = editor.getShape(b.toId);
       const ref = target?.meta?.solidrawRef;
       if (typeof ref === "string" && ref) {
-        props[term] = `@ref:${ref}`;
+        props[term] = arrowBindingValue(ref, b.props);
         continue;
       }
       if (target?.meta?.solidrawKey) {

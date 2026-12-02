@@ -397,14 +397,16 @@ function textShape(
   const y = center.y - (Math.sin(rotation) * measured.w + Math.cos(rotation) * measured.h) / 2;
   const props: Record<string, unknown> = {
     x, y, w: measured.w / scale,
-    ...(richMarkedRuns(group?.runs ?? text.runs) ? { richText: rich } : { text: (group?.text ?? text.content) }),
-    color, fontSize: "s", font: "sans",
+    ...(richMarkedRuns(group?.runs ?? text.runs) ? { richText: rich } : {}),
+    color, size: "s", font: "sans",
     textAlign: align,
     scale,
     ...(Math.abs(text.rotation) > 0.0001 ? { rotation: (text.rotation * 180) / Math.PI } : {}),
     opacity,
   };
   const output = node("text", props);
+  // A plain label is JSX children, never a `text` prop.
+  if (!richMarkedRuns(group?.runs ?? text.runs)) output.text = group?.text ?? text.content;
   const box = rotatedRectBounds(measured.w, measured.h, rotation);
   return { node: output, bounds: { x: x + box.x, y: y + box.y, w: box.w, h: box.h } };
 }
@@ -1013,7 +1015,7 @@ function countNodes(children: ConvertedNode[]): number {
 
 function jsxBytes(children: ConvertedNode[]): number {
   const serialize = (node: ConvertedNode): string =>
-    `<${node.tag} ${Object.keys(node.props).length} ${node.children?.length ?? 0}>${(node.children ?? []).map(serialize).join("")}</${node.tag}>`;
+    `<${node.tag} ${Object.keys(node.props).length} ${node.children?.length ?? 0} ${node.text?.length ?? 0}>${(node.children ?? []).map(serialize).join("")}</${node.tag}>`;
   return new TextEncoder().encode(children.map(serialize).join("")).length +
     new TextEncoder().encode(JSON.stringify(children)).length;
 }
