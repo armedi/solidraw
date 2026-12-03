@@ -171,7 +171,7 @@ test("a left-handle resize keeps the right edge fixed and clamps at the minimum"
   expectParses(FILE);
 });
 
-test("the style panel edits table color, labelColor, fill, dash, font and size into source", async ({ page }) => {
+test("the style panel edits table color, fill, dash, font and size into source", async ({ page }) => {
   save(FILE, scene(`<table x={40} y={40} w={360}><tr><th>Header</th></tr><tr><td>Body</td></tr></table>`));
   await openEditor(page);
   await expect.poll(async () => (await tableModel(page))?.type).toBe("solidraw-table");
@@ -186,14 +186,11 @@ test("the style panel edits table color, labelColor, fill, dash, font and size i
     await button.click();
   };
   await click("style.color.blue");
-  // The table's own cell-text picker, rendered by our panel section.
-  await click("style.table-label-color.green");
   await click("style.fill.semi");
   await click("style.dash.dashed");
   await click("style.font.mono");
   await click("style.size.l");
   await expect.poll(() => read(FILE), { timeout: 20_000 }).toMatch(/<table[^>]*color="blue"/);
-  await expect.poll(() => read(FILE)).toContain('labelColor="green"');
   await expect.poll(() => read(FILE)).toContain('fill="semi"');
   await expect.poll(() => read(FILE)).toContain('dash="dashed"');
   await expect.poll(() => read(FILE)).toContain('font="mono"');

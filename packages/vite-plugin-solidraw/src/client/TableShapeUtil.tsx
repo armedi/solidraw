@@ -42,8 +42,7 @@ import {
   type TLRichText,
   type TLShapeId,
 } from "tldraw";
-import type { TableCell, TableShape } from "../shared/shapes.ts";
-import { TableLabelColorStyle } from "./table-style.ts";
+import { STYLE_COLORS, type TableCell, type TableShape } from "../shared/shapes.ts";
 import { isEventHandlerProp } from "../shared/event-props.ts";
 import {
   cellAtPoint,
@@ -136,7 +135,7 @@ export class TableShapeUtil extends ShapeUtil<TableShape> {
   static override props = {
     w: T.number,
     color: DefaultColorStyle,
-    labelColor: TableLabelColorStyle,
+    labelColor: T.literalEnum(...STYLE_COLORS),
     fill: DefaultFillStyle,
     dash: DefaultDashStyle,
     font: DefaultFontStyle,

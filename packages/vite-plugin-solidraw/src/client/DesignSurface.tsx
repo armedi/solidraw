@@ -22,7 +22,6 @@ import {
 import { clearCanvasOrderSnapshot, setCanvasSyncEntryFile, SOURCE_EDIT_REFUSED_KEY, wireCanvasToCode } from "./canvas-sync.ts";
 import { MermaidShapeUtil } from "./MermaidShapeUtil.tsx";
 import { TableShapeUtil } from "./TableShapeUtil.tsx";
-import { SolidrawStylePanel } from "./SolidrawStylePanel.tsx";
 import { MermaidConvertToolbar, solidrawUiComponents } from "./mermaid-convert-action.tsx";
 import { installMermaidClipboard } from "./mermaid-clipboard.ts";
 import {
@@ -75,7 +74,6 @@ const errorStyle: React.CSSProperties = {
   pointerEvents: "none",
 };
 const shapeUtils = [MermaidShapeUtil, TableShapeUtil];
-const solidrawComponents = { ...solidrawUiComponents, StylePanel: SolidrawStylePanel };
 
 /** The SoliDraw page: tldraw with its default UI, driven by the user's Solid scene. */
 export function DesignSurface({ options }: { options: SolidrawClientOptions }) {
@@ -520,7 +518,7 @@ export function DesignSurface({ options }: { options: SolidrawClientOptions }) {
     <div style={{ position: "fixed", inset: 0 }}>
       <Tldraw
         shapeUtils={shapeUtils}
-        components={solidrawComponents}
+        components={solidrawUiComponents}
         onMount={(ed) => {
           editorRef.current = ed;
           setRendererEditor(ed);
