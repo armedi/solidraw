@@ -9,7 +9,8 @@
  * through `server.ws` custom events and are reconciled in place.
  */
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { createRequire } from "node:module";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { IncomingMessage } from "node:http";
@@ -85,6 +86,24 @@ function distDir(): string {
   return path.dirname(fileURLToPath(import.meta.url));
 }
 
+const pluginRequire = createRequire(import.meta.url);
+
+/**
+ * Resolve one of the editor's own React packages from this plugin's install.
+ *
+ * The editor (`client.js`, `export-client.js`) and `tldraw` (plus its UI
+ * dependencies) must share a single React instance even if the host workspace
+ * or package manager hoists another React major next to `tldraw`. `resolve.dedupe`
+ * cannot do this because Vite resolves deduped packages from `config.root`,
+ * which either has no `react` (standalone Solid project) or has a parent app's
+ * React. Aliasing to the plugin's own install covers Vite's dev resolver,
+ * dep scanner, and Rolldown pre-bundler alike, and embeds the install path in
+ * Vite's config hash so switching CLI installs invalidates stale dep caches.
+ */
+function resolveEditorPackageDir(pkg: string): string {
+  return posix(path.dirname(realpathSync(pluginRequire.resolve(`${pkg}/package.json`))));
+}
+
 const HTML = `<!doctype html>
 <html lang="en">
   <head>
@@ -144,6 +163,8 @@ export default function solidraw(options: SolidrawOptions = {}): Plugin[] {
   const rendererFile = path.join(dist, "renderer.js");
   const clientFile = path.join(dist, "client.js");
   const exportClientFile = path.join(dist, "export-client.js");
+  const reactDir = resolveEditorPackageDir("react");
+  const reactDomDir = resolveEditorPackageDir("react-dom");
   let root = process.cwd();
   let pagesDir = "pages";
   let pagesAbs = "";
@@ -219,7 +240,13 @@ export default function solidraw(options: SolidrawOptions = {}): Plugin[] {
     config() {
       return {
         appType: "custom",
-        resolve: { dedupe: ["solid-js"] },
+        resolve: {
+          dedupe: ["solid-js"],
+          alias: [
+            { find: "react-dom", replacement: reactDomDir },
+            { find: "react", replacement: reactDir },
+          ],
+        },
         optimizeDeps: {
           // Crawl the prebuilt editor (including Pele's renderer import) where
           // it is installed. A nested include
@@ -236,7 +263,7 @@ export default function solidraw(options: SolidrawOptions = {}): Plugin[] {
       pagesAbs = path.resolve(root, pagesDir);
       refreshPageEntries();
       const allow = config.server.fs.allow as string[];
-      for (const dir of installRoots(dist)) {
+      for (const dir of [...installRoots(dist), reactDir, reactDomDir]) {
         if (!allow.includes(dir)) allow.push(dir);
       }
     },

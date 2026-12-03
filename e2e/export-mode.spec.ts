@@ -268,8 +268,8 @@ function normalizeExportSvg(svg: string): string {
   return svg
     .replace(/solidraw-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/g, "ID")
     .replace(/(?:[0-9a-f]{2}-)*[0-9a-f]{2}(?=[-"')])/g, (match) => (match.length > 60 ? "HEXID" : match))
-    // tldraw numbers each exported element (`_export_N_`) and render (`_rN_`).
-    .replace(/_export_\d+(?:_r\d+)?_/g, "_export_N_")
+    // tldraw numbers each exported element (`_export_N_`) and React `useId` render (`_rN_` / `_r_N_`).
+    .replace(/_export_\d+(?:_+r_?[0-9a-z]+)?_+/g, "_export_N_")
     .replace(/solidraw-export-\d+-/g, "solidraw-export-N-");
 }
 

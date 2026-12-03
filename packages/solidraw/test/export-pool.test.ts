@@ -248,7 +248,7 @@ function listeningPorts(pid: number): number[] {
 function normalizeSvg(svg: string): string {
   return svg
     .replace(/solidraw-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/g, "ID")
-    .replace(/_export_\d+_r[0-9a-z]+_/g, "_export_N_")
+    .replace(/_export_\d+_+r_?[0-9a-z]+_+/g, "_export_N_")
     .replace(/_export_\d+_/g, "_export_N_")
     .replace(/solidraw-export-\d+-/g, "solidraw-export-N-");
 }

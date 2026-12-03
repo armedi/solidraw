@@ -132,7 +132,7 @@ function normalizeSvg(source: string): string {
     // Every shape/renderer id is a random per-export UUID.
     .replace(/solidraw-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/g, "ID")
     // A reused tab publishes a higher DOM/export counter on each export.
-    .replace(/_export_\d+_r\d+_/g, "_export_N_rN_")
+    .replace(/_export_\d+_+r_?[0-9a-z]+_+/g, "_export_N_rN_")
     .replace(/_export_\d+_/g, "_export_N_")
     .replace(/solidraw-export-\d+-/g, "solidraw-export-N-");
 }
