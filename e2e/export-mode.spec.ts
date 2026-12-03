@@ -22,7 +22,7 @@ const THROWING_PAGE = `export default function Throws() {
 
 const IMPORT_ERROR_PAGE = `import "../components/DoesNotExist";
 export default function MissingImport() {
-  return <text text="never rendered" />;
+  return <text>never rendered</text>;
 }
 `;
 
@@ -171,7 +171,7 @@ const DETERMINISTIC_PAGE = `export default function DeterministicPage() {
   let boxB;
   return (
     <>
-      <text x={40} y={40} text="Deterministic A" color="black" font="sans" />
+      <text x={40} y={40} color="black" font="sans">Deterministic A</text>
       <rect ref={boxA} x={40} y={80} w={160} h={80} color="blue" fill="solid" dash="solid" />
       <rect ref={boxB} x={260} y={80} w={160} h={80} color="green" fill="semi" dash="dashed" />
       <rect x={480} y={80} w={160} h={80} color="red" fill="none" dash="dotted" isLocked />
@@ -184,7 +184,7 @@ const DETERMINISTIC_PAGE = `export default function DeterministicPage() {
 `;
 
 const OTHER_PAGE = `export default function OtherPage() {
-  return <text x={0} y={0} text="Deterministic B" color="violet" font="sans" />;
+  return <text x={0} y={0} color="violet" font="sans">Deterministic B</text>;
 }
 `;
 
@@ -318,7 +318,7 @@ const FRAMED_PAGE = `export default function Framed() {
   return (
     <frame name="F" x={0} y={0} w={200} h={100}>
       <rect x={10} y={10} w={60} h={40} />
-      <text x={20} y={60} text="inside" />
+      <text x={20} y={60}>inside</text>
     </frame>
   );
 }

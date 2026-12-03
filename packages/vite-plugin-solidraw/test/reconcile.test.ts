@@ -68,8 +68,9 @@ test("two tables with equal attributes but different cells are distinct shapes b
   const table = (text: string): SolidrawNode => {
     const cell: SolidrawNode = { type: "td", props: { "data-solidraw-cell": "0.0" }, children: [], parent: null };
     const textNode: SolidrawNode = {
-      type: "text", props: { "data-solidraw-cell-bare": "", text }, children: [], parent: null,
+      type: "text", props: { "data-solidraw-cell-bare": "" }, children: [{ type: "#text", props: { text }, children: [], parent: null }], parent: null,
     };
+    textNode.children[0]!.parent = textNode;
     cell.children.push(textNode);
     const row: SolidrawNode = { type: "tr", props: {}, children: [cell], parent: null };
     const node: SolidrawNode = { type: "table", props: {}, children: [row], parent: null };

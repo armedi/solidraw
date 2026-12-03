@@ -299,7 +299,9 @@ async function commitSourceBatch(fullPath: string, batch: SourceBatch, log: (mes
               const ref = ensureRefOnElement(content, target.line, target.column, target.stableId);
               apply(ref);
               if (!ref.ok) break;
-              value = `@ref:${ref.refName}`;
+              value = value.binding
+                ? `@bind:${JSON.stringify({ to: ref.refName, ...value.binding })}`
+                : `@ref:${ref.refName}`;
             }
             const arrow = check(op.target, "arrow");
             apply(patchArrowTerminal(content, arrow.line, arrow.column, op.prop, value, arrow.stableId));

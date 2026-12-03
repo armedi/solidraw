@@ -32,7 +32,7 @@ const frameless = `export default function App() {
   return (
     <>
       <rect x={50} y={60} w={140} h={100} />
-      <text x={80} y={200} text="No frames" />
+      <text x={80} y={200}>No frames</text>
     </>
   );
 }
@@ -132,11 +132,11 @@ export default function App() {
     <>
       <frame name="Inner" x={240} y={80} w={360} h={150}>
         <rect x={20} y={30} w={120} h={90} color="blue" />
-        <text x={30} y={160} text="Inside frame" />
+        <text x={30} y={160}>Inside frame</text>
         <Badge />
       </frame>
-      <rect x={200} y={90} w={160} h={100} r={8} color="violet" fill="semi" />
-      <text x={60} y={380} text="Top-level label" />
+      <rect x={200} y={90} w={160} h={100} color="violet" fill="semi" />
+      <text x={60} y={380}>Top-level label</text>
     </>
   );
 }
@@ -151,5 +151,5 @@ test("delete at scene root removes a page-level element", () => {
   const r = deleteJsxElement(frameless, 4, 6, "0");
   if (!r.ok) throw new Error(r.error);
   if (r.content.includes("x={50}")) throw new Error("rect should be gone");
-  if (!r.content.includes('text="No frames"')) throw new Error("text remains");
+  if (!r.content.includes('>No frames</text>')) throw new Error("text remains");
 });

@@ -276,11 +276,11 @@ test("double-click editing a bare cell rewrites its JSX children; a marked edit 
 });
 
 test("double-click edits an explicit <text> cell and an empty cell", async ({ page }) => {
-  save(FILE, scene(`<table x={40} y={40} w={360}><tr><td><text textAlign="end" color="green" text="12ms" /></td><td /></tr></table>`));
+  save(FILE, scene(`<table x={40} y={40} w={360}><tr><td><text textAlign="end" color="green">12ms</text></td><td /></tr></table>`));
   await openEditor(page);
   await expect.poll(async () => (await tableModel(page))?.type).toBe("solidraw-table");
   await editCell(page, K("0"), 0, "9ms");
-  await expect.poll(() => read(FILE), { timeout: 20_000 }).toContain('text="9ms"');
+  await expect.poll(() => read(FILE), { timeout: 20_000 }).toContain('>9ms</text>');
   await expectEditorSyncIdle(page);
   // The explicit cell keeps its own props.
   expect(read(FILE)).toContain('textAlign="end"');

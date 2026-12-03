@@ -30,7 +30,7 @@ async function shapes(page: Page): Promise<Shape[]> {
     return ed.getCurrentPageShapes().map((s: any) => ({ id: s.id, type: s.type, x: s.x, y: s.y, parent: s.parentId, key: String(s.meta?.solidrawKey ?? "") }));
   });
 }
-const CHILDREN = `<geo x={20} y={20} w={100} h={60} /><text x={20} y={100} text="Child" />`;
+const CHILDREN = `<geo x={20} y={20} w={100} h={60} /><text x={20} y={100}>Child</text>`;
 
 test("a child component's container replaced by another container type keeps its children", async ({ page }) => {
   save(BADGE, `export default function Badge() {

@@ -18,7 +18,7 @@ const sample = `export default function App() {
     <frame name="Canvas" w={640} h={480}>
       <rect x={80} y={60} w={220} h={140} />
       <rect x={360} y={180} w={160} h={120} />
-      <text x={100} y={280} text="Hello SoliDraw" />
+      <text x={100} y={280}>Hello SoliDraw</text>
     </frame>
   );
 }
@@ -91,13 +91,13 @@ test("reorderJsxChildrenByKeys splices layout children around a component siblin
   <frame name="F">
     <rect x={1} />
     <Badge />
-    <text text="t" />
+    <text>t</text>
   </frame>
 );
 `;
   const r = reorderJsxChildrenByKeys(src, 0, 0, ["0.1", "0.0"], "0");
   if (!r.ok) throw new Error(r.error);
-  const expected = src.replace("<rect x={1} />", "@@").replace('<text text="t" />', "<rect x={1} />").replace("@@", '<text text="t" />');
+  const expected = src.replace("<rect x={1} />", "@@").replace('<text>t</text>', "<rect x={1} />").replace("@@", '<text>t</text>');
   if (r.content !== expected) throw new Error(r.content);
 });
 
@@ -186,11 +186,9 @@ test("patchArrowTerminal on multiline toolbar arrow", () => {
         color="black"
         kind="arc"
         bend={0}
-        text=""
         arrowheadStart="none"
         arrowheadEnd="arrow"
-        scale={1} start={rect0_18} end={rect0_19}
-      />
+        scale={1} start={rect0_18} end={rect0_19}></arrow>
     </frame>
   );
 }

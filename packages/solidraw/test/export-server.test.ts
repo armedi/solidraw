@@ -18,7 +18,7 @@ export default function WelcomePage() {
   return (
     <frame name="Welcome" w={520} h={360}>
       <Badge />
-      <text x={40} y={60} text="Welcome page" />
+      <text x={40} y={60} >Welcome page</text>
     </frame>
   );
 }
@@ -196,7 +196,7 @@ describe("export server refresh", () => {
     "reports a deleted tracked file and requires a restart",
     { timeout: TIMEOUT },
     async () => {
-      const project = createProject({ "components/Extra.tsx": `export default function Extra() { return <text text="extra" />; }\n` });
+      const project = createProject({ "components/Extra.tsx": `export default function Extra() { return <text >extra</text>; }\n` });
       try {
         await withServer(project, {}, async (server) => {
           expect(await fetchText(`${server.url}/components/Extra.tsx`)).toContain("extra");
@@ -223,7 +223,7 @@ describe("export server refresh", () => {
           await fetchText(`${server.url}/pages/welcome.tsx`);
           writeFileSync(
             path.join(project, "pages/created.tsx"),
-            `export default function Created() { return <text text="created" />; }\n`,
+            `export default function Created() { return <text >created</text>; }\n`,
           );
           const result = server.refresh();
           expect(result.invalidated).toEqual([]);

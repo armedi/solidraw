@@ -16,18 +16,46 @@ function refAttrName(opening: { attributes?: t.JSXAttribute[] }): string | null 
   return null;
 }
 
+function unwrapExpression(expr: t.Expression | t.PrivateName): t.Expression | null {
+  let e = expr as t.Node;
+  for (;;) {
+    if (t.isParenthesizedExpression(e)) e = e.expression;
+    else if (t.isTSNonNullExpression(e)) e = e.expression;
+    else if (t.isTSAsExpression(e) || t.isTSSatisfiesExpression(e) || t.isTSTypeAssertion(e)) e = e.expression;
+    else break;
+  }
+  return t.isExpression(e) ? e : null;
+}
+
+function identifierName(expr: unknown): string | null {
+  const e = unwrapExpression(expr as t.Expression);
+  return e && t.isIdentifier(e) ? e.name : null;
+}
+
 /**
  * Arrow terminals written as a bare identifier (`start={geo0}`) point at a
  * `ref={geo0}` sibling. Solid 2's compiler evaluates that identifier when the
  * element is created, before refs are assigned, so the renderer cannot see the
  * node. Record the variable name and let the renderer resolve it against the
- * rendered tree instead.
+ * rendered tree instead. An object terminal (`start={{ to: geo0, … }}`) records
+ * its `to` identifier the same way.
  */
 function terminalVarName(opening: { attributes?: t.JSXAttribute[] }, terminal: "start" | "end"): string | null {
   for (const a of opening.attributes ?? []) {
     if (!t.isJSXAttribute(a) || !t.isJSXIdentifier(a.name) || a.name.name !== terminal) continue;
-    if (a.value && t.isJSXExpressionContainer(a.value) && t.isIdentifier(a.value.expression)) {
-      return a.value.expression.name;
+    if (!a.value || !t.isJSXExpressionContainer(a.value)) continue;
+    const e = unwrapExpression(a.value.expression);
+    if (!e) continue;
+    const direct = identifierName(e);
+    if (direct) return direct;
+    if (t.isObjectExpression(e)) {
+      for (const prop of e.properties) {
+        if (!t.isObjectProperty(prop) || prop.computed) continue;
+        const key = t.isIdentifier(prop.key) ? prop.key.name : t.isStringLiteral(prop.key) ? prop.key.value : null;
+        if (key !== "to") continue;
+        const value = identifierName(prop.value);
+        if (value) return value;
+      }
     }
   }
   return null;

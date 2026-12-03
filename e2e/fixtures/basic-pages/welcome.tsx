@@ -4,7 +4,7 @@ export const name = "Welcome Board";
 export default function WelcomePage() {
   return (
     <frame name="Welcome" w={520} h={360}>
-      <text x={40} y={60} text="Welcome page" />
+      <text x={40} y={60}>Welcome page</text>
       <rect x={40} y={100} w={180} h={100} color="green" fill="semi" />
     </frame>
   );

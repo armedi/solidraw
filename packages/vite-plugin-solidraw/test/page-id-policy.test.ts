@@ -23,13 +23,13 @@ afterEach(() => {
 });
 
 const HOME = `export default function Home() {
-  return <text text="home" />;
+  return <text>home</text>;
 }
 `;
 
 const ABOUT = `/** @solidraw-page-id solidraw-fixed-about */
 export default function About() {
-  return <text text="about" />;
+  return <text>about</text>;
 }
 `;
 

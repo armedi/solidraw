@@ -86,7 +86,7 @@ test("a label typed while a slow commit of its first part is in flight is writte
   const start = await shapeByText(page, "Database");
   expect(start).toBeTruthy();
   const known = new Set(["Cluster", "yes", "no", "retry", "Decide", "Done", "Later", "Hex", "Para"]);
-  const fileLabel = () => [...read(FILE).matchAll(/<text [^>]*text="([^"]*)"/g)].map((m) => m[1]).filter((x) => !known.has(x));
+  const fileLabel = () => [...read(FILE).matchAll(/<text[^>]*>([^<]*)<\/text>/g)].map((m) => m[1]).filter((x) => !known.has(x));
   // The first flush starts after the scene root resolves; delaying that puts
   // its capture in the middle of the second typing. The server commits that
   // capture at once but answers slower than the scene budget.

@@ -81,11 +81,11 @@ test("identity survives every id-shifting operation, and all returned locators a
 });
 
 test("three identical-opening groups: delete first, patch second, leave third untouched", async () => {
-  setup(`<group><text text="A" /></group><group><text text="B" /></group><group><text text="C" /></group>`);
+  setup(`<group><text>A</text></group><group><text>B</text></group><group><text>C</text></group>`);
   const r = await batch([{ method: "deleteJsxElement", target: "0" }, { method: "patchJsxProps", target: "1", props: { x: 42 } }]);
   expect(r).toMatchObject({ ok: true, locators: { "0": null, "1": { stableId: "0" }, "2": { stableId: "1" } } });
-  expect(read()).toContain(`<group x={42}><text text="B" /></group><group><text text="C" /></group>`);
-  expect(read()).not.toContain(`text="A"`);
+  expect(read()).toContain(`<group x={42}><text>B</text></group><group><text>C</text></group>`);
+  expect(read()).not.toContain(">A</text>");
 });
 
 test("restored descendants have final locators and ref names do not alias a removed sibling", async () => {
@@ -94,7 +94,7 @@ test("restored descendants have final locators and ref names do not alias a remo
   const r = await batch([
     { method: "deleteJsxElement", target: "0" },
     { method: "patchArrowTerminal", target: "2", prop: "end", value: { ref: "1" } },
-    { method: "restoreJsxElement", parent: "root", index: 0, text: `<group><geo /><text text="Restored" /></group>`, as: "restore" },
+    { method: "restoreJsxElement", parent: "root", index: 0, text: `<group><geo /><text>Restored</text></group>`, as: "restore" },
     { method: "patchJsxProps", target: "restore/1", props: { x: 88 } },
   ]);
   expect(r).toMatchObject({ ok: true, locators: { restore: { stableId: "0", tag: "group" }, "restore/1": { stableId: "0.0", tag: "geo" }, "restore/2": { stableId: "0.1", tag: "text" } } });
@@ -155,7 +155,7 @@ describe("a batch read from an older revision", () => {
     const txId = randomUUID();
     const r = await api.convertMermaidToShapes(ctx, {
       file, line: start.line, column: start.column, stableId: entry.id, txId, expectedSource: diagram,
-      children: [{ tag: "geo", props: { x: 1, y: 2, w: 30, h: 20 } }, { tag: "text", props: { text: "from the diagram" } }],
+      children: [{ tag: "geo", props: { x: 1, y: 2, w: 30, h: 20 } }, { tag: "text", props: {}, text: "from the diagram" }],
     });
     expect(r).toMatchObject({ ok: true, written: true });
     return txId;
@@ -173,7 +173,7 @@ describe("a batch read from an older revision", () => {
   const nextTick = () => new Promise((resolve) => setTimeout(resolve, 25));
 
   test("is rebased exactly across a conversion, before and after the replaced tag", async () => {
-    const { revision, refs } = stale(`<geo x={0} />${MERMAID}<group x={5}><geo x={1} /></group><text text="T" />`);
+    const { revision, refs } = stale(`<geo x={0} />${MERMAID}<group x={5}><geo x={1} /></group><text>T</text>`);
     await convert();
     const converted = read();
     const r = await batch([
@@ -183,11 +183,11 @@ describe("a batch read from an older revision", () => {
     ], { revision, elements: refs });
     expect(r).toMatchObject({ ok: true, locators: { "0": { stableId: "0", tag: "geo" }, "2.0": { stableId: "2.0", tag: "geo" }, "3": { stableId: "3", tag: "text" } } });
     if (r.ok) expect(r.locators).not.toHaveProperty("1"); // the replaced element maps to nothing
-    expect(read()).toBe(converted.replace("<geo x={0} />", "<geo x={0} y={60} />").replace("<group x={5}><geo x={1} /></group><text text=\"T\" />", "<group x={5}><geo x={70} /></group><text text=\"T\" x={80} />"));
+    expect(read()).toBe(converted.replace("<geo x={0} />", "<geo x={0} y={60} />").replace("<group x={5}><geo x={1} /></group><text>T</text>", "<group x={5}><geo x={70} /></group><text x={80}>T</text>"));
   });
 
   test("follows two recorded conversions in order, and an enclosing container", async () => {
-    const { revision, refs } = stale(`<frame x={5}>${MERMAID}<geo x={2} /></frame>${MERMAID}<text text="T" />`);
+    const { revision, refs } = stale(`<frame x={5}>${MERMAID}<geo x={2} /></frame>${MERMAID}<text>T</text>`);
     await convert();
     await convert();
     const converted = read();
@@ -198,7 +198,7 @@ describe("a batch read from an older revision", () => {
       { method: "patchJsxProps", target: "2", props: { y: 9 } },
     ], { revision, elements: refs });
     expect(r).toMatchObject({ ok: true });
-    expect(read()).toBe(converted.replace("<frame x={5}>", "<frame x={5} y={7}>").replace("<geo x={2} />", "<geo x={2} y={8} />").replace(`<text text="T" />`, `<text text="T" y={9} />`));
+    expect(read()).toBe(converted.replace("<frame x={5}>", "<frame x={5} y={7}>").replace("<geo x={2} />", "<geo x={2} y={8} />").replace(`<text>T</text>`, `<text y={9}>T</text>`));
   });
 
   // Negative cases across a recorded write.
@@ -223,7 +223,7 @@ describe("a batch read from an older revision", () => {
   });
 
   test("conflicts when a revision repeats in the history (convert, undo, redo, undo)", async () => {
-    const { revision, refs } = stale(`<geo x={0} />${MERMAID}<text text="T" />`);
+    const { revision, refs } = stale(`<geo x={0} />${MERMAID}<text>T</text>`);
     const txId = await convert();
     const converted = snapshot();
     await undo(txId); await redo(txId);
@@ -235,7 +235,7 @@ describe("a batch read from an older revision", () => {
   });
 
   test("a batch write restarts the history; a recorded undo after it extends the new one", async () => {
-    const { revision, refs } = stale(`<geo x={0} />${MERMAID}<text text="T" />`);
+    const { revision, refs } = stale(`<geo x={0} />${MERMAID}<text>T</text>`);
     const txId = await convert();
     const converted = snapshot();
     const written = await batch([{ method: "patchJsxProps", target: "0", props: { x: 5 } }], { revision: converted.revision, elements: converted.refs });
@@ -246,7 +246,7 @@ describe("a batch read from an older revision", () => {
     await conflicts([{ method: "patchJsxProps", target: "2", props: { y: 5 } }], converted);
     await undo(txId);
     expect(await batch([{ method: "patchJsxProps", target: "2", props: { y: 6 } }], { revision: afterBatch.revision, elements: afterBatch.refs })).toMatchObject({ ok: true });
-    expect(read()).toBe(page(`<geo x={5} />${MERMAID}<text text="T" y={6} />`));
+    expect(read()).toBe(page(`<geo x={5} />${MERMAID}<text y={6}>T</text>`));
   });
 
   // The second review's sequence: unrecorded writes delete A, then give B A's x.
@@ -256,10 +256,10 @@ describe("a batch read from an older revision", () => {
     { name: "a delete of A", op: { method: "deleteJsxElement", target: "0" } as SourceOperation },
     { name: "a patch of the untouched text", op: { method: "patchJsxProps", target: "2", props: { y: 5 } } as SourceOperation },
   ])("conflicts after unrecorded API writes delete A and edit B: $name leaves B untouched", async ({ op }) => {
-    const { revision, refs } = stale(`<geo x={1} /><geo x={2} /><text text="T" />`);
+    const { revision, refs } = stale(`<geo x={1} /><geo x={2} /><text>T</text>`);
     expect(await api.deleteJsxElement(ctx, { file, stableId: "0" })).toMatchObject({ ok: true, written: true });
     expect(await api.patchJsxProps(ctx, { file, stableId: "0", props: { x: 1 } })).toMatchObject({ ok: true, written: true });
-    expect(read()).toBe(page(`<geo x={1} /><text text="T" />`));
+    expect(read()).toBe(page(`<geo x={1} /><text>T</text>`));
     await conflicts([op], { revision, refs });
   });
 
@@ -302,7 +302,7 @@ describe("a batch read from an older revision", () => {
   });
 
   test("conflicts after an editor save, even one that touched nothing the batch names", async () => {
-    const { revision, refs } = stale(`<geo x={1} /><text text="T" />`);
+    const { revision, refs } = stale(`<geo x={1} /><text>T</text>`);
     writeFileSync(full, read().replace("// exact outside bytes", "// edited elsewhere"));
     await conflicts([{ method: "patchJsxProps", target: "0", props: { y: 5 } }], { revision, refs });
   });
@@ -338,11 +338,11 @@ describe("a replayed batch", () => {
   test("returns the first result and is not applied twice", async () => {
     setup(`<group><geo /></group>`);
     const replay = { batchId: randomUUID(), revision: sourceRevision(read()), elements: { "0": elements()["0"] } };
-    const ops: SourceOperation[] = [{ method: "insertJsxChild", parent: "0", tag: "text", props: { text: "NEW" }, as: "new" }];
+    const ops: SourceOperation[] = [{ method: "insertJsxChild", parent: "0", tag: "text", props: { richText: JSON.stringify({ type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: "NEW" }] }] }) }, as: "new" }];
     const first = await batch(ops, replay);
     expect(first).toMatchObject({ ok: true, written: true });
     const once = read();
-    expect(once.match(/text="NEW"/g)).toHaveLength(1);
+    expect(once.match(/>NEW<\/text>/g)).toHaveLength(1);
     const [again, concurrent] = await Promise.all([batch(ops, replay), batch(ops, replay)]);
     expect(again).toEqual(first);
     expect(concurrent).toEqual(first);
@@ -400,4 +400,26 @@ test("inserting a table with server-generated children keeps the rows and the ne
   // The new table's rows and cells survive as real JSX.
   expect(read()).toMatch(/<table[^>]*>\s*<tr><th>Name<\/th><\/tr><tr><td>Value<\/td><\/tr>\s*<\/table>/);
   expect(read()).not.toContain("data-solidraw-batch-");
+});
+
+describe("canvas patch encodings", () => {
+  test("a binding object terminal is written as `{{ to: ref, … }}`", async () => {
+    setup(`<rect ref={boxA} /><arrow start={{x:0,y:0}} end={boxA} />`);
+    const r = await batch([
+      { method: "patchArrowTerminal", target: "1", prop: "start", value: { ref: "0", binding: {
+        normalizedAnchor: { x: 0.25, y: 0.5 }, isExact: true, isPrecise: true, snap: "edge",
+      } } },
+    ]);
+    expect(r).toMatchObject({ ok: true });
+    expect(read()).toContain(
+      'start={{ to: boxA, normalizedAnchor: { x: 0.25, y: 0.5 }, isExact: true, isPrecise: true, snap: "edge" }}',
+    );
+  });
+
+  test("a removable prop deletes an existing attribute", async () => {
+    setup(`<image x={10} crop={{ topLeft: { x: 0, y: 0 }, bottomRight: { x: 1, y: 1 } }} />`);
+    const r = await batch([{ method: "patchJsxProps", target: "0", props: { crop: "@remove:" } }]);
+    expect(r).toMatchObject({ ok: true });
+    expect(read()).toContain(`<image x={10} />`);
+  });
 });

@@ -41,9 +41,8 @@ export default function Events() {
         h={90}
         color="blue"
         fill="semi"
-        text={`Clicks ${clicks()}`}
         onClick={() => setClicks((c) => c + 1)}
-      />
+      >{`Clicks ${clicks()}`}</rect>
       <rect
         x={240}
         y={40}
@@ -51,9 +50,8 @@ export default function Events() {
         h={90}
         color="violet"
         fill="semi"
-        text={`Colon ${colon()}`}
         on:click={() => setColon((c) => c + 1)}
-      />
+      >{`Colon ${colon()}`}</rect>
       <rect
         x={430}
         y={40}
@@ -61,9 +59,8 @@ export default function Events() {
         h={90}
         color="green"
         fill="semi"
-        text={`Array ${arrayN()}`}
         onClick={[(amount: number, _event: SolidrawPointerEvent) => setArrayN((c) => c + amount), 5]}
-      />
+      >{`Array ${arrayN()}`}</rect>
       <rect
         x={620}
         y={40}
@@ -71,9 +68,8 @@ export default function Events() {
         h={90}
         color="orange"
         fill="semi"
-        text={`Lower ${lower()}`}
         onclick={() => setLower((c) => c + 1)}
-      />
+      >{`Lower ${lower()}`}</rect>
       <rect
         x={800}
         y={40}
@@ -81,10 +77,9 @@ export default function Events() {
         h={90}
         color={hover() ? "orange" : "light-blue"}
         fill="solid"
-        text={hover() ? "in" : "out"}
         onPointerEnter={() => setHover(true)}
         onPointerLeave={() => setHover(false)}
-      />
+      >{hover() ? "in" : "out"}</rect>
 
       <frame name="Bubble" x={40} y={160} w={340} h={180} color="blue" onClick={() => setBubbleFrame((n) => n + 1)}>
         <rect
@@ -94,9 +89,8 @@ export default function Events() {
           h={80}
           color="yellow"
           fill="semi"
-          text={`Bubble ${bubbleChild()}/${bubbleFrame()}`}
           onClick={() => setBubbleChild((n) => n + 1)}
-        />
+        >{`Bubble ${bubbleChild()}/${bubbleFrame()}`}</rect>
       </frame>
       <frame name="Stop" x={400} y={160} w={360} h={180} color="red" onClick={() => setStopFrame((n) => n + 1)}>
         <rect
@@ -106,12 +100,11 @@ export default function Events() {
           h={80}
           color="light-red"
           fill="semi"
-          text={`Stop ${stopChild()}/${stopFrame()}`}
           onClick={(e) => {
             e.stopPropagation();
             setStopChild((n) => n + 1);
           }}
-        />
+        >{`Stop ${stopChild()}/${stopFrame()}`}</rect>
       </frame>
       <group x={800} y={180} onClick={() => setGroupN((n) => n + 1)}>
         <rect
@@ -121,9 +114,8 @@ export default function Events() {
           h={80}
           color="light-violet"
           fill="semi"
-          text={`Group ${groupChild()}/${groupN()}`}
           onClick={() => setGroupChild((n) => n + 1)}
-        />
+        >{`Group ${groupChild()}/${groupN()}`}</rect>
       </group>
 
       <rect
@@ -133,11 +125,10 @@ export default function Events() {
         h={80}
         color="grey"
         fill="semi"
-        text="No select"
         onPointerDown={(e) => {
           e.preventDefault();
         }}
-      />
+      >No select</rect>
       <rect
         x={230}
         y={380}
@@ -145,10 +136,9 @@ export default function Events() {
         h={80}
         color="black"
         fill="semi"
-        text="Double"
         onDblClick={() => setDbl((n) => n + 1)}
-      />
-      <text x={410} y={400} text={`Dbl ${dbl()}`} color="black" />
+      >Double</rect>
+      <text x={410} y={400} color="black">{`Dbl ${dbl()}`}</text>
 
       <rect
         x={560}
@@ -157,9 +147,8 @@ export default function Events() {
         h={120}
         color="black"
         fill="semi"
-        text={`Back ${back()}`}
         onClick={() => setBack((n) => n + 1)}
-      />
+      >{`Back ${back()}`}</rect>
       <rect
         x={620}
         y={410}
@@ -167,9 +156,8 @@ export default function Events() {
         h={50}
         color="yellow"
         fill="solid"
-        text={`Top ${top()}`}
         onClick={() => setTop((n) => n + 1)}
-      />
+      >{`Top ${top()}`}</rect>
 
       <rect
         x={40}
@@ -178,12 +166,11 @@ export default function Events() {
         h={80}
         color="light-blue"
         fill="semi"
-        text="Drag"
         onDragStart={(e) => setDragStart(`${Math.round(e.x)},${Math.round(e.y)}`)}
         onDrag={() => setMoves((n) => n + 1)}
         onDragEnd={(e) => setDragEnd(`${Math.round(e.x)},${Math.round(e.y)}`)}
-      />
-      <text x={240} y={545} w={420} text={`drag ${moves()} ${dragStart()} ${dragEnd()}`} color="black" />
+      >Drag</rect>
+      <text x={240} y={545} w={420} color="black">{`drag ${moves()} ${dragStart()} ${dragEnd()}`}</text>
 
       <mermaid
         x={40}
@@ -196,7 +183,7 @@ export default function Events() {
         onPointerLeave={() => setDiagramHover(false)}
       >{`flowchart LR
   A[Alpha] --> B[Beta]`}</mermaid>
-      <text x={360} y={680} w={560} text={`Diagram ${diagramClicks()} ${diagramHover() ? "in" : "out"} ${diagramPart()}`} color="black" />
+      <text x={360} y={680} w={560} color="black">{`Diagram ${diagramClicks()} ${diagramHover() ? "in" : "out"} ${diagramPart()}`}</text>
     </>
   );
 }

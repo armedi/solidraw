@@ -335,7 +335,7 @@ test.describe("packed CLI consumer", () => {
 export default function Badge() {
   const [n, setN] = createSignal(1);
   onSettled(() => { setN(2); });
-  return <text x={40} y={120} text={String(n())} />;
+  return <text x={40} y={120}>{String(n())}</text>;
 }
 `,
     );
@@ -348,7 +348,7 @@ export const name = "Home";
 export default function Home() {
   return (
     <frame name="Home" w={640} h={420}>
-      <text x={48} y={48} text="Hello" />
+      <text x={48} y={48}>Hello</text>
       <Badge />
     </frame>
   );
@@ -362,7 +362,7 @@ export default function Home() {
 export default function About() {
   return (
     <frame name="About" w={420} h={280}>
-      <text x={32} y={40} text="About this project" />
+      <text x={32} y={40}>About this project</text>
       <mermaid x={32} y={100} code={"flowchart LR\\n A[Local Pele] --> B[Only Solid]"} />
     </frame>
   );
@@ -486,12 +486,12 @@ export default function About() {
 
     const beforeEvents = (await metrics(page)).sceneChangeEvents;
     const original = readFileSync(indexFile, "utf8");
-    const next = original.replace('text="Hello"', 'text="Hello disk"');
+    const next = original.replace('>Hello</text>', '>Hello disk</text>');
     expect(next).not.toBe(original);
     writeFileSync(indexFile, next);
     await expect
       .poll(async () => {
-        const disk = readFileSync(indexFile, "utf8").includes('text="Hello disk"') ? "kept" : "reverted";
+        const disk = readFileSync(indexFile, "utf8").includes('>Hello disk</text>') ? "kept" : "reverted";
         const text = (await shapes(page))[helloKey!]?.text ?? "";
         const events = (await metrics(page)).sceneChangeEvents - beforeEvents;
         return `${text}/${disk}/events=${events}`;

@@ -10,6 +10,8 @@ import {
 } from "./jsx-locator.ts";
 import { literalText } from "./patch-jsx.ts";
 import { isAtomicTag, LAYOUT_TAGS } from "../shared/shapes.ts";
+import { jsxTextChild, richTextParts, TEXT_CONTENT_TAGS } from "./jsx-text.ts";
+import { REMOVE_PROP } from "../shared/source-batch.ts";
 import { defaultPageFunction, findSceneRootPath, SCENE_ROOT_STABLE_ID, sceneRootJsxNode } from "./scene-root.ts";
 
 export type RemovedJsxElement = { text: string; parentStableId: string; index: number };
@@ -83,7 +85,7 @@ function insertIntoJsxContainer(
     return { ok: false as const, error: "Parent children are computed — insert locked", locked: true };
   }
   const attrs = Object.entries(props)
-    .filter(([, v]) => v !== undefined)
+    .filter(([, v]) => v !== undefined && v !== REMOVE_PROP)
     .map(([name, v]) => `${name}=${literalText(name, v, true)}`);
   const open = `<${tag}${attrs.length ? " " + attrs.join(" ") : ""}`;
   // `children` is server-generated literal markup (a duplicated table's rows).
@@ -224,6 +226,24 @@ export function reorderJsxChildrenByKeys(
   return { ok: true, content: out };
 }
 
+/**
+ * A new text-bearing shape arrives with `richText` from `shapeToPatchProps`.
+ * Plain labels become JSX children; formatted labels stay as `richText={…}`.
+ * A table's generated rows travel through the separate `children` argument.
+ */
+function prepareInsertProps(
+  tag: string,
+  props: Record<string, string | number | boolean>,
+  children?: string,
+): [Record<string, string | number | boolean>, string | undefined] {
+  if (!TEXT_CONTENT_TAGS.has(tag) || typeof props.richText !== "string") return [props, children];
+  const parts = richTextParts(props.richText);
+  if (!parts) return [props, children];
+  const { richText: _richText, ...rest } = props;
+  if (parts.marked) return [{ ...rest, richText: parts.doc }, children];
+  return [rest, children ?? (parts.empty ? undefined : jsxTextChild(parts.plain))];
+}
+
 export function insertJsxChild(
   source: string,
   parentLine: number,
@@ -258,7 +278,7 @@ export function insertJsxChild(
     container = parentPath.node;
   }
 
-  const inserted = insertIntoJsxContainer(source, container, tag, props, children);
+  const inserted = insertIntoJsxContainer(source, container, tag, ...prepareInsertProps(tag, props, children));
   if (!inserted.ok) return inserted;
   let content = inserted.content;
 

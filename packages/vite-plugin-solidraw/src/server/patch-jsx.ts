@@ -5,25 +5,25 @@
 // @ts-nocheck — recast ast-types and @babel/types typings diverge; runtime is validated by tests.
 import * as t from "@babel/types";
 import { findJsxElementPath, parseAst } from "./jsx-locator.ts";
+import {
+  arrowTerminalExpression,
+  isLiteralData,
+  rewriteTextElement,
+  TEXT_CONTENT_TAGS,
+} from "./jsx-text.ts";
+import { REMOVE_PROP } from "../shared/source-batch.ts";
+
+export { isLiteralData };
 
 export type PatchResult =
   | { ok: true; content: string }
   | { ok: false; error: string; locked?: boolean };
 
-const NUMERIC_PROPS = new Set(["x", "y", "w", "h", "width", "height", "r", "bend", "scale", "growY", "labelPosition", "opacity"]);
+const NUMERIC_PROPS = new Set([
+  "x", "y", "w", "h", "bend", "scale", "scaleX", "scaleY", "growY",
+  "labelPosition", "elbowMidPoint", "fontSizeAdjustment", "time", "opacity",
+]);
 const FULL_PRECISION_NUMERIC = new Set(["rotation"]);
-
-/** Data literals are editable; executable expressions remain source-owned. */
-export function isLiteralData(expr): boolean {
-  if (t.isStringLiteral(expr) || t.isNumericLiteral(expr) || t.isBooleanLiteral(expr) || t.isNullLiteral(expr)) return true;
-  if (t.isUnaryExpression(expr) && expr.operator === "-" && t.isNumericLiteral(expr.argument)) return true;
-  if (t.isTemplateLiteral(expr)) return expr.expressions.length === 0;
-  if (t.isArrayExpression(expr)) return expr.elements.every((e) => e != null && isLiteralData(e));
-  if (t.isObjectExpression(expr)) return expr.properties.every((p) =>
-    t.isObjectProperty(p) && !p.computed && !p.shorthand &&
-    (t.isIdentifier(p.key) || t.isStringLiteral(p.key) || t.isNumericLiteral(p.key)) && isLiteralData(p.value));
-  return false;
-}
 
 function isLockedAttribute(attr) {
   if (t.isJSXSpreadAttribute(attr)) return true;
@@ -53,7 +53,33 @@ export function patchJsxAttribute(
   }
 
   const opening = elPath.node.openingElement;
+  const tag = t.isJSXIdentifier(opening.name) ? opening.name.name : "";
+  // Rich text on a text-bearing shape is its content, not a plain attribute:
+  // plain values become children, formatted values become `richText={…}`.
+  if (propName === "richText" && TEXT_CONTENT_TAGS.has(tag)) {
+    return rewriteTextElement(source, elPath.node, value);
+  }
   const attrs = opening.attributes ?? [];
+  // A removable value clears an attribute the JSX no longer needs (an image's
+  // crop, when the canvas removes it). Only that optional object prop is
+  // removable; every other value is written literally.
+  if (value === REMOVE_PROP) {
+    if (propName !== "crop") {
+      return { ok: false, error: `Property "${propName}" cannot be removed`, locked: true };
+    }
+    const attr = attrs.find((a) => t.isJSXAttribute(a) && t.isJSXIdentifier(a.name) && a.name.name === propName);
+    if (!attr) {
+      return attrs.some((a) => t.isJSXSpreadAttribute(a))
+        ? { ok: false, error: `Element spreads props; "${propName}" is read-only`, locked: true }
+        : { ok: true, content: source };
+    }
+    if (isLockedAttribute(attr)) {
+      return { ok: false, error: `Property "${propName}" is computed and read-only`, locked: true };
+    }
+    let start = Number(attr.start);
+    while (start > 0 && /\s/.test(source[start - 1]!)) start--;
+    return { ok: true, content: source.slice(0, start) + source.slice(Number(attr.end)) };
+  }
   const attr = attrs.find((a) => t.isJSXAttribute(a) && t.isJSXIdentifier(a.name) && a.name.name === propName);
   if (attrs.some((a) => t.isJSXSpreadAttribute(a)) && !attr) {
     return { ok: false, error: `Element spreads props; "${propName}" is read-only`, locked: true };
@@ -87,15 +113,16 @@ export function literalText(prop: string, value: unknown, preferQuoted: boolean)
       return `{${Number.isFinite(n * 100) ? Math.round(n * 100) / 100 : n}}`;
     }
   }
-  if ((prop === "start" || prop === "end" || prop === "points" || prop === "segments" || prop === "richText") && typeof value === "string") {
+  if ((prop === "start" || prop === "end" || prop === "points" || prop === "segments" || prop === "richText" || prop === "crop") && typeof value === "string") {
     // Canvas patches send JSON strings for these props. They need a JSX
     // expression wrapper even when the JSON itself starts with an object.
     if (value.startsWith("{")) return `{${value}}`;
     if (prop === "richText") return `{${value}}`;
     if (value.startsWith("[")) return `{${value}}`;
   }
-  if ((prop === "start" || prop === "end") && typeof value === "string" && value.startsWith("@ref:")) {
-    return `{${value.slice(5)}}`;
+  if ((prop === "start" || prop === "end") && typeof value === "string") {
+    const terminal = arrowTerminalExpression(value);
+    if (terminal) return terminal.expr;
   }
   const str = String(value);
   // JSX attribute strings have no escapes; fall back to an expression when needed.

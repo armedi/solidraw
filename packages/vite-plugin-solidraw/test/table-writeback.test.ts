@@ -1,8 +1,13 @@
 import { describe, expect, test } from "vitest";
 import { parseAst } from "../src/server/jsx-locator.ts";
-import { cellAtPath, patchTableCell, tableRows } from "../src/server/table-source.ts";
+import { patchTableCell, cellAtPath, tableRows } from "../src/server/table-source.ts";
 import { tableChildrenSource } from "../src/client/shape-patch.ts";
 
+/**
+ * These fixtures describe the CURRENT source form. An older `text="…"`
+ * attribute is no longer read by the runtime, so it is only kept in the one
+ * migration test below: a cell that still has it is rewritten to children.
+ */
 const doc = (text: string, marks?: string) => JSON.stringify({
   type: "doc",
   content: [{ type: "paragraph", content: [{ type: "text", text, ...(marks ? { marks: [{ type: marks }] } : {}) }] }],
@@ -37,12 +42,12 @@ describe("patchTableCell: bare literal cells", () => {
     expect(patch(page(`<td></td>`), doc("Filled"))).toContain(`<td>Filled</td>`);
   });
 
-  test("newlines and specials fall back to an expression, not raw JSX text", () => {
+  test("newlines and specials become string children, not raw JSX text", () => {
     const out = patch(page(`<td>x</td>`), doc("a\nb"));
-    expect(out).toContain(`<text text={"a\\nb"} />`);
+    expect(out).toContain(`<td>{"a\\nb"}</td>`);
     expect(out).toContain("</td>");
     const specials = patch(page(`<td>x</td>`), doc("{not an expression}"));
-    expect(specials).toContain("<text text=");
+    expect(specials).toContain(`<td>{"{not an expression}"}</td>`);
     expect(() => parseAst(specials)).not.toThrow();
   });
 
@@ -60,16 +65,17 @@ describe("patchTableCell: bare literal cells", () => {
 });
 
 describe("patchTableCell: explicit <text> cells", () => {
-  test("text attributes are patched, keeping other props", () => {
-    const src = page(`<td><text textAlign="end" color="green" text="12ms" /></td>`);
+  test("plain edits rewrite the text children, keeping other props", () => {
+    const src = page(`<td><text textAlign="end" color="green">12ms</text></td>`);
     const out = patch(src, doc("13ms"));
-    expect(out).toContain(`<text textAlign="end" color="green" text="13ms" />`);
+    expect(out).toContain(`<text textAlign="end" color="green">13ms</text>`);
+    expect(out).not.toContain(`text="13ms"`);
   });
 
-  test("a marked edit switches the attribute to richText", () => {
-    const src = page(`<td><text textAlign="end" text="12ms" /></td>`);
+  test("a marked edit clears the children and writes richText", () => {
+    const src = page(`<td><text textAlign="end">12ms</text></td>`);
     const out = patch(src, bold("12ms"));
-    expect(out).toContain(`richText={${bold("12ms")}}`);
+    expect(out).toContain(`<text textAlign="end" richText={${bold("12ms")}} />`);
     expect(out).not.toMatch(/ text="12ms"/);
   });
 
@@ -79,9 +85,16 @@ describe("patchTableCell: explicit <text> cells", () => {
     expect(out).toContain(`<text textAlign="end">9ms</text>`);
   });
 
-  test("a self-closing <text /> gains the value", () => {
+  test("a legacy text=\"…\" attribute is migrated to children on the next edit", () => {
+    const src = page(`<td><text color="red" text="old" /></td>`);
+    const out = patch(src, doc("new"));
+    expect(out).toContain(`<text color="red">new</text>`);
+    expect(out).not.toContain(`text="old"`);
+  });
+
+  test("a self-closing <text /> gains plain children", () => {
     const src = page(`<td><text color="red" /></td>`);
-    expect(patch(src, doc("hi"))).toContain(`<text color="red" text="hi" />`);
+    expect(patch(src, doc("hi"))).toContain(`<text color="red">hi</text>`);
   });
 });
 
@@ -156,38 +169,50 @@ describe("patchTableCell: output is always valid JSX and stays editable", () => 
     }
   });
 
-  test("text= is never emitted with a quote or newline that breaks the attribute", () => {
-    const out = roundTrip(page(`<td><text color="red" text="old" /></td>`), doc('say "hi"'));
+  test("plain text is never emitted with a quote or newline that breaks JSX", () => {
+    const out = roundTrip(page(`<td><text color="red">old</text></td>`), doc('say "hi"'));
     expect(out).not.toMatch(/text="say/);
-    expect(out).toContain("richText={");
+    expect(out).toContain(`<text color="red">say "hi"</text>`);
   });
 
-  test("a marked edit on an attribute cell switches cleanly to richText (no text=richText=)", () => {
-    const out = roundTrip(page(`<td><text textAlign="end" text="12ms" /></td>`), bold("12ms"));
+  test("a marked edit on an attribute cell clears children and writes richText (no text=richText=)", () => {
+    const out = roundTrip(page(`<td><text textAlign="end">12ms</text></td>`), bold("12ms"));
     expect(out).not.toContain("text=richText=");
-    expect(out).toContain(`richText={${bold("12ms")}}`);
+    expect(out).toContain(`<text textAlign="end" richText={${bold("12ms")}} />`);
     expect(out).toContain('textAlign="end"');
   });
 
-  test("a <text> with children gets its children rewritten, never a value attribute", () => {
+  test("a <text> with children gets a marked edit as richText with the children cleared", () => {
     const out = roundTrip(page(`<td><text textAlign="end">12ms</text></td>`), bold("12ms"));
-    expect(out).toContain(`<text textAlign="end">{${JSON.stringify("12ms")}}</text>`);
+    expect(out).toContain(`<text textAlign="end" richText={${bold("12ms")}} />`);
     expect(out).not.toContain("<text textAlign=\"end\" text=");
   });
 
   test("a cell SoliDraw already upgraded to <text richText={…} /> is editable again", () => {
     const once = roundTrip(page(`<td>x</td>`), bold("A"));
     const twice = roundTrip(once, doc("B"));
-    expect(twice).toContain(`<text text="B" />`);
+    expect(twice).toContain(`<text>B</text>`);
     const thrice = roundTrip(twice, bold("C"));
     expect(thrice).toContain(`richText={${bold("C")}}`);
   });
 
-  test("a cell with a text={'…'} expression (multiline) is editable again", () => {
+  test("multi-line plain content stays a string child and is editable again", () => {
     const once = roundTrip(page(`<td>x</td>`), doc("a\nb"));
-    expect(once).toContain("<text text=");
+    expect(once).toContain(`<td>{"a\\nb"}</td>`);
     const twice = roundTrip(once, doc("c"));
-    expect(twice).toContain(`<text text="c" />`);
+    expect(twice).toContain(`<td>c</td>`);
+  });
+
+  test("a multi-block rich text edit upgrades a bare cell to <text richText>", () => {
+    const twoBlocks = JSON.stringify({
+      type: "doc",
+      content: [
+        { type: "paragraph", content: [{ type: "text", text: "one" }] },
+        { type: "paragraph", content: [{ type: "text", text: "two" }] },
+      ],
+    });
+    const out = roundTrip(page(`<td>x</td>`), twoBlocks);
+    expect(out).toContain(`<text richText={${twoBlocks}} />`);
   });
 
   test("an empty cell stays a single quoted text child when the value is plain", () => {

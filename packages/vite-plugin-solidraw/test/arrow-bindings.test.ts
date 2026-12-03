@@ -89,3 +89,52 @@ describe("resolveRefNode", () => {
     expect(index.get("a")?.get("pages/b.tsx")).toHaveLength(1);
   });
 });
+
+describe("redirectTerminalDesire", () => {
+  test("retargets a terminal but keeps its binding props", async () => {
+    const { redirectTerminalDesire, sameTerminal } = await import("../src/client/shape-intent.ts");
+    const binding = { normalizedAnchor: { x: 0.25, y: 0.5 }, isExact: true, isPrecise: true, snap: "edge" };
+    const before = { kind: "target" as const, ref: { kind: "intent" as const, key: "old" }, binding };
+    const after = redirectTerminalDesire(before, "old", { kind: "intent", key: "new" });
+    expect(after).toEqual({ ...before, ref: { kind: "intent", key: "new" } });
+    expect(after.kind === "target" && after.binding).toEqual(binding);
+    expect(sameTerminal(after, { kind: "target", ref: { kind: "intent", key: "new" } })).toBe(false);
+  });
+});
+
+describe("syncArrowBindings", () => {
+  test("creates with the terminal's binding props and updates when they change", async () => {
+    const { syncArrowBindings } = await import("../src/renderer/arrow-bindings.ts");
+    const target = node("rect", { "data-solidraw-ref": "box", "data-solidraw-file": "a.tsx", "data-solidraw-id": "1", "data-solidraw-revision": "r1" });
+    target.shapeId = "shape:target" as never;
+    const arrow = node("arrow", {
+      "data-solidraw-file": "a.tsx",
+      "data-solidraw-id": "0",
+      "data-solidraw-revision": "r1",
+      start: { to: "box", normalizedAnchor: { x: 0.25, y: 0.5 }, isExact: true, isPrecise: true, snap: "edge" },
+    });
+    arrow.shapeId = "shape:arrow" as never;
+    const root = node("container", {}, [target, arrow]);
+    const plan = [{ key: "a.tsx#0", sourceId: "0", file: "a.tsx", node: arrow, parentKey: null, siblingIndex: 0 }];
+    const keyTo = new Map([["a.tsx#1", "shape:target" as never]]);
+    const bound = [] as any[];
+    const editor = {
+      getBindingsFromShape: () => bound,
+      createBinding: (b: any) => { bound.push({ ...b, id: "binding:1" }); },
+      updateBinding: (b: any) => { bound[0] = b; },
+      deleteBinding: () => { bound.length = 0; },
+    } as never;
+    syncArrowBindings(editor, plan as never, keyTo, root);
+    expect(bound).toHaveLength(1);
+    expect(bound[0]).toMatchObject({
+      toId: "shape:target",
+      props: { terminal: "start", normalizedAnchor: { x: 0.25, y: 0.5 }, isExact: true, isPrecise: true, snap: "edge" },
+    });
+
+    // Same target, new props: update in place rather than delete + create.
+    arrow.props.start = { to: "box", normalizedAnchor: { x: 0.5, y: 0.5 }, isExact: false, isPrecise: false, snap: "none" };
+    syncArrowBindings(editor, plan as never, keyTo, root);
+    expect(bound).toHaveLength(1);
+    expect(bound[0].props).toMatchObject({ normalizedAnchor: { x: 0.5, y: 0.5 }, isExact: false, isPrecise: false, snap: "none" });
+  });
+});

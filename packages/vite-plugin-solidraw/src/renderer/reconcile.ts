@@ -108,7 +108,6 @@ export function buildPlan(container: SolidrawNode): PlanEntry[] {
 }
 
 export function textOf(node: SolidrawNode): string {
-  if (node.props.text != null) return String(node.props.text);
   return node.children.filter((c) => c.type === "#text").map((c) => String(c.props.text ?? "")).join("");
 }
 

@@ -12,6 +12,7 @@ import {
   writePageOrderToMeta,
 } from "./page-meta.ts";
 import { inMemoryPageId, mintPageId, readPageIdFromDisk, readPageIdFromSource, withPageIdComment } from "./page-id.ts";
+import { jsxTextChild } from "./jsx-text.ts";
 
 const posix = (p: string) => p.replace(/\\/g, "/");
 
@@ -183,7 +184,7 @@ export function defaultPageComponentSource(pageName: string, pageId: string): st
 export default function ${toComponentName(safe)}() {
   return (
     <frame name="${safe}" w={640} h={480}>
-      <text x={40} y={40} text="${safe}" />
+      <text x={40} y={40}>${jsxTextChild(safe)}</text>
     </frame>
   );
 }

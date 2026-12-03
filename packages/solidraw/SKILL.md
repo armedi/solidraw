@@ -114,7 +114,7 @@ export default function ArchitecturePage() {
       </text>
 
       <rect ref={db} id="db-box" x={600} y={80} w={240} h={120} color="green" fill="semi" />
-      <text x={620} y={110} text="Postgres" color="black" />
+      <text x={620} y={110} color="black">Postgres</text>
 
       <arrow x={0} y={0} start={api} end={db} kind="elbow" arrowheadEnd="arrow" color="black" />
 
@@ -169,9 +169,11 @@ wrapped rows.
   `w` to share that width across columns in proportion to their content.
   Horizontal resize on canvas writes `w`; height stays automatic.
 - **Editing.** Double-click a literal cell to edit it with tldraw's text editor.
-  A plain edit rewrites the cell's children; adding formatting upgrades it to
-  `<text richText={…} />`. A cell produced by code (`<td>{row.name}</td>`,
-  `<For>`) is read-only on the canvas, while the table itself stays movable.
+  A plain edit rewrites the cell's children; adding formatting upgrades a bare
+  cell to `<text richText={…} />`. An explicit `<text>` cell keeps its element:
+  a plain edit writes its children, a formatted edit writes `richText={…}` and
+  clears them. A cell produced by code (`<td>{row.name}</td>`, `<For>`) is
+  read-only on the canvas, while the table itself stays movable.
 - **No `rowSpan`, no per-cell `align`/`color`, no `h`.** Use `<text>` for cell
   styling. `<th>` (and cells in `<thead>`) are bold with a tint of `color`.
 
@@ -204,7 +206,7 @@ edited on the canvas: the edit is refused and snaps back.
 | `geo` | `geo` | Any other kind via `geo="hexagon"` etc. |
 | `text` | `text` | Labels and rich text |
 | `note` | `note` | Sticky note |
-| `arrow` | `arrow` | `start` / `end` take a point or a `ref` |
+| `arrow` | `arrow` | `start` / `end` take a point, a `ref`, or `{ to: ref, …binding props }` |
 | `line` | `line` | Polyline via `points` |
 | `frame` | `frame` | Titled container (`name`) |
 | `group` | `group` | Untitled container |
@@ -216,11 +218,19 @@ edited on the canvas: the edit is refused and snaps back.
 Every shape accepts `x`, `y`, `rotation` (degrees), `opacity` (0–1), `isLocked`,
 `id`, and `ref`; box shapes also take `w` / `h`.
 
+Props are the tldraw schema's own, verbatim: there are no aliases. `width` /
+`height` are `w` / `h`, text size is `size` (not `fontSize`), arrow heads are
+`arrowheadStart` / `arrowheadEnd`, and text content is JSX children (plain) or
+`richText` (formatted) — never a `text` prop. Labels on every text-bearing shape
+(`text`, geo + convenience tags, `note`, `arrow`) follow the same rule.
+
 - **Rich text**: inside `<text>`, `<note>`, and geo labels, use `<b>`/`<strong>`,
   `<i>`/`<em>`, `<u>`, `<s>`/`<strike>`, `<a href>`, `<code>`, and `<br>`.
+  A plain edit on canvas rewrites the children; a formatted edit writes
+  `richText={…}` and clears them.
 - **Text sizing**: `<text>` auto-sizes to its content, and `w` alone does not
   wrap it. To wrap at a fixed width, pass both: `<text autoSize={false} w={280}>`.
-- **Corners**: geo shapes are square-cornered; `r` (corner radius) is ignored.
+- **Corners**: geo shapes are square-cornered; there is no `r` prop.
 
 ### Style values are tldraw enums
 
@@ -235,7 +245,8 @@ colour names all fall back. Use the nearest enum value.
 | `dash` | `draw`, `solid`, `dashed`, `dotted`, `none` |
 | `size` | `s`, `m`, `l`, `xl` |
 | `font` | `draw`, `sans`, `serif`, `mono` |
-| `align`, `textAlign` | `start`, `middle`, `end` |
+| `align` | `start`, `middle`, `end`, `start-legacy`, `end-legacy`, `middle-legacy` |
+| `textAlign` | `start`, `middle`, `end` |
 | `verticalAlign` | `start`, `middle`, `end` |
 | `geo` | `rectangle`, `ellipse`, `triangle`, `diamond`, `pentagon`, `hexagon`, `octagon`, `star`, `rhombus`, `rhombus-2`, `oval`, `trapezoid`, `heart`, `cloud`, `x-box`, `check-box`, `arrow-up`, `arrow-down`, `arrow-left`, `arrow-right` |
 | arrow `kind` | `arc`, `elbow` |

@@ -8,13 +8,13 @@ export default function Showcase() {
       <ellipse x={200} y={40} w={100} h={70} color="violet" fill="solid" />
       <triangle x={330} y={40} w={90} h={80} color="orange" />
       <star x={450} y={40} w={90} h={90} color="yellow" fill="pattern" />
-      <text x={40} y={160} color="black" fontSize="l">
+      <text x={40} y={160} color="black" size="l">
         Hello <b>Soli</b>Draw
       </text>
-      <note x={280} y={150} w={180} h={120} color="yellow">
+      <note x={280} y={150} color="yellow">
         <b>Sticky</b> note
       </note>
-      <geo x={500} y={150} w={100} h={100} geo="hexagon" color="green" fill="semi" text="Geo label" />
+      <geo x={500} y={150} w={100} h={100} geo="hexagon" color="green" fill="semi">Geo label</geo>
       <rect x={40} y={240} w={80} h={60} color="light-blue" ref={boxA} />
       <rect x={200} y={240} w={80} h={60} color="light-red" ref={boxB} />
       <arrow x={120} y={270} start={boxA} end={boxB} color="black" arrowheadEnd="arrow" />

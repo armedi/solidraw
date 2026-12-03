@@ -48,7 +48,7 @@ import { For, createSignal } from "solid-js";
 
 function Guard(props) {
   ${broken ? 'if (props.count > 0) throw new Error("post-mount click boom");' : ""}
-  return <text x={300} y={180} text="guard" />;
+  return <text x={300} y={180}>guard</text>;
 }
 
 export default function PostMountError() {
@@ -60,7 +60,7 @@ export default function PostMountError() {
         x={40} y={180} w={200} h={80} color="red" fill="semi"
         onClick={() => setClicks((n) => n + 1)}
       />
-      <text x={300} y={60} text={"Clicks " + clicks()} />
+      <text x={300} y={60}>{"Clicks " + clicks()}</text>
       <For each={[clicks()]}>{(count) => <Guard count={count} />}</For>
     </frame>
   );
@@ -144,7 +144,7 @@ export default function EffectPostMount() {
   return (
     <frame name="EffectErrors" w={520} h={320}>
       <rect x={40} y={40} w={180} h={70} color="red" fill="semi" onClick={() => setBoom(true)} />
-      <text x={40} y={180} text="effect guard" />
+      <text x={40} y={180}>effect guard</text>
     </frame>
   );
 }

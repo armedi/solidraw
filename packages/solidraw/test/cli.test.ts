@@ -64,7 +64,7 @@ describe("solidraw skill", () => {
     // Prose wraps at 80 columns; compare with line breaks folded to spaces.
     const text = cliSkillText().replace(/\s+/g, " ");
     expect(text).toContain("Hex, `rgb()`, and CSS colour names all fall back");
-    expect(text).toContain("`r` (corner radius) is ignored");
+    expect(text).toContain("there is no `r` prop");
     expect(text).toContain("data-solidraw-id");
     expect(text).toContain("cannot be edited on the canvas");
   });

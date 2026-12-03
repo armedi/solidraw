@@ -2,6 +2,21 @@
  * JSX tag ↔ native tldraw shape mapping shared by renderer, canvas sync, ids, and AST tools.
  */
 import type { TLDefaultColorStyle, TLDefaultDashStyle, TLDefaultFillStyle, TLDefaultFontStyle, TLDefaultSizeStyle, TLRichText, TLShape } from "tldraw";
+import {
+  ArrowShapeArrowheadEndStyle,
+  ArrowShapeArrowheadStartStyle,
+  ArrowShapeKindStyle,
+  DefaultColorStyle,
+  DefaultDashStyle,
+  DefaultFillStyle,
+  DefaultFontStyle,
+  DefaultHorizontalAlignStyle,
+  DefaultSizeStyle,
+  DefaultTextAlignStyle,
+  DefaultVerticalAlignStyle,
+  GeoShapeGeoStyle,
+  LineShapeSplineStyle,
+} from "@tldraw/tlschema";
 
 /** Stored props of the `<mermaid>` diagram shape. */
 export type MermaidShapeProps = {
@@ -83,28 +98,7 @@ export type SolidrawRectShape = TLShape<"solidraw-rect">;
 export type TableShape = TLShape<"solidraw-table">;
 
 /** Native tldraw geo kinds (GeoShapeGeoStyle). */
-export const GEO_KINDS = [
-  "rectangle",
-  "ellipse",
-  "triangle",
-  "diamond",
-  "pentagon",
-  "hexagon",
-  "octagon",
-  "star",
-  "rhombus",
-  "rhombus-2",
-  "oval",
-  "trapezoid",
-  "heart",
-  "cloud",
-  "x-box",
-  "check-box",
-  "arrow-up",
-  "arrow-down",
-  "arrow-left",
-  "arrow-right",
-] as const;
+export const GEO_KINDS = GeoShapeGeoStyle.values;
 
 export type GeoKind = (typeof GEO_KINDS)[number];
 
@@ -226,34 +220,21 @@ export function tagFromTldrawShape(type: string, props?: Record<string, unknown>
   return null;
 }
 
-export const STYLE_COLORS = [
-  "black",
-  "grey",
-  "light-violet",
-  "violet",
-  "blue",
-  "light-blue",
-  "yellow",
-  "orange",
-  "green",
-  "light-green",
-  "light-red",
-  "red",
-  "white",
-] as const;
+export const STYLE_COLORS = DefaultColorStyle.values;
+export const STYLE_FILLS = DefaultFillStyle.values;
+export const STYLE_DASHES = DefaultDashStyle.values;
+export const STYLE_SIZES = DefaultSizeStyle.values;
+export const STYLE_FONTS = DefaultFontStyle.values;
 
-export const STYLE_FILLS = ["none", "semi", "solid", "pattern", "fill", "lined-fill"] as const;
-export const STYLE_DASHES = ["draw", "solid", "dashed", "dotted", "none"] as const;
-export const STYLE_SIZES = ["s", "m", "l", "xl"] as const;
-export const STYLE_FONTS = ["draw", "sans", "serif", "mono"] as const;
+export const STYLE_ALIGNS = DefaultHorizontalAlignStyle.values;
+export const STYLE_VERTICAL_ALIGNS = DefaultVerticalAlignStyle.values;
+export const STYLE_TEXT_ALIGNS = DefaultTextAlignStyle.values;
 
-export const STYLE_ALIGNS = ["start", "middle", "end", "start-legacy", "end-legacy", "middle-legacy"] as const;
-export const STYLE_VERTICAL_ALIGNS = ["start", "middle", "end"] as const;
-export const STYLE_TEXT_ALIGNS = ["start", "middle", "end", "start-legacy", "end-legacy"] as const;
-
-export const ARROW_KINDS = ["arc", "elbow"] as const;
-export const ARROW_HEADS = ["none", "arrow", "triangle", "square", "dot", "diamond", "inverted", "bar", "pipe"] as const;
-export const LINE_SPLINES = ["line", "cubic"] as const;
+export const ARROW_KINDS = ArrowShapeKindStyle.values;
+export const ARROW_HEADS = Array.from(
+  new Set([...ArrowShapeArrowheadStartStyle.values, ...ArrowShapeArrowheadEndStyle.values]),
+);
+export const LINE_SPLINES = LineShapeSplineStyle.values;
 
 export function pickStyle(v: unknown, allowed: readonly string[], fallback: string): string {
   const s = String(v ?? "");

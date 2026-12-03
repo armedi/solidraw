@@ -21,7 +21,11 @@ const K = (id: string) => `components/Events.tsx#${id}`;
 
 function firstRect(src: string) {
   const start = src.indexOf("<rect");
-  return src.slice(start, src.indexOf("/>", start));
+  if (start < 0) return "";
+  const close = src.indexOf("</rect>", start);
+  const self = src.indexOf("/>", start);
+  if (close >= 0 && (self < 0 || close < self)) return src.slice(start, close + "</rect>".length);
+  return src.slice(start, self);
 }
 
 async function selectedKeys(page: import("@playwright/test").Page) {

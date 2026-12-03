@@ -9,9 +9,16 @@ import { computeStructuralIds } from "./ids.ts";
 import { equalJsx } from "./jsx-equality.ts";
 import { analyzeMermaid, type BlockReason, type MermaidLocator } from "./mermaid-eligibility.ts";
 import { literalText } from "./patch-jsx.ts";
+import { jsxTextChild } from "./jsx-text.ts";
 import { parseModule } from "./source-tag.ts";
 
-export type ConvertedNode = { tag: string; props: Record<string, unknown>; children?: ConvertedNode[] };
+export type ConvertedNode = {
+  tag: string;
+  props: Record<string, unknown>;
+  children?: ConvertedNode[];
+  /** Plain label content, serialized as JSX children (never a `text` prop). */
+  text?: string;
+};
 type Failure<R extends string> = { ok: false; reason: R; error: string };
 type Location = { line: number; column: number; stableId: string };
 type Located = Location & { element: t.JSXElement; ids: string[] };
@@ -111,8 +118,10 @@ function validateChildren(children: unknown): string | undefined {
   function valid(node: unknown, depth: number): boolean {
     if (++nodes > MAX_NODES || depth > 64 || !plain(node)) return false;
     if (typeof node.tag !== "string" || !LAYOUT_TAGS.has(node.tag) || node.tag === "mermaid" || !plain(node.props)) return false;
-    if (Object.keys(node).some((key) => !["tag", "props", "children"].includes(key))) return false;
-    if (!Object.entries(node.props).every(([key, value]) => /^[A-Za-z_$][\w$]*$/.test(key) && !/^on/i.test(key) && !isEventHandlerProp(key) && !["ref", "children"].includes(key) && !key.startsWith("data-solidraw-") && json(value, 0))) return false;
+    if (Object.keys(node).some((key) => !["tag", "props", "children", "text"].includes(key))) return false;
+    if (node.text !== undefined && (typeof node.text !== "string" || node.tag !== "text")) return false;
+    if (node.text !== undefined && node.children !== undefined) return false;
+    if (!Object.entries(node.props).every(([key, value]) => /^[A-Za-z_$][\w$]*$/.test(key) && key !== "text" && !/^on/i.test(key) && !isEventHandlerProp(key) && !["ref", "children"].includes(key) && !key.startsWith("data-solidraw-") && json(value, 0))) return false;
     if (node.children !== undefined && (!Array.isArray(node.children) || !CONTAINER_TAGS.has(node.tag))) return false;
     if (node.tag === "group" && (!Array.isArray(node.children) || node.children.length < 2)) return false;
     return !node.children || (node.children as unknown[]).every((n) => valid(n, depth + 1));
@@ -136,6 +145,7 @@ function serializeNode(node: ConvertedNode, indent: string): string {
     return `${name}=${literalText(prop, value, true)}`;
   });
   const head = `<${node.tag}${attrs.length ? " " + attrs.join(" ") : ""}`;
+  if (node.text !== undefined) return indent + head + ">" + jsxTextChild(node.text) + `</${node.tag}>`;
   if (!node.children?.length) return indent + head + " />";
   return indent + head + ">\n" + node.children.map((n) => serializeNode(n, indent + "  ")).join("\n") + `\n${indent}</${node.tag}>`;
 }

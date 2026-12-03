@@ -12,8 +12,8 @@ export default function App() {
     <frame name="Canvas" w={640} h={480}>
       <rect x={80} y={100} w={200} h={110} />
       {n > 1 && <rect x={1} y={2} />}
-      <Badge label={<text text="inside prop" />} />
-      <text x={100} y={280} text="Hello" />
+      <Badge label={<text>inside prop</text>} />
+      <text x={100} y={280}>Hello</text>
     </frame>
   );
 }
@@ -42,7 +42,7 @@ describe("structural ids", () => {
   test("survive prop edits, formatting changes and edits elsewhere in the file", () => {
     const edited = src
       .replace("x={80}", "x={123.5}")
-      .replace('<text x={100} y={280} text="Hello" />', '<text\n        x={100}\n        y={280}\n        text="Changed"\n      />')
+      .replace('<text x={100} y={280}>Hello</text>', '<text\n        x={100}\n        y={280}\n\n>Changed</text>')
       .replace("const n = 3;", "// a comment\n  const n = 3;\n  const unused = 1;");
     expect(babelIds(edited)).toEqual(babelIds(src));
   });
@@ -55,7 +55,7 @@ describe("structural ids", () => {
     const shifted = "// new first line\n" + src;
     const r = patchJsxAttribute(shifted, 6, 6, "w", 999, "0.3");
     if (!r.ok) throw new Error(r.error);
-    expect(r.content).toContain('<text x={100} y={280} text="Hello" w={999} />');
+    expect(r.content).toContain('<text x={100} y={280} w={999}>Hello</text>');
     const parsed = parseAst(r.content);
     expect(findJsxElementPath(parsed.ast, { stableId: "0.0" })?.node.openingElement.loc.start.line).toBe(7);
   });

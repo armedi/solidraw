@@ -55,7 +55,7 @@ test("sequential on-disk edits (with an invalid intermediate save) reconcile in 
   await page.screenshot({ path: path.join(ARTIFACTS, "ui-03-invalid-intermediate-save.png") });
 
   // Edit 4: valid again, with a text change.
-  src = src.replace('text="Hello SoliDraw"', 'text="Edited on disk"');
+  src = src.replace('>Hello SoliDraw</text>', '>Edited on disk</text>');
   save(APP, src);
   await expect.poll(async () => (await shapes(page))[TEXT].text).toBe("Edited on disk");
   await expect(page.getByTestId("scene-error")).toHaveCount(0);
@@ -225,9 +225,9 @@ test("editing text on the canvas rewrites the text prop", async ({ page }) => {
   await page.waitForTimeout(400);
   expect(read(APP)).toBe(pristineApp()); // nothing is written while still editing
   await page.keyboard.press("Escape");
-  await expect.poll(() => read(APP), { timeout: 10_000 }).toContain('text="Typed on canvas"');
-  expect(expectParses(APP)).toContain('text="Typed on canvas"');
-  expect(expectParses(APP)).not.toContain('text="Hello SoliDraw"');
+  await expect.poll(() => read(APP), { timeout: 10_000 }).toContain('>Typed on canvas</text>');
+  expect(expectParses(APP)).toContain('>Typed on canvas</text>');
+  expect(expectParses(APP)).not.toContain('>Hello SoliDraw</text>');
   expect((await expectSettled(page)).hmrBatchCount).toBeGreaterThanOrEqual(1);
   await expectNoReload(page, loads);
 });
@@ -240,7 +240,7 @@ test("deleting a shape right after HMR still removes JSX and survives reload", a
   const c = await center(page, TEXT);
   await page.mouse.click(c.x, c.y);
   await page.keyboard.press("Delete");
-  await expect.poll(() => read(APP), { timeout: 10_000 }).not.toContain('text="Hello SoliDraw"');
+  await expect.poll(() => read(APP), { timeout: 10_000 }).not.toContain('>Hello SoliDraw</text>');
   const m = await expectSettled(page);
   expect(m.hmrBatchCount).toBeGreaterThanOrEqual(1);
   expect(m.fallbackRemountCount).toBe(0);
@@ -252,8 +252,8 @@ test("deleting a shape right after HMR still removes JSX and survives reload", a
   expect(after["pages/canvas.tsx#0.1"].id).toBe(before[RECT_B].id);
   await expectNoReload(page, loads);
   await reloadEditor(page);
-  expect(read(APP)).not.toContain('text="Hello SoliDraw"');
-  expect(expectParses(APP)).not.toContain('text="Hello SoliDraw"');
+  expect(read(APP)).not.toContain('>Hello SoliDraw</text>');
+  expect(expectParses(APP)).not.toContain('>Hello SoliDraw</text>');
 });
 
 test("z-order via the default context menu and shortcut reorders JSX siblings", async ({ page }) => {
@@ -263,7 +263,7 @@ test("z-order via the default context menu and shortcut reorders JSX siblings", 
   const lines: Record<string, string> = {
     [before[RECT_A].id]: '<rect x={80} y={100} w={200} h={110} color="blue" fill="semi" />',
     [before[RECT_B].id]: "<rect x={360} y={180} w={160} h={120} />",
-    [before[TEXT].id]: '<text x={100} y={280} text="Hello SoliDraw" />',
+    [before[TEXT].id]: '<text x={100} y={280}>Hello SoliDraw</text>',
   };
   const canvasOrder = () => page.evaluate((ids) => {
     const ed = (window as any).__solidrawEditor;
@@ -358,7 +358,7 @@ test("default toolbar tools create shapes that become JSX elements", async ({ pa
     return JSON.stringify(shape?.props?.richText ?? "").includes("New label");
   })).toBe(true);
   await page.keyboard.press("Escape");
-  await expect.poll(() => read(APP), { timeout: 10_000 }).toMatch(/<text[\s\S]*?text="New label"[\s\S]*?\/>\s*\n\s*<\/frame>/);
+  await expect.poll(() => read(APP), { timeout: 10_000 }).toMatch(/<text[^>]*>New label<\/text>\s*<\/frame>/);
   expectParses(APP);
   await expect.poll(async () => {
     const all = await shapes(page);

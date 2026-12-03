@@ -115,7 +115,7 @@ test("tldraw page menu: rename rewrites export const name, or moves the file whe
     slugPage,
     `/** @solidraw-page-id solidraw-e2e000000000055 */
 export default function SlugRename() {
-  return <frame name="slug-rename" w={400} h={280}><text x={24} y={40} text="Slug" /></frame>;
+  return <frame name="slug-rename" w={400} h={280}><text x={24} y={40}>Slug</text></frame>;
 }`,
   );
   const moved = path.join(PAGES_DIR, "slug-renamed.tsx");
@@ -133,7 +133,7 @@ test("tldraw page menu: delete page removes file on disk and its slug from _meta
     EXTRA_PAGE,
     `/** @solidraw-page-id solidraw-e2e000000000099 */
 export default function Extra() {
-  return <frame name="Extra" w={400} h={300}><text x={20} y={40} text="Extra" /></frame>;
+  return <frame name="Extra" w={400} h={300}><text x={20} y={40}>Extra</text></frame>;
 }`,
   );
   // Give the page a slot in the persisted order, so the delete must prune it.
@@ -161,7 +161,7 @@ test("filesystem: renaming a page file or folder updates tldraw page live", asyn
     tmp,
     `/** @solidraw-page-id solidraw-e2e000000000088 */
 export default function FsRename() {
-  return <frame name="fs-rename" w={400} h={280}><text x={24} y={40} text="FS rename" /></frame>;
+  return <frame name="fs-rename" w={400} h={280}><text x={24} y={40}>FS rename</text></frame>;
 }`,
   );
   await openEditor(page);
@@ -193,7 +193,7 @@ test('page declared as "Page 1" keeps its name on first load', async ({ page }) 
 export const name = "Page 1";
 
 export default function PageOne() {
-  return <frame name="Page 1" w={400} h={280}><text x={24} y={40} text="Page one" /></frame>;
+  return <frame name="Page 1" w={400} h={280}><text x={24} y={40}>Page one</text></frame>;
 }
 `;
   writeFileSync(abs, source);
@@ -213,7 +213,7 @@ test("filesystem: delete page file removes tldraw page live", async ({ page }) =
     EXTRA_PAGE,
     `/** @solidraw-page-id solidraw-e2e000000000077 */
 export default function Extra() {
-  return <frame name="Extra" w={400} h={300}><text x={20} y={40} text="Extra" /></frame>;
+  return <frame name="Extra" w={400} h={300}><text x={20} y={40}>Extra</text></frame>;
 }`,
   );
   await expect.poll(async () => (await tldrawPageNames(page)).includes("e2e-extra"), { timeout: 30_000 }).toBe(true);
