@@ -8,16 +8,17 @@ import {
   MERMAID_PICTURE_CSS,
   prepareMermaidShape,
   publishDisplayedMermaidDiagram,
+  scopeMermaidCss,
   type MermaidShape,
 } from "vite-plugin-solidraw/renderer";
 import { mermaidSvgForExport } from "./mermaid-export.ts";
 
 export class MermaidShapeUtil extends ShapeUtil<MermaidShape> {
   static override type = "solidraw-mermaid" as const;
-  static override props = { source: T.string, w: T.number, h: T.number, fontReady: T.boolean };
+  static override props = { source: T.string, w: T.number, h: T.number, fontReady: T.boolean, css: T.string };
 
   getDefaultProps(): MermaidShape["props"] {
-    return { source: "", ...MERMAID_DEFAULT_SIZE, fontReady: false };
+    return { source: "", ...MERMAID_DEFAULT_SIZE, fontReady: false, css: "" };
   }
   override canResize() { return false; }
   override getFontFaces() { return MERMAID_FONT_FACES; }
@@ -37,7 +38,10 @@ export class MermaidShapeUtil extends ShapeUtil<MermaidShape> {
   override toSvg(shape: MermaidShape, ctx: SvgExportContext) {
     const state = getMermaidRenderState(shape);
     if (!state.ok) return <text x={8} y={24} fill={ctx.isDarkMode ? "#ffaaaa" : "#a00000"}>{state.message}</text>;
-    return <g dangerouslySetInnerHTML={{ __html: mermaidSvgForExport(state.result.svg, getMermaidThemeContext(ctx.isDarkMode)) }} />;
+    const css = typeof shape.props.css === "string" ? shape.props.css : "";
+    return <g dangerouslySetInnerHTML={{ __html: mermaidSvgForExport(state.result.svg, getMermaidThemeContext(ctx.isDarkMode), {
+      shapeId: shape.id, css, width: state.result.width, height: state.result.height,
+    }) }} />;
   }
 }
 
@@ -46,17 +50,20 @@ function MermaidPicture({ shape }: { shape: MermaidShape }) {
   const isDarkMode = useValue("diagram theme", () => editor.user.getIsDarkMode(), [editor]);
   const theme = useMemo(() => getMermaidThemeContext(isDarkMode), [isDarkMode]);
   const state = getMermaidRenderState(shape);
-  useLayoutEffect(() => publishDisplayedMermaidDiagram(shape.id, state, theme), [shape.id, state, theme]);
+  const css = typeof shape.props.css === "string" ? shape.props.css : "";
+  const scopedCss = useMemo(() => scopeMermaidCss(shape.id, css), [shape.id, css]);
+  useLayoutEffect(() => publishDisplayedMermaidDiagram(shape.id, state, theme, css), [shape.id, state, theme, css]);
   return (
-    <HTMLContainer style={{ width: shape.props.w, height: shape.props.h, pointerEvents: "all" }}>
+    <HTMLContainer style={{ ...theme.cssVariables, width: shape.props.w, height: shape.props.h, pointerEvents: "all" }}>
       <style>{MERMAID_PICTURE_CSS}</style>
+      {scopedCss ? <style>{scopedCss}</style> : null}
       <div
         className="solidraw-mermaid-picture"
         data-mermaid-shape-id={shape.id}
         data-mermaid-status={state.ok ? "ready" : "error"}
         ref={(el) => { if (el) el.inert = true; }}
         draggable={false}
-        style={{ ...theme.cssVariables, width: "100%", height: "100%", pointerEvents: "none" }}
+        style={{ width: "100%", height: "100%", pointerEvents: "none" }}
       >
         {state.ok
           // Pele escapes text and filters URLs/styles. We disable links, supply

@@ -1,4 +1,8 @@
-import type { MermaidThemeContext } from "vite-plugin-solidraw/renderer";
+import {
+  MERMAID_PICTURE_CSS,
+  scopeMermaidCss,
+  type MermaidThemeContext,
+} from "vite-plugin-solidraw/renderer";
 
 let exportId = 0;
 
@@ -7,7 +11,7 @@ const INHERITED = [
   "stroke-width", "stroke-dasharray", "stroke-linecap", "stroke-linejoin", "fill-opacity", "stroke-opacity",
   "dominant-baseline",
 ] as const;
-const SCOPED = ["rx", "ry", "stop-color", "stop-opacity", "flood-color", "opacity"] as const;
+const SCOPED = ["rx", "ry", "stop-color", "stop-opacity", "flood-color", "opacity", "display"] as const;
 const CAPTURED = [...INHERITED, ...SCOPED] as const;
 
 function normalize(key: string, value: string) {
@@ -16,12 +20,37 @@ function normalize(key: string, value: string) {
 }
 
 /** Resolve the export theme, not the canvas theme, and isolate all SVG ids. */
-export function mermaidSvgForExport(svg: string, theme: MermaidThemeContext): string {
+export function mermaidSvgForExport(
+  svg: string,
+  theme: MermaidThemeContext,
+  options: { shapeId?: string; css?: string; width?: number; height?: number } = {},
+): string {
   const host = document.createElement("div");
   host.style.cssText = "position:fixed;left:-100000px;top:0;visibility:hidden;pointer-events:none";
   for (const [key, value] of Object.entries(theme.cssVariables)) host.style.setProperty(key, value);
-  host.innerHTML = svg;
-  const root = host.firstElementChild!;
+  const picture = document.createElement("div");
+  picture.className = "solidraw-mermaid-picture";
+  picture.setAttribute("data-mermaid-status", "ready");
+  const shapeId = options.shapeId ?? "";
+  const scopedCss = options.css ? scopeMermaidCss(shapeId, options.css) : "";
+  if (options.shapeId || scopedCss) picture.setAttribute("data-mermaid-shape-id", shapeId);
+  if (options.width != null) picture.style.width = `${Math.max(1, options.width)}px`;
+  if (options.height != null) picture.style.height = `${Math.max(1, options.height)}px`;
+  const wrapper = document.createElement("div");
+  wrapper.style.width = "100%";
+  wrapper.style.height = "100%";
+  wrapper.innerHTML = svg;
+  picture.append(wrapper);
+  const pictureStyle = document.createElement("style");
+  pictureStyle.textContent = MERMAID_PICTURE_CSS;
+  host.append(pictureStyle);
+  if (scopedCss) {
+    const scopedStyle = document.createElement("style");
+    scopedStyle.textContent = scopedCss;
+    host.append(scopedStyle);
+  }
+  host.append(picture);
+  const root = wrapper.firstElementChild!;
   const prefix = `solidraw-export-${++exportId}-`;
   const ids = new Map([...root.querySelectorAll("[id]")].map((el) => [el.id, prefix + el.id]));
   for (const el of [root, ...root.querySelectorAll("*")]) {
@@ -64,6 +93,8 @@ export function mermaidSvgForExport(svg: string, theme: MermaidThemeContext): st
   const rootOpacity = valueOf(root, "opacity");
   if (rootOpacity && rootOpacity !== "1") root.setAttribute("opacity", rootOpacity);
   else root.removeAttribute("opacity");
+  if (valueOf(root, "display") === "none") root.setAttribute("display", "none");
+  else root.removeAttribute("display");
 
   for (const el of elements.slice(1)) {
     el.removeAttribute("style");
@@ -76,6 +107,8 @@ export function mermaidSvgForExport(svg: string, theme: MermaidThemeContext): st
     const opacity = valueOf(el, "opacity");
     if (opacity && opacity !== "1") el.setAttribute("opacity", opacity);
     else el.removeAttribute("opacity");
+    if (valueOf(el, "display") === "none") el.setAttribute("display", "none");
+    else el.removeAttribute("display");
     const tag = el.tagName.toLowerCase();
     if (tag === "rect" || tag === "ellipse") {
       for (const key of ["rx", "ry"] as const) {

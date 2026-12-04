@@ -257,17 +257,18 @@ describe("source conversion transactions", () => {
     expect(ctx.onWrite).toHaveBeenCalledTimes(3);
   });
 
-  test("converts a code-attribute diagram inside a frame and removes only code/source", async () => {
-    const original = setup(page(`<frame name="diagram"><mermaid x={10} code="flowchart LR; A--&gt;B" source="must go" /></frame>`));
+  test("converts a code-attribute diagram inside a frame and removes only mermaid-only attrs", async () => {
+    const original = setup(page(`<frame name="diagram"><mermaid x={10} css={".pele { fill: red }"} code="flowchart LR; A--&gt;B" source="must go" data-note="keep" /></frame>`));
     const req = request({ expectedSource: "flowchart LR; A-->B" });
     const converted = success(await api.convertMermaidToShapes(ctx, req));
     expect(converted).toMatchObject({ written: true, stableId: "0.0", ids: ["0.0", "0.0.0", "0.0.1", "0.0.1.0", "0.0.1.1"] });
     const written = read();
-    expect(written).not.toMatch(/mermaid|\bcode=|\bsource=|must go/);
+    expect(written).not.toMatch(/mermaid|\bcode=|\bsource=|\bcss=|must go|fill: red/);
     const group = computeStructuralIds(parseModule(written) as never).find((entry) => entry.id === "0.0")!.node as any;
     const replacement = written.slice(group.start, group.end);
     expect(written).toBe(original.replace(/<mermaid[^>]*\/>/, replacement));
     expect(replacement).toContain("x={10}");
+    expect(replacement).toContain('data-note="keep"');
     expect(success(await api.undoMermaidConversion(ctx, req))).toMatchObject({ written: true });
     expect(read()).toBe(original);
   });

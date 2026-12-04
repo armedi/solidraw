@@ -284,7 +284,7 @@ test("a copied Mermaid diagram pastes into a stock tldraw editor as an SVG image
   expect(pasted.shapes).toHaveLength(1);
   const shape = pasted.shapes[0] as any;
   expect(shape.type).toBe("image");
-  expect(shape.meta).toEqual({ solidrawMermaid: { source: diagram.props.source } });
+  expect(shape.meta).toEqual({ solidrawMermaid: { source: diagram.props.source, css: diagram.props.css } });
   expect(shape.props.w).toBe(diagram.props.w);
   expect(shape.props.h).toBe(diagram.props.h);
   // `<mermaid rotation>` is authored in degrees; the shape record holds radians.
@@ -369,6 +369,154 @@ test("theme changes keep layout; SVG and PNG exports include resolved diagrams a
   const displayedIds = [...initial.state.result.svg.matchAll(/\sid="([^"]+)"/g)].map((m) => m[1]);
   expect(exportedIds.some((id) => displayedIds.includes(id))).toBe(false);
   expect(exported.png.slice(0, 8)).toEqual([137, 80, 78, 71, 13, 10, 26, 10]);
+});
+
+test("scopeMermaidCss output is exactly one @scope rule for adversarial CSS", async ({ page }) => {
+  await page.goto("/");
+  const adversarial: Array<[string, string]> = [
+    ["shape:1", ".a { fill: red }"],
+    ["shape:1", "} .leak { fill: red } }"],
+    ['shape:1', '.a { content: "}" }'],
+    ["shape:1", ".a { /* } */ fill: red }"],
+    ["shape:1", '.a { content: "\\"}b" }'],
+    ["shape:1", ".a { background: url(}) } body { fill: red }"],
+    ["shape:1", '.a { background: url(") } }") }'],
+    ["shape:1", ".a { fill: red"],
+    ["shape:1", ".a { content: \"\n} } body { fill: red }"],
+    ["shape:1", ".a { background: URL(}) } body { fill: red }"],
+    ["shape:1", ".a { background: \\75 rl(}) } body { fill: red }"],
+    ["shape:1", ".a { content: 'abc"],
+    ["shape:1", ".a { /* abc"],
+    ["shape:1", "#url(/*) } } body { fill: red } */"],
+    ["shape:1", ".a { fill: red\\"],
+    ["a\"b\\c", ".a{}"],
+  ];
+  const results = await page.evaluate(async ({ url, inputs }) => {
+    const { scopeMermaidCss } = await import(/* @vite-ignore */ url);
+    return inputs.map(([id, css]) => {
+      const sheet = new CSSStyleSheet();
+      sheet.replaceSync(scopeMermaidCss(id, css));
+      return [...sheet.cssRules].map((rule) => ({
+        type: rule.constructor.name,
+        inner: "cssRules" in rule ? [...(rule as CSSScopeRule).cssRules].map((r) => r.cssText) : [],
+      }));
+    });
+  }, { url: RENDERER, inputs: adversarial });
+  for (const rules of results) {
+    expect(rules).toHaveLength(1);
+    expect(rules[0]!.type).toBe("CSSScopeRule");
+  }
+});
+
+test("custom css display:none is baked into SVG export and omitted by conversion", async ({ page }) => {
+  save(FILE, scene(`<mermaid x={40} y={40} css={\`.pele-node[data-id="B"] { display: none; }\`} code={\`flowchart LR
+ A[Visible] --> B[Hidden]\`} />`));
+  await openEditor(page, { pageName: "Diagrams" });
+  await ready(page, 1);
+  const diagram = (await diagrams(page))[0];
+  const svg = await page.evaluate(async (id) =>
+    (await (window as any).__solidrawEditor.getSvgString([id], { darkMode: false })).svg, diagram.id);
+  expect(svg).toContain("Visible");
+  expect(svg).toContain('display="none"');
+  const converted = await page.evaluate((id) => (window as any).__solidrawConvertDiagram(id), diagram.id);
+  expect(converted.ok, JSON.stringify(converted)).toBe(true);
+  const flatten = (nodes: any[]): any[] =>
+    nodes.flatMap((node) => [node, ...(Array.isArray(node.children) ? flatten(node.children) : [])]);
+  expect(flatten(converted.children).some((node) => node.text === "Visible")).toBe(true);
+  expect(flatten(converted.children).some((node) => node.text === "Hidden")).toBe(false);
+});
+
+const CUSTOM_CSS = `:scope { --pele-accent: #e03131; }
+.pele { --pele-line: #1971c2; }
+.pele-node[data-id="A"] rect { fill: var(--pele-accent); }
+.pele-edge path { stroke: var(--pele-line); }`;
+
+test("custom css is scoped to one diagram live, in SVG export, and through conversion", async ({ page }) => {
+  save(FILE, scene(`<mermaid x={40} y={40} css={\`${CUSTOM_CSS}\`} code={\`flowchart LR
+ A[Styled] --> B[Sibling]\`} />
+    <mermaid x={360} y={40} code={\`flowchart LR
+ A[Styled] --> B[Sibling]\`} />`));
+  await openEditor(page, { pageName: "Diagrams" });
+  await ready(page, 2);
+  const all = await diagrams(page);
+  const styled = all.find((d: any) => d.props.css === CUSTOM_CSS);
+  const plain = all.find((d: any) => d.props.css === "");
+  expect(styled).toBeTruthy();
+  expect(plain).toBeTruthy();
+
+  const live = await page.evaluate(({ styledId, plainId }) => {
+    const styles = (id: string) => {
+      const host = document.querySelector(`[data-mermaid-shape-id="${id}"]`);
+      const rect = host?.querySelector('.pele-node[data-id="A"] rect');
+      const edge = host?.querySelector(".pele-edge path");
+      return {
+        fill: rect ? getComputedStyle(rect).fill : null,
+        stroke: edge ? getComputedStyle(edge).stroke : null,
+        accent: host ? getComputedStyle(host).getPropertyValue("--pele-accent").trim() : null,
+      };
+    };
+    return { styled: styles(styledId), plain: styles(plainId) };
+  }, { styledId: styled.id, plainId: plain.id });
+  expect(live.styled).toEqual({ fill: "rgb(224, 49, 49)", stroke: "rgb(25, 113, 194)", accent: "#e03131" });
+  expect(live.plain.fill).not.toBe(live.styled.fill);
+  expect(live.plain.stroke).not.toBe(live.styled.stroke);
+
+  const exported = await page.evaluate(async ({ styledId, plainId }) => {
+    const ed = (window as any).__solidrawEditor;
+    return {
+      styled: (await ed.getSvgString([styledId], { darkMode: false })).svg,
+      plain: (await ed.getSvgString([plainId], { darkMode: false })).svg,
+    };
+  }, { styledId: styled.id, plainId: plain.id });
+  expect(exported.styled).toContain("rgb(224, 49, 49)");
+  expect(exported.styled).toContain("rgb(25, 113, 194)");
+  expect(exported.plain).not.toContain("rgb(224, 49, 49)");
+  expect(exported.plain).not.toContain("rgb(25, 113, 194)");
+  expect(exported.styled).not.toContain("@scope");
+
+  const flatten = (nodes: any[]): any[] =>
+    nodes.flatMap((node) => [node, ...(Array.isArray(node.children) ? flatten(node.children) : [])]);
+  const converted = await page.evaluate((ids) => {
+    const convert = (window as any).__solidrawConvertDiagram;
+    return { styled: convert(ids.styled), plain: convert(ids.plain) };
+  }, { styled: styled.id, plain: plain.id });
+  expect(converted.styled.ok, JSON.stringify(converted.styled)).toBe(true);
+  expect(converted.plain.ok, JSON.stringify(converted.plain)).toBe(true);
+  expect(flatten(converted.styled.children).some((node) => node.props?.color === "red")).toBe(true);
+  expect(flatten(converted.plain.children).some((node) => node.props?.color === "red")).toBe(false);
+});
+
+test("clipboard copy and paste carry custom css and keep the exported image styled", async ({ page, context }) => {
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  save(FILE, scene(`<mermaid x={40} y={40} css={\`${CUSTOM_CSS}\`} code={\`flowchart LR
+ A[Clipboard] --> B[Picture]\`} />`));
+  await openEditor(page, { pageName: "Diagrams" });
+  await ready(page, 1);
+  await expectEditorSyncIdle(page);
+  const diagram = (await diagrams(page))[0];
+  // Earlier tests leave their own diagram on the shared clipboard; clear it so
+  // the poll in copySelectedDiagram cannot return that stale payload.
+  await page.evaluate(() => navigator.clipboard.writeText(""));
+  const html = await copySelectedDiagram(page, diagram.id);
+  const content = decodeClipboard(html);
+  const image = content.shapes[0] as any;
+  expect(image.meta).toEqual({ solidrawMermaid: { source: diagram.props.source, css: CUSTOM_CSS } });
+  const asset = content.assets.find((a: any) => a.id === image.props.assetId);
+  const svg = Buffer.from(asset.props.src.split(",")[1]!, "base64").toString("utf8");
+  expect(svg).toContain("rgb(224, 49, 49)");
+  expect(svg).not.toContain("var(--");
+  expect(svg).not.toContain("@scope");
+
+  await page.getByRole("application", { name: "tldraw" }).press("ControlOrMeta+v");
+  await expect.poll(() => (read(FILE).match(/<mermaid\b/g) ?? []).length).toBe(2);
+  await expectEditorSyncIdle(page);
+  expectParses(FILE);
+  await ready(page, 2);
+  const pasted = await diagrams(page);
+  expect(pasted.every((d: any) => d.props.css === CUSTOM_CSS)).toBe(true);
+  const fills = await page.locator('.pele-node[data-id="A"] rect').evaluateAll((els) =>
+    els.map((el) => getComputedStyle(el).fill));
+  expect(fills).toEqual(["rgb(224, 49, 49)", "rgb(224, 49, 49)"]);
 });
 
 test("late sans fonts are loaded before measurement and invalidate the diagram geometry", async ({ page }) => {

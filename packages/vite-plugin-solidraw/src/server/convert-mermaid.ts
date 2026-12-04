@@ -184,10 +184,12 @@ export async function convertMermaidToShapes(ctx: ApiContext, req: ConvertReques
         const el = checked.element;
         const indent = text.slice(text.lastIndexOf("\n", el.start! - 1) + 1, el.start!).match(/^[ \t]*/)![0];
         // Preserve every retained attribute's exact bytes, including whitespace
-        // before it, while removing both source attributes and their trivia.
+        // before it, while removing the Mermaid-only attributes and their trivia.
+        // `css` is baked into the generated shapes, so it must not move to the
+        // `<group>` as an unknown prop.
         let attrs = "", cursor = el.openingElement.name.end!;
         for (const attr of el.openingElement.attributes) {
-          if (t.isJSXAttribute(attr) && !(t.isJSXIdentifier(attr.name) && ["code", "source"].includes(attr.name.name))) attrs += text.slice(cursor, attr.end!);
+          if (t.isJSXAttribute(attr) && !(t.isJSXIdentifier(attr.name) && ["code", "source", "css"].includes(attr.name.name))) attrs += text.slice(cursor, attr.end!);
           cursor = attr.end!;
         }
         const replacement = `<group${attrs}>\n${req.children.map((node) => serializeNode(node, indent + "  ")).join("\n")}\n${indent}</group>`;

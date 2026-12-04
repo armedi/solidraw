@@ -31,7 +31,7 @@ Convenience geo tags map to tldraw `geo` with a fixed `geo` kind; use `<geo geo=
 | `video` | `video` | `x y w h src url assetId altText playing autoplay time rotation opacity` |
 | `bookmark` | `bookmark` | `x y w h url assetId rotation opacity` |
 | `embed` | `embed` | `x y w h url rotation opacity` |
-| `mermaid` | one Pele SVG diagram object | `x y rotation opacity isLocked`, source as children, `code`, or `source`; non-resizable |
+| `mermaid` | one Pele SVG diagram object | `x y rotation opacity isLocked css`, source as children, `code`, or `source`; non-resizable |
 | `table` (+ `thead` `tbody` `tr` `th` `td`) | one table object | `x y w rotation opacity isLocked color labelColor fill dash font size`; cell text as children; **no `h`**; `colSpan` on `th`/`td` |
 
 Shared on all tags: `x`, `y`, `rotation` (full precision degrees in source), `opacity`, `isLocked`, optional `meta` (JSON primitives merged into shape meta, never overwriting SoliDraw keys), and Solid-style pointer handlers (below).
@@ -145,13 +145,13 @@ Canvas → code preserves `normalizedAnchor`, `isExact`, `isPrecise` and `snap`:
 
 `x` and `y` place the diagram. Optional `rotation`, `opacity`, and `isLocked` work like other tags. Diagrams are **not resizable**: their world-space size is Pele's natural size, independent of canvas zoom and browser width. Labels are measured and displayed with tldraw's loaded sans font (including bold/italic).
 
-**Canvas → code.** Moving, rotating, or changing opacity writes only `x`, `y`, `rotation`, and `opacity` onto the tag. Deleting the object removes the tag. Duplicate/copy-paste creates a new `<mermaid code="…">` with the same source. Edit the diagram text in the file to hot-update the picture while keeping its shape id.
+**Canvas → code.** Moving, rotating, or changing opacity writes only `x`, `y`, `rotation`, and `opacity` onto the tag. Deleting the object removes the tag. Duplicate/copy-paste creates a new `<mermaid code="…">` with the same source and `css`. Edit the diagram text in the file to hot-update the picture while keeping its shape id.
 
 **Convert to editable shapes.** Select exactly one diagram and use **Convert to editable shapes** in its context menu, in the on-canvas control above the selection, or in the main menu. SoliDraw freezes the picture you are looking at and replaces the `<mermaid>` tag in that page's source with ordinary native shape JSX inside a `<group>`. It shows the converter's report and asks for confirmation first. The tag is replaced in place: no hidden Mermaid source and no "converted" mode or marker. There is no reverse action; the only way back to Mermaid editing is Undo (see **Undo and Redo** below — a T4b placeholder in this build). A diagram with `isLocked` cannot be selected, so the action is not offered for it.
 
 After conversion the group is normal project content:
 
-- Position (`x`, `y`), `rotation`, `opacity`, stacking order, grouping, and every retained attribute — handlers, `ref`, and other attributes — are carried over verbatim on the `<group>`. Handlers bubble from the group's children.
+- Position (`x`, `y`), `rotation`, `opacity`, stacking order, grouping, and every retained attribute — handlers, `ref`, and other attributes — are carried over verbatim on the `<group>`. Handlers bubble from the group's children. `css` is the exception: its styles are baked into the generated shapes, so the property itself is dropped.
 - The emitted shapes cover the displayed Pele layout: node and label positions, edge routes, arrowheads, and paint order are frozen from what was on screen. Conversion never re-renders through Mermaid.js or runs another layout.
 - The result is approximate in these ways (the dialog lists the ones that apply, with counts): colours and line widths are close but not exact; rounded corners become square; gradients become a solid colour; tldraw draws a thin outline around text; labels with several colours may use one colour; transparency, split fills and outlines, smoothed fills, clipped or masked areas, filters, links, skewed ellipses and rectangles, separate edge labels, and arrowhead sizes may differ; embedded images and unsupported elements are left out.
 - **Connectors are not attached to nodes.** Moving a node does not move an arrow; the frozen route stays until edited. Drag an arrow end onto a shape to bind it and hand routing to tldraw.
@@ -160,6 +160,27 @@ After conversion the group is normal project content:
 Conversion is blocked, with an explanation, when the source cannot be replaced safely: computed/dynamic source, spread props, a tag inside a reusable component or callback, a loop or conditional that may render more than one instance, a page imported or used elsewhere, a render-error diagram, a result with fewer than two shapes, or a page at its shape limit. These cases protect other instances and keep the original intact. Cancel, Escape, a rejected save, or a failed request leave the source and canvas unchanged; a lost response is resolved through the server's conversion status before the canvas is touched.
 
 **Undo and Redo.** *Placeholder for T4b: conversion undo/redo across the file and canvas is not implemented in this build. Until it lands, conversion is one-way — there is no reverse action. This paragraph will document the single undoable conversion operation once T4b adds it.*
+
+**Custom CSS.** Pass `css` to style one diagram. The CSS is wrapped in `@scope ([data-mermaid-shape-id="…"])`, so every rule applies only inside that diagram, never to tldraw's UI or another `<mermaid>`. `:scope` targets the picture wrapper and `.pele` targets Pele's SVG root; both can override `--pele-*` variables without `!important`. The same CSS is used on the canvas, in SVG/PNG/clipboard export, and when converting to editable shapes.
+
+```tsx
+<mermaid
+  x={80}
+  y={80}
+  css={`
+    :scope { --pele-accent: #e03131; }
+    .pele-node[data-id="api"] rect { fill: var(--pele-accent); }
+    .pele-edge path { stroke: #1971c2; }
+  `}
+>{`flowchart LR
+  api[API] --> db[(Database)]`}</mermaid>
+```
+
+Three edge cases:
+
+1. **Paint-only.** Pele measures text before CSS runs. Changing `font-size`, `font-family`, or `letter-spacing` can make labels overflow their boxes; the layout itself does not reflow.
+2. **Inline SVG styles win.** Mermaid inline `style` / `classDef` output uses style attributes on SVG elements. Override those declarations with `!important` from `css`.
+3. **Effects are not baked.** CSS outside SVG presentation attributes, such as `filter` or `box-shadow`, appears on canvas but is not baked into SVG export.
 
 **Theme and export.** Pele's `--pele-*` variables follow tldraw light/dark mode and colour palette without re-layout. Colours explicitly set in diagram source stay fixed. SVG/PNG exports resolve colours for the export theme and embed the sans faces. SoliDraw currently has only the dev-server rendering path; there is no separate production/static renderer.
 

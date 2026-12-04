@@ -305,7 +305,8 @@ export namespace JSX {
     embed: EmbedProps;
     /**
      * Mermaid syntax rendered locally by Pele as one non-resizable diagram.
-     * Source is `code` / `source` or text children. Canvas edits write only
+     * Source is `code` / `source` or text children. `css` styles this one
+     * diagram; it is scoped to the rendered SVG. Canvas edits write only
      * x/y/rotation/opacity; deleting the object removes this tag.
      *
      * The explicit "Convert to editable shapes" action replaces this tag in
@@ -316,7 +317,7 @@ export namespace JSX {
      * Dynamic/reused tags, render errors, and ambiguous instances are
      * blocked with an explanation instead of being flattened.
      */
-    mermaid: LayoutCommon & { code?: string; source?: string; children?: unknown };
+    mermaid: LayoutCommon & { code?: string; source?: string; css?: string; children?: unknown };
 
     /**
      * A grid of cells rendered as one atomic shape. Rows are `<tr>` children

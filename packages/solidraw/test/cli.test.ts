@@ -74,7 +74,11 @@ describe("solidraw skill", () => {
     // The manual points at `--help` rather than duplicating the flag list; the
     // flags it does name must be real. This catches stale flag names drifting
     // into the manual after a CLI change.
-    const flags = new Set(text.match(/--[A-Za-z][A-Za-z-]*/g) ?? []);
+    // CSS custom properties (`--pele-*`) look like flags but are diagram
+    // styling, not CLI options; they are documented in the custom-CSS section.
+    const flags = new Set(
+      (text.match(/--[A-Za-z][A-Za-z-]*/g) ?? []).filter((flag) => !flag.startsWith("--pele-")),
+    );
     const solidrawFlags = new Set([
       "--help",
       "--version",

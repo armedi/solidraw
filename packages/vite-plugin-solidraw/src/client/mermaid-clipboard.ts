@@ -66,7 +66,7 @@ async function mermaidToImages(editor: Editor, content: TLContent): Promise<TLCo
         h,
         assetId: asset.id,
       },
-      meta: { solidrawMermaid: { source: mermaid.props.source } },
+      meta: { solidrawMermaid: { source: mermaid.props.source, css: typeof mermaid.props.css === "string" ? mermaid.props.css : "" } },
     };
     shapes.push(image);
   }
@@ -95,15 +95,23 @@ function unplacedSvg(svg: string, w: number, h: number): string {
   return new XMLSerializer().serializeToString(root);
 }
 
-function imagesToMermaid(content: TLContent): TLContent {
+export function imagesToMermaid(content: TLContent): TLContent {
   const restoredAssetIds = new Set<string>();
   let changed = false;
   const shapes = content.shapes.map((shape): TLShape => {
+    // A raw live record from an older clipboard (export failed) predates `css`.
+    if (shape.type === "solidraw-mermaid") {
+      const live = shape as MermaidShape;
+      if (typeof live.props.css === "string") return shape;
+      changed = true;
+      return { ...live, props: { ...live.props, css: "" } } as TLShape;
+    }
     if (shape.type !== "image") return shape;
     const marker = (shape.meta as { solidrawMermaid?: unknown }).solidrawMermaid;
     if (!marker || typeof marker !== "object") return shape;
     const source = (marker as { source?: unknown }).source;
     if (typeof source !== "string") return shape;
+    const css = (marker as { css?: unknown }).css;
     const image = shape as TLImageShape;
     if (image.props.assetId) restoredAssetIds.add(image.props.assetId);
     changed = true;
@@ -118,7 +126,7 @@ function imagesToMermaid(content: TLContent): TLContent {
       isLocked: image.isLocked,
       opacity: image.opacity,
       type: "solidraw-mermaid",
-      props: { source, w: image.props.w, h: image.props.h, fontReady: false },
+      props: { source, css: typeof css === "string" ? css : "", w: image.props.w, h: image.props.h, fontReady: false },
       meta: {},
     } as TLShape;
   });
