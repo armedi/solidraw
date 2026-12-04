@@ -388,6 +388,10 @@ test("scopeMermaidCss output is exactly one @scope rule for adversarial CSS", as
     ["shape:1", ".a { content: 'abc"],
     ["shape:1", ".a { /* abc"],
     ["shape:1", "#url(/*) } } body { fill: red } */"],
+    ["shape:1", "u}rl({) } body { fill: red }"],
+    ["shape:1", ".a { background: \\75\r\nrl(}) } body { fill: red }"],
+    ["shape:1", "@keyframes leak { from { fill: red } } .ok { fill: blue }"],
+    ["shape:1", "@property --leak { syntax: \"<color>\"; inherits: true; initial-value: red; } .ok { fill: blue }"],
     ["shape:1", ".a { fill: red\\"],
     ["a\"b\\c", ".a{}"],
   ];
@@ -406,6 +410,50 @@ test("scopeMermaidCss output is exactly one @scope rule for adversarial CSS", as
     expect(rules).toHaveLength(1);
     expect(rules[0]!.type).toBe("CSSScopeRule");
   }
+  const globalAtRuleCases = results.filter((rules) =>
+    rules[0]!.inner.some((text) => text.includes(".ok")));
+  expect(globalAtRuleCases).toHaveLength(2);
+  for (const rules of globalAtRuleCases) {
+    const inner = rules[0]!.inner.join(" ");
+    expect(inner).toContain(".ok");
+    expect(inner).not.toContain("keyframes");
+    expect(inner).not.toContain("property");
+  }
+});
+
+test("SVG export evaluates author CSS against original ids and honours :scope hiding", async ({ page }) => {
+  await page.goto("/");
+  const url = `/@fs${path.resolve("packages/vite-plugin-solidraw/src/client/mermaid-export.ts")}`;
+  const result = await page.evaluate(async (moduleUrl) => {
+    const { mermaidSvgForExport } = await import(/* @vite-ignore */ moduleUrl);
+    const input = `<svg xmlns="http://www.w3.org/2000/svg" width="20" height="10"><defs><linearGradient id="paint"><stop offset="0" stop-color="#000000"/></linearGradient></defs><rect id="target" width="20" height="10" fill="url(#paint)"/></svg>`;
+    const theme = { isDarkMode: false, cssVariables: { "--pele-font": "sans-serif" } };
+    const options = { shapeId: "shape:test", width: 20, height: 10 };
+    return {
+      styled: mermaidSvgForExport(input, theme, {
+        ...options, css: '#paint stop { stop-color: rgb(4, 5, 6); } #target { stroke: rgb(1, 2, 3); }',
+      }),
+      hidden: mermaidSvgForExport(input, theme, { ...options, css: ":scope { display: none; }" }),
+      faded: mermaidSvgForExport(input, theme, { ...options, css: ":scope { opacity: 0.5; }" }),
+    };
+  }, url);
+  expect(result.styled).toContain("rgb(4, 5, 6)");
+  expect(result.styled).toContain("rgb(1, 2, 3)");
+  expect(result.styled).not.toContain('id="target"');
+  expect(result.styled).not.toContain('id="paint"');
+  expect(result.styled).toContain("url(#solidraw-export-");
+  expect(result.hidden).toBe("");
+  expect(result.faded).toContain('opacity="0.5"');
+});
+
+test("custom css :scope hiding leaves conversion with nothing to convert", async ({ page }) => {
+  save(FILE, scene(`<mermaid x={40} y={40} css={":scope { display: none; }"} code={\`flowchart LR
+ A[Visible] --> B[Hidden]\`} />`));
+  await openEditor(page, { pageName: "Diagrams" });
+  await ready(page, 1);
+  const diagram = (await diagrams(page))[0];
+  const converted = await page.evaluate((id) => (window as any).__solidrawConvertDiagram(id), diagram.id);
+  expect(converted).toMatchObject({ ok: false, reason: "empty" });
 });
 
 test("custom css display:none is baked into SVG export and omitted by conversion", async ({ page }) => {

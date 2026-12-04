@@ -24,6 +24,15 @@ const messages: Record<BlockReason, string> = {
 };
 const block = (reason: BlockReason): Block => ({ ok: false, reason, error: messages[reason] });
 
+/** Literal `css` value on a `<mermaid>` tag; undefined means computed/dynamic. */
+export function mermaidCssOf(element: t.JSXElement): string | undefined {
+  const attr = element.openingElement.attributes.find(
+    (candidate): candidate is t.JSXAttribute => t.isJSXAttribute(candidate) && t.isJSXIdentifier(candidate.name, { name: "css" }),
+  );
+  if (!attr) return "";
+  return literalString(attr.value);
+}
+
 function literalString(value: t.Node | null | undefined): string | undefined {
   if (t.isStringLiteral(value)) return value.value;
   if (t.isJSXExpressionContainer(value)) return literalString(value.expression);

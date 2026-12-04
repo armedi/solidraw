@@ -210,6 +210,8 @@ shapes.
   override it.
 - `filter`, `box-shadow`, and similar effects show on canvas but are not baked
   into SVG export.
+- `@keyframes`, `@property`, `@font-face`, and other document-global at-rules
+  cannot be scoped and are ignored inside `css`; define them in project CSS.
 - Convert to editable shapes bakes the scoped CSS into the generated native
   shapes and drops the `css` prop from the replacement `<group>`.
 

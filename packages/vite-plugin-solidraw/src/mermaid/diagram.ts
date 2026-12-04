@@ -52,6 +52,13 @@ const isCssWhitespace = (char: string | undefined) => char != null && " \t\n\r\f
 const isCssIdentChar = (char: string | undefined) => char != null && /[A-Za-z0-9_-]/.test(char);
 const isHexDigit = (char: string | undefined) => char != null && /[0-9A-Fa-f]/.test(char);
 
+/** At-rules whose effects are document-global even inside `@scope`. */
+const GLOBAL_AT_RULES = new Set([
+  "keyframes", "-webkit-keyframes", "-moz-keyframes", "-o-keyframes",
+  "property", "font-face", "counter-style", "font-feature-values",
+  "font-palette-values", "color-profile", "position-try", "view-transition",
+]);
+
 /** Read a CSS name from `start`, decoding escapes; stop at the first non-name char. */
 function readCssName(css: string, start: number): { name: string; end: number } {
   let name = "";
@@ -89,17 +96,27 @@ function readCssName(css: string, start: number): { name: string; end: number } 
  * close the `@scope` block early and leak author rules into tldraw), dangling
  * strings/comments/URLs are terminated, and unclosed braces are closed.
  */
-function balanceCssBraces(css: string): string {
+function balanceCssBraces(input: string): string {
+  // CSS preprocessing folds CRLF, CR and form feeds into one newline. Do the
+  // same so escaped line continuations and name-escape whitespace agree with
+  // the browser.
+  const css = input.replace(/\r\n?|\f/g, "\n");
   let out = "";
   let depth = 0;
   let state: "code" | "single" | "double" | "comment" | "url" = "code";
+  // Document-global at-rules (keyframes, @property, fonts) cannot be scoped by
+  // @scope; skip them rather than let them change other diagrams or the editor.
+  let skipping = false;
+  let skipDepth = 0;
+  const write = (text: string) => { if (!skipping) out += text; };
+  const endSkip = () => { skipping = false; out += " "; };
   for (let i = 0; i < css.length; i++) {
     const char = css[i]!;
     const next = css[i + 1];
     if (state === "comment") {
-      out += char;
+      write(char);
       if (char === "*" && next === "/") {
-        out += "/";
+        write("/");
         i++;
         state = "code";
       }
@@ -109,52 +126,42 @@ function balanceCssBraces(css: string): string {
       const quote = state === "single" ? "'" : '"';
       if (char === "\\") {
         if (next === undefined) continue;
-        out += char;
-        if (next === "\r" && css[i + 2] === "\n") {
-          out += "\r\n";
-          i += 2;
-        } else {
-          out += next;
-          i++;
-        }
+        write(char);
+        write(next);
+        i++;
         continue;
       }
       if (char === quote) {
-        out += char;
+        write(char);
         state = "code";
         continue;
       }
-      out += char;
+      write(char);
       // An unescaped newline makes this a "bad string"; the browser resumes
       // tokenizing ordinary code after it, so braces must count again.
-      if (char === "\n" || char === "\r" || char === "\f") state = "code";
+      if (char === "\n") state = "code";
       continue;
     }
     if (state === "url") {
       if (char === "\\") {
         if (next === undefined) continue;
-        out += char;
-        if (next === "\r" && css[i + 2] === "\n") {
-          out += "\r\n";
-          i += 2;
-        } else {
-          out += next;
-          i++;
-        }
+        write(char);
+        write(next);
+        i++;
         continue;
       }
-      out += char;
+      write(char);
       if (char === ")") state = "code";
       continue;
     }
     if (char === "/" && next === "*") {
-      out += "/*";
+      write("/*");
       i++;
       state = "comment";
       continue;
     }
     if (char === '"' || char === "'") {
-      out += char;
+      write(char);
       state = char === '"' ? "double" : "single";
       continue;
     }
@@ -171,7 +178,7 @@ function balanceCssBraces(css: string): string {
         let after = end + 1;
         while (after < css.length && isCssWhitespace(css[after])) after++;
         const nextNonSpace = css[after];
-        out += css.slice(i, end + 1);
+        write(css.slice(i, end + 1));
         i = end;
         if (nextNonSpace !== "'" && nextNonSpace !== '"' && nextNonSpace !== ")") state = "url";
         continue;
@@ -179,9 +186,40 @@ function balanceCssBraces(css: string): string {
     }
     if (char === "\\") {
       if (next === undefined) continue;
-      out += char + next;
+      write(char);
+      write(next);
       i++;
       continue;
+    }
+    if (skipping) {
+      if (char === ";" && skipDepth === 0) {
+        endSkip();
+        continue;
+      }
+      if (char === "{") {
+        skipDepth++;
+        continue;
+      }
+      if (char === "}") {
+        if (skipDepth === 0) endSkip();
+        else {
+          skipDepth--;
+          if (skipDepth === 0) endSkip();
+        }
+        continue;
+      }
+      continue;
+    }
+    if (char === "@") {
+      const start = i + 1;
+      const { name, end } = readCssName(css, start);
+      if (GLOBAL_AT_RULES.has(name.toLowerCase())) {
+        out += " ";
+        skipping = true;
+        skipDepth = 0;
+        i = end - 1;
+        continue;
+      }
     }
     if (char === "{") {
       depth++;
@@ -192,14 +230,20 @@ function balanceCssBraces(css: string): string {
       if (depth > 0) {
         depth--;
         out += char;
+      } else {
+        // Neutralize rather than delete: removing a delimiter can join the
+        // tokens around it (e.g. `u}rl(` becomes a URL token for the browser).
+        out += " ";
       }
       continue;
     }
     out += char;
   }
-  if (state === "single" || state === "double") out += state === "single" ? "'" : '"';
-  else if (state === "comment") out += "*/";
-  else if (state === "url") out += ")";
+  if (!skipping) {
+    if (state === "single" || state === "double") out += state === "single" ? "'" : '"';
+    else if (state === "comment") out += "*/";
+    else if (state === "url") out += ")";
+  }
   if (depth > 0) out += "}".repeat(depth);
   return out;
 }

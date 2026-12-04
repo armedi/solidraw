@@ -27,7 +27,14 @@ describe("scopeMermaidCss", () => {
 
   test("drops unmatched closing braces instead of closing @scope early", () => {
     expect(scopeMermaidCss("s", "} body { display: none } } .leak { color: red }"))
-      .toBe(scope("s", " body { display: none }  .leak { color: red }"));
+      .toBe(scope("s", "  body { display: none }   .leak { color: red }"));
+  });
+
+  test("neutralizing a brace cannot join the surrounding tokens into a URL", () => {
+    const out = scopeMermaidCss("s", "u}rl({) } body { color: red }");
+    expect(out).toContain("u rl({)");
+    expect(out).not.toContain("url(");
+    expect(out.endsWith("body { color: red }\n}")).toBe(true);
   });
 
   test("ignores braces in quoted strings, escapes, and comments", () => {
@@ -44,7 +51,13 @@ describe("scopeMermaidCss", () => {
 
   test("ends a bad string at an unescaped newline so its braces cannot escape", () => {
     const out = scopeMermaidCss("s", 'a { content: "\n} } body { color: red }');
-    expect(out).toContain('a { content: "\n}  body { color: red }');
+    expect(out).toContain('a { content: "\n}   body { color: red }');
+    expect(out.endsWith("body { color: red }\n}")).toBe(true);
+  });
+
+  test("normalizes CRLF before scanning escaped URL names", () => {
+    const out = scopeMermaidCss("s", ".a { background: \\75\r\nrl(}) } body { color: red }");
+    expect(out).toContain("\\75\nrl(}) } body { color: red }");
     expect(out.endsWith("body { color: red }\n}")).toBe(true);
   });
 
@@ -71,9 +84,24 @@ describe("scopeMermaidCss", () => {
     expect(out.endsWith("body { color: red } */\n}")).toBe(true);
   });
 
+  test("strips document-global at-rules, including inside grouping rules", () => {
+    const out = scopeMermaidCss("s", `@keyframes pulse { from { fill: red } }
+@property --leak { syntax: "<color>"; inherits: true; initial-value: red; }
+@media (min-width: 1px) { @font-face { font-family: leak; src: local(Arial); } .ok { fill: blue } }
+.pele { --pele-accent: #e03131; }`);
+    expect(out).not.toContain("@keyframes");
+    expect(out).not.toContain("@property");
+    expect(out).not.toContain("@font-face");
+    expect(out).not.toContain("leak");
+    expect(out).toContain("@media (min-width: 1px)");
+    expect(out).toContain(".ok { fill: blue }");
+    expect(out).toContain(".pele { --pele-accent: #e03131; }");
+  });
+
   test("returns an empty string for empty or whitespace-only CSS", () => {
     expect(scopeMermaidCss("s", "")).toBe("");
     expect(scopeMermaidCss("s", " \n\t ")).toBe("");
+    expect(scopeMermaidCss("s", "@keyframes pulse { from { fill: red } }")).toBe("");
   });
 
   test("neutralizes CSS made only of stray closing braces", () => {

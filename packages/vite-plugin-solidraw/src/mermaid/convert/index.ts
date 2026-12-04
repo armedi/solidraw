@@ -102,6 +102,23 @@ export function convertDisplayedDiagram(editor: Editor, shapeId: TLShapeId): Con
     );
     const root = host.querySelector("svg");
     if (!root) return { ok: false, reason: "empty", error: "The displayed diagram has no SVG root to convert." };
+    const picture = host.querySelector(".solidraw-mermaid-picture");
+    const wrapper = picture?.firstElementChild;
+    if (picture && wrapper) {
+      const pictureStyle = getComputedStyle(picture);
+      const wrapperStyle = getComputedStyle(wrapper);
+      const rootStyle = getComputedStyle(root);
+      const hidden = pictureStyle.display === "none" || wrapperStyle.display === "none";
+      if (hidden) return { ok: false, reason: "empty", error: "This diagram is hidden by its CSS, so there is nothing to convert." };
+      // `cumulativeOpacity` stops at the SVG root, so fold the picture and
+      // wrapper opacity into the root before reading the tree. Visibility is
+      // inherited and already checked by the tree reader per element.
+      const effective = Number(rootStyle.opacity || "1") *
+        Number(pictureStyle.opacity || "1") * Number(wrapperStyle.opacity || "1");
+      if (Number.isFinite(effective) && effective !== Number(rootStyle.opacity || "1")) {
+        (root as SVGSVGElement).style.opacity = String(effective);
+      }
+    }
     const { nodes, primitives } = readSvgTree(host, root as SVGSVGElement);
     if (!primitives.length) return { ok: false, reason: "empty", error: "This diagram contains no painted shapes to convert." };
     const textRuns = primitives.reduce((n, p) => n + (p.text?.runs.filter((r) => r.text.trim()).length ?? 0), 0);

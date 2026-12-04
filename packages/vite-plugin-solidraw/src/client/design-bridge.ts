@@ -127,8 +127,17 @@ export function checkMermaidConvertible(source: SolidrawSource) {
   return callApi<CheckMermaidResult>("checkMermaidConvertible", sourceArgs(source));
 }
 
-export function convertMermaidToShapes(source: SolidrawSource, txId: string, expectedSource: string, children: ConvertedNode[]) {
-  return callApi<ConvertMermaidResult>("convertMermaidToShapes", { ...sourceArgs(source), txId, expectedSource, children });
+export function convertMermaidToShapes(
+  source: SolidrawSource,
+  txId: string,
+  expectedSource: string,
+  children: ConvertedNode[],
+  expectedCss?: string,
+) {
+  return callApi<ConvertMermaidResult>("convertMermaidToShapes", {
+    ...sourceArgs(source), txId, expectedSource, children,
+    ...(expectedCss === undefined ? {} : { expectedCss }),
+  });
 }
 
 export function mermaidConversionStatus(txId: string) {

@@ -321,7 +321,8 @@ export namespace JSX {
      * handlers, `ref`, and others) move verbatim to that `<group>`; the
      * original Mermaid source is not kept and there is no reverse action.
      * Dynamic/reused tags, render errors, and ambiguous instances are
-     * blocked with an explanation instead of being flattened.
+     * blocked with an explanation instead of being flattened. `css` is baked
+     * into the generated shapes and dropped from the replacement `<group>`.
      */
     mermaid: LayoutCommon & { code?: string; source?: string; css?: string; children?: unknown };
 

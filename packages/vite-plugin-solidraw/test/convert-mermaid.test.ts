@@ -259,7 +259,7 @@ describe("source conversion transactions", () => {
 
   test("converts a code-attribute diagram inside a frame and removes only mermaid-only attrs", async () => {
     const original = setup(page(`<frame name="diagram"><mermaid x={10} css={".pele { fill: red }"} code="flowchart LR; A--&gt;B" source="must go" data-note="keep" /></frame>`));
-    const req = request({ expectedSource: "flowchart LR; A-->B" });
+    const req = request({ expectedSource: "flowchart LR; A-->B", expectedCss: ".pele { fill: red }" });
     const converted = success(await api.convertMermaidToShapes(ctx, req));
     expect(converted).toMatchObject({ written: true, stableId: "0.0", ids: ["0.0", "0.0.0", "0.0.1", "0.0.1.0", "0.0.1.1"] });
     const written = read();
@@ -270,6 +270,13 @@ describe("source conversion transactions", () => {
     expect(replacement).toContain("x={10}");
     expect(replacement).toContain('data-note="keep"');
     expect(success(await api.undoMermaidConversion(ctx, req))).toMatchObject({ written: true });
+    expect(read()).toBe(original);
+  });
+
+  test("refuses a CSS-only edit made after the displayed snapshot", async () => {
+    const original = setup(page(`<mermaid x={10} css={".new {}"} code="flowchart LR; A--&gt;B" />`));
+    const req = request({ expectedSource: "flowchart LR; A-->B", expectedCss: ".old {}" });
+    expect(await api.convertMermaidToShapes(ctx, req)).toMatchObject({ ok: false, reason: "stale" });
     expect(read()).toBe(original);
   });
 

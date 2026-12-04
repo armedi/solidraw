@@ -9,7 +9,7 @@ let exportId = 0;
 const INHERITED = [
   "fill", "stroke", "color", "font-size", "font-weight", "font-style", "text-decoration", "letter-spacing",
   "stroke-width", "stroke-dasharray", "stroke-linecap", "stroke-linejoin", "fill-opacity", "stroke-opacity",
-  "dominant-baseline",
+  "dominant-baseline", "visibility",
 ] as const;
 const SCOPED = ["rx", "ry", "stop-color", "stop-opacity", "flood-color", "opacity", "display"] as const;
 const CAPTURED = [...INHERITED, ...SCOPED] as const;
@@ -26,7 +26,9 @@ export function mermaidSvgForExport(
   options: { shapeId?: string; css?: string; width?: number; height?: number } = {},
 ): string {
   const host = document.createElement("div");
-  host.style.cssText = "position:fixed;left:-100000px;top:0;visibility:hidden;pointer-events:none";
+  // Offscreen + transparent rather than visibility:hidden: author CSS such as
+  // `:scope { visibility: hidden }` must remain observable in computed style.
+  host.style.cssText = "position:fixed;left:-100000px;top:0;opacity:0;pointer-events:none";
   for (const [key, value] of Object.entries(theme.cssVariables)) host.style.setProperty(key, value);
   const picture = document.createElement("div");
   picture.className = "solidraw-mermaid-picture";
@@ -53,24 +55,20 @@ export function mermaidSvgForExport(
   const root = wrapper.firstElementChild!;
   const prefix = `solidraw-export-${++exportId}-`;
   const ids = new Map([...root.querySelectorAll("[id]")].map((el) => [el.id, prefix + el.id]));
-  for (const el of [root, ...root.querySelectorAll("*")]) {
-    for (const attr of [...el.attributes]) {
-      if (attr.name === "id") el.setAttribute("id", ids.get(attr.value) ?? prefix + attr.value);
-      else if (attr.name === "aria-labelledby" || attr.name === "aria-describedby") {
-        el.setAttribute(attr.name, attr.value.split(" ").map((id) => ids.get(id) ?? id).join(" "));
-      } else {
-        let value = attr.value.replace(/url\((['"]?)#([^)'" ]+)\1\)/g, (_, quote, id) => `url(${quote}#${ids.get(id) ?? id}${quote})`);
-        if (value.startsWith("#") && ids.has(value.slice(1))) value = `#${ids.get(value.slice(1))}`;
-        el.setAttribute(attr.name, value);
-      }
-    }
-  }
   // Capture before detaching: computed values need the host in the document, but the
   // export markup must not inherit tldraw's outer SVG styles or keep --_ aliases.
+  // Author CSS must see the original ids here; renaming happens after it is baked.
   const elements = [root, ...root.querySelectorAll("*")];
   const computed = new Map<Element, Map<string, string>>();
+  let hidden = false;
+  let wrapperOpacity = 1;
   document.body.append(host);
   try {
+    const pictureStyle = getComputedStyle(picture);
+    const wrapperStyle = getComputedStyle(wrapper);
+    hidden = pictureStyle.display === "none" || wrapperStyle.display === "none";
+    wrapperOpacity = Number(pictureStyle.opacity || "1") * Number(wrapperStyle.opacity || "1");
+    if (!Number.isFinite(wrapperOpacity)) wrapperOpacity = 1;
     for (const el of elements) {
       const css = getComputedStyle(el);
       computed.set(el, new Map(CAPTURED.map((key) => [
@@ -81,6 +79,7 @@ export function mermaidSvgForExport(
   } finally {
     host.remove();
   }
+  if (hidden) return "";
   const valueOf = (el: Element | null, key: string) => normalize(key, (el && computed.get(el)?.get(key)) ?? "");
 
   root.removeAttribute("style");
@@ -90,8 +89,10 @@ export function mermaidSvgForExport(
     if (key === "text-decoration" && value === "none") continue;
     root.setAttribute(key, value);
   }
-  const rootOpacity = valueOf(root, "opacity");
-  if (rootOpacity && rootOpacity !== "1") root.setAttribute("opacity", rootOpacity);
+  // The exported SVG has no picture/wrapper ancestors, so fold their opacity
+  // into the root. Otherwise `:scope { opacity: 0.5 }` would be lost.
+  const rootOpacity = (Number(valueOf(root, "opacity") || "1") * wrapperOpacity);
+  if (Number.isFinite(rootOpacity) && rootOpacity < 1) root.setAttribute("opacity", String(rootOpacity));
   else root.removeAttribute("opacity");
   if (valueOf(root, "display") === "none") root.setAttribute("display", "none");
   else root.removeAttribute("display");
@@ -122,6 +123,21 @@ export function mermaidSvgForExport(
       el.setAttribute("stop-opacity", valueOf(el, "stop-opacity"));
     }
     if (tag === "feflood") el.setAttribute("flood-color", valueOf(el, "flood-color"));
+  }
+  // Rename ids only after author CSS has been evaluated against the ids that
+  // the live canvas and converter use. Rewrite baked values too, so structural
+  // paint such as `fill="url(#gradient)"` follows the renamed definitions.
+  for (const el of elements) {
+    for (const attr of [...el.attributes]) {
+      if (attr.name === "id") el.setAttribute("id", ids.get(attr.value) ?? prefix + attr.value);
+      else if (attr.name === "aria-labelledby" || attr.name === "aria-describedby") {
+        el.setAttribute(attr.name, attr.value.split(" ").map((id) => ids.get(id) ?? id).join(" "));
+      } else {
+        let value = attr.value.replace(/url\((['"]?)#([^)'" ]+)\1\)/g, (_, quote, id) => `url(${quote}#${ids.get(id) ?? id}${quote})`);
+        if (value.startsWith("#") && ids.has(value.slice(1))) value = `#${ids.get(value.slice(1))}`;
+        el.setAttribute(attr.name, value);
+      }
+    }
   }
   return root.outerHTML;
 }

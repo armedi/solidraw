@@ -670,6 +670,7 @@ async function applyConversion(
     prepared.txId,
     prepared.displayed.source,
     prepared.converted.children,
+    prepared.displayed.css,
   );
   if (response.ok) return { ok: true, ids: response.ids, written: response.written };
   // T2's definite failures always carry a reason. A missing reason means the
@@ -794,7 +795,8 @@ export async function runMermaidConvertAction(
       if (
         now.ok &&
         now.result === pre.prepared.displayed.result &&
-        now.source === pre.prepared.displayed.source
+        now.source === pre.prepared.displayed.source &&
+        now.css === pre.prepared.displayed.css
       ) {
         prepared = pre.prepared;
         break;

@@ -182,6 +182,8 @@ Three edge cases:
 2. **Inline SVG styles win.** Mermaid inline `style` / `classDef` output uses style attributes on SVG elements. Override those declarations with `!important` from `css`.
 3. **Effects are not baked.** CSS outside SVG presentation attributes, such as `filter` or `box-shadow`, appears on canvas but is not baked into SVG export.
 
+Document-global at-rules (`@keyframes`, `@property`, `@font-face`, and similar) cannot be scoped, so they are ignored inside `css`; define them in project-level CSS instead. `@import` is likewise ignored by the browser inside `@scope`.
+
 **Theme and export.** Pele's `--pele-*` variables follow tldraw light/dark mode and colour palette without re-layout. Colours explicitly set in diagram source stay fixed. SVG/PNG exports resolve colours for the export theme and embed the sans faces. SoliDraw currently has only the dev-server rendering path; there is no separate production/static renderer.
 
 **Compatibility.** [Pele uses its own layout and look](https://pele.run/compatibility), not Mermaid.js's positions, spacing, or themes. Labels are SVG text, not arbitrary HTML. ZenUML and external plugins are unsupported; JavaScript `click` callbacks are ignored, and configuration support varies by diagram type. SoliDraw disables URL links and does not supply icon or math resolvers. Pele's default http/https and relative images remain enabled: these diagrams are user project source, which already runs code in the editor page. Images may make network requests. Gantt's reference clock is fixed for an editor session.
