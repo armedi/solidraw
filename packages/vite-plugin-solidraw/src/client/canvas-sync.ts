@@ -126,6 +126,9 @@ const TABLE_JSX_PROPS = new Set([
   "isLocked",
 ]);
 
+/** Patch keys `shapeToPatchProps` reads from the shape record, not its props. */
+const RECORD_PATCH_KEYS = new Set(["x", "y", "rotation", "opacity", "isLocked"]);
+
 function filterPatchProps(shape: TLShape, changed: PatchProps, bound: boolean): PatchProps {
   if (shape.type === "solidraw-mermaid") {
     const out: PatchProps = {};
@@ -633,30 +636,37 @@ export function wireCanvasToCode(editor: Editor, entryFile: string | null) {
 
   /**
    * A scene update can be older than the canvas: the module update for an
-   * earlier write may arrive after the user has moved the shape again. Applying
-   * its x/y/rotation would show the shape at the old place until the pending
-   * write lands and its own update moves it back. A position the user changed
-   * and source has not yet acknowledged stays where the user put it; once the
-   * write is acknowledged the scene owns it again.
+   * earlier write may arrive after the user has moved, resized or edited the
+   * shape again. Applying its values would show the old state until the
+   * pending write lands and its own update puts the user's back. A prop the
+   * user changed and source has not yet acknowledged keeps its canvas value;
+   * once the write is acknowledged the scene owns it again.
    */
-  const keepPendingPosition = (prev: TLShape, next: TLShape): TLShape => {
-    if (prev.parentId !== next.parentId) return next;
-    if (prev.x === next.x && prev.y === next.y && prev.rotation === next.rotation) return next;
+  const keepPendingProps = (prev: TLShape, next: TLShape): TLShape => {
+    if (prev.parentId !== next.parentId || prev.type !== next.type) return next;
     const intent = sourceIntentOf(prev);
     if (!intent || intent.parent) return next;
-    const pending = intent.props;
-    if (!pending.x && !pending.y && !pending.rotation) return next;
-    return {
-      ...next,
-      x: pending.x ? prev.x : next.x,
-      y: pending.y ? prev.y : next.y,
-      rotation: pending.rotation ? prev.rotation : next.rotation,
-    };
+    const record: Record<string, unknown> = {};
+    const props: Record<string, unknown> = {};
+    const prevProps = prev.props as Record<string, unknown>;
+    const nextProps = next.props as Record<string, unknown>;
+    for (const key of Object.keys(intent.props)) {
+      if (RECORD_PATCH_KEYS.has(key)) {
+        const field = key as keyof TLShape;
+        if (prev[field] !== next[field]) record[key] = prev[field];
+        continue;
+      }
+      // Every `cell:<path>` key is read from the table's `rows`.
+      const field = key.startsWith("cell:") ? "rows" : key;
+      if (field in prevProps && prevProps[field] !== nextProps[field]) props[field] = prevProps[field];
+    }
+    if (!Object.keys(record).length && !Object.keys(props).length) return next;
+    return { ...next, ...record, props: { ...next.props, ...props } } as TLShape;
   };
 
   editor.sideEffects.registerBeforeChangeHandler("shape", (prev, next, source) => {
     if (bypassCanvasSync) return next;
-    if (isApplyingScene()) return keepPendingPosition(prev, next);
+    if (isApplyingScene()) return keepPendingProps(prev, next);
     if (!isUserEdit(source)) return next;
     const intent = touchIntent(next, prev);
     if (!intent) return next;

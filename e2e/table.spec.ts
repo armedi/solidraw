@@ -365,6 +365,40 @@ test("a late scene update for an earlier move never pulls the table back from a 
   expectParses(FILE);
 });
 
+test("a late scene update for an earlier move never reverts a newer width change", async ({ page }) => {
+  save(FILE, scene(`<table x={40} y={40} w={360}><tr><th>Name</th></tr><tr><td>Value</td></tr></table>`));
+  const hmr = await delayHmr(page);
+  await openEditor(page);
+  await expect.poll(async () => (await tableModel(page))?.type).toBe("solidraw-table");
+  const update = (patch: Record<string, unknown>) => page.evaluate(([k, patch]) => {
+    const ed = (window as any).__solidrawEditor;
+    const s = ed.getCurrentPageShapes().find((s: any) => s.meta?.solidrawKey === k);
+    ed.updateShape({ id: s.id, type: s.type, ...(patch as object) });
+  }, [K("0"), patch] as const);
+  // The move is written, but its module update (which still has w={360}) is
+  // held back until after the width change.
+  hmr.hold();
+  await update({ x: 140 });
+  await expect.poll(() => read(FILE), { timeout: 20_000 }).toContain("x={140}");
+  await update({ props: { w: 480 } });
+  await page.evaluate((k) => {
+    const ed = (window as any).__solidrawEditor;
+    const seen: number[] = ((window as any).__tableWidths = []);
+    ed.store.listen((e: any) => {
+      for (const [, to] of Object.values(e.changes.updated) as any[]) {
+        if (to.meta?.solidrawKey === k) seen.push(to.props.w);
+      }
+    });
+  }, K("0"));
+  await page.waitForTimeout(1500);
+  hmr.release();
+  await expect.poll(() => read(FILE), { timeout: 20_000 }).toContain("w={480}");
+  await expectEditorSyncIdle(page);
+  const seen = await page.evaluate(() => (window as any).__tableWidths as number[]);
+  for (const w of seen) expect(w).toBe(480);
+  expectParses(FILE);
+});
+
 test("duplicate creates a second literal table and delete removes it", async ({ page }) => {
   save(FILE, scene(`<table x={40} y={40} w={360}><tr><th>Name</th></tr><tr><td>Value</td></tr></table>`));
   await openEditor(page);
