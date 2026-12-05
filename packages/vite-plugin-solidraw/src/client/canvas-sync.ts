@@ -616,8 +616,48 @@ export function wireCanvasToCode(editor: Editor, entryFile: string | null) {
     }
   });
 
+  /**
+   * The record of a source-backed shape, without the identity bookkeeping that
+   * `intentFor` does. Safe to call while a scene is being applied, when
+   * `sourceOf` still describes the revision the canvas is leaving.
+   */
+  const sourceIntentOf = (shape: TLShape): ShapeIntent | undefined => {
+    const src = sourceOf(shape);
+    if (!src) return undefined;
+    const exact = recordAt(adoptedSource(src));
+    if (exact) return exact;
+    const key = byShape.get(shape.id);
+    const intent = key ? intents.get(key) : undefined;
+    return intent?.source && provenSameSource(intent.source, adoptedSource(src)) ? intent : undefined;
+  };
+
+  /**
+   * A scene update can be older than the canvas: the module update for an
+   * earlier write may arrive after the user has moved the shape again. Applying
+   * its x/y/rotation would show the shape at the old place until the pending
+   * write lands and its own update moves it back. A position the user changed
+   * and source has not yet acknowledged stays where the user put it; once the
+   * write is acknowledged the scene owns it again.
+   */
+  const keepPendingPosition = (prev: TLShape, next: TLShape): TLShape => {
+    if (prev.parentId !== next.parentId) return next;
+    if (prev.x === next.x && prev.y === next.y && prev.rotation === next.rotation) return next;
+    const intent = sourceIntentOf(prev);
+    if (!intent || intent.parent) return next;
+    const pending = intent.props;
+    if (!pending.x && !pending.y && !pending.rotation) return next;
+    return {
+      ...next,
+      x: pending.x ? prev.x : next.x,
+      y: pending.y ? prev.y : next.y,
+      rotation: pending.rotation ? prev.rotation : next.rotation,
+    };
+  };
+
   editor.sideEffects.registerBeforeChangeHandler("shape", (prev, next, source) => {
-    if (bypassCanvasSync || !isUserEdit(source)) return next;
+    if (bypassCanvasSync) return next;
+    if (isApplyingScene()) return keepPendingPosition(prev, next);
+    if (!isUserEdit(source)) return next;
     const intent = touchIntent(next, prev);
     if (!intent) return next;
     if (prev.parentId !== next.parentId) {
