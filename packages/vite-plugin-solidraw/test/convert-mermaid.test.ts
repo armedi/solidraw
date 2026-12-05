@@ -280,6 +280,13 @@ describe("source conversion transactions", () => {
     expect(read()).toBe(original);
   });
 
+  test("compares expectedCss against the last duplicate css attribute, as Solid renders it", async () => {
+    setup(page(`<mermaid x={10} css=".first {}" css=".last {}" code="flowchart LR; A--&gt;B" />`));
+    const req = request({ expectedSource: "flowchart LR; A-->B", expectedCss: ".last {}" });
+    expect(success(await api.convertMermaidToShapes(ctx, req))).toMatchObject({ written: true });
+    expect(read()).not.toMatch(/\bcss=|\.first|\.last/);
+  });
+
   test("serializes containers, arrows, draw and geo literals into parseable native JSX", async () => {
     const children: ConvertedNode[] = [
       { tag: "frame", props: { x: 1, y: 2, w: 100, h: 80, name: "Frame" }, children: [

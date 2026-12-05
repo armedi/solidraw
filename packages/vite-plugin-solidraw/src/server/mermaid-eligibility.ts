@@ -26,9 +26,10 @@ const block = (reason: BlockReason): Block => ({ ok: false, reason, error: messa
 
 /** Literal `css` value on a `<mermaid>` tag; undefined means computed/dynamic. */
 export function mermaidCssOf(element: t.JSXElement): string | undefined {
-  const attr = element.openingElement.attributes.find(
+  // Solid keeps the last duplicate attribute, matching `sourceOf`.
+  const attr = element.openingElement.attributes.filter(
     (candidate): candidate is t.JSXAttribute => t.isJSXAttribute(candidate) && t.isJSXIdentifier(candidate.name, { name: "css" }),
-  );
+  ).at(-1);
   if (!attr) return "";
   return literalString(attr.value);
 }
