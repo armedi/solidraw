@@ -24,6 +24,8 @@ export type MermaidShapeProps = {
   w: number;
   h: number;
   fontReady: boolean;
+  /** Author CSS scoped to this one diagram. */
+  css: string;
 };
 
 /** Stored props of the legacy `solidraw-rect` canvas shape. */

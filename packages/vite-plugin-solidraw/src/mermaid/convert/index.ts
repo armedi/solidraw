@@ -5,7 +5,7 @@
  * `vite-plugin-solidraw/renderer`.
  */
 import type { Editor, TLShapeId } from "tldraw";
-import { getDisplayedMermaidDiagram, MERMAID_PICTURE_CSS } from "../diagram.ts";
+import { getDisplayedMermaidDiagram, MERMAID_PICTURE_CSS, scopeMermaidCss } from "../diagram.ts";
 import { ConversionError, mapPrimitives } from "./map.ts";
 import { readSvgTree } from "./svg-read.ts";
 import type { ConvertResult } from "./types.ts";
@@ -24,9 +24,15 @@ function notDisplayed(message: string): ConvertResult {
   };
 }
 
-function mountHost(svg: string, width: number, height: number, cssVariables: Record<string, string>): HTMLElement {
+function mountHost(
+  svg: string,
+  width: number,
+  height: number,
+  cssVariables: Record<string, string>,
+  shapeId: string,
+  css: string,
+): HTMLElement {
   const host = document.createElement("div");
-  host.className = "solidraw-mermaid-picture";
   host.setAttribute("aria-hidden", "true");
   host.setAttribute("data-solidraw-convert-host", "");
   (host as HTMLElement & { inert: boolean }).inert = true;
@@ -42,14 +48,27 @@ function mountHost(svg: string, width: number, height: number, cssVariables: Rec
     zIndex: "-1",
   });
   for (const [key, value] of Object.entries(cssVariables)) host.style.setProperty(key, value);
-  const style = document.createElement("style");
-  style.textContent = MERMAID_PICTURE_CSS;
-  host.appendChild(style);
+  const pictureStyle = document.createElement("style");
+  pictureStyle.textContent = MERMAID_PICTURE_CSS;
+  host.append(pictureStyle);
+  const scopedCss = css ? scopeMermaidCss(shapeId, css) : "";
+  if (scopedCss) {
+    const scopedStyle = document.createElement("style");
+    scopedStyle.textContent = scopedCss;
+    host.append(scopedStyle);
+  }
   const inner = document.createElement("div");
+  inner.className = "solidraw-mermaid-picture";
+  inner.setAttribute("data-mermaid-shape-id", shapeId);
+  inner.setAttribute("data-mermaid-status", "ready");
   inner.style.width = "100%";
   inner.style.height = "100%";
-  inner.innerHTML = svg;
-  host.appendChild(inner);
+  const wrapper = document.createElement("div");
+  wrapper.style.width = "100%";
+  wrapper.style.height = "100%";
+  wrapper.innerHTML = svg;
+  inner.append(wrapper);
+  host.append(inner);
   document.body.appendChild(host);
   return host;
 }
@@ -73,9 +92,33 @@ export function convertDisplayedDiagram(editor: Editor, shapeId: TLShapeId): Con
 
   let host: HTMLElement | null = null;
   try {
-    host = mountHost(displayed.result.svg, displayed.result.width, displayed.result.height, displayed.theme.cssVariables);
+    host = mountHost(
+      displayed.result.svg,
+      displayed.result.width,
+      displayed.result.height,
+      displayed.theme.cssVariables,
+      shapeId,
+      displayed.css,
+    );
     const root = host.querySelector("svg");
     if (!root) return { ok: false, reason: "empty", error: "The displayed diagram has no SVG root to convert." };
+    const picture = host.querySelector(".solidraw-mermaid-picture");
+    const wrapper = picture?.firstElementChild;
+    if (picture && wrapper) {
+      const pictureStyle = getComputedStyle(picture);
+      const wrapperStyle = getComputedStyle(wrapper);
+      const rootStyle = getComputedStyle(root);
+      const hidden = pictureStyle.display === "none" || wrapperStyle.display === "none";
+      if (hidden) return { ok: false, reason: "empty", error: "This diagram is hidden by its CSS, so there is nothing to convert." };
+      // `cumulativeOpacity` stops at the SVG root, so fold the picture and
+      // wrapper opacity into the root before reading the tree. Visibility is
+      // inherited and already checked by the tree reader per element.
+      const effective = Number(rootStyle.opacity || "1") *
+        Number(pictureStyle.opacity || "1") * Number(wrapperStyle.opacity || "1");
+      if (Number.isFinite(effective) && effective !== Number(rootStyle.opacity || "1")) {
+        (root as SVGSVGElement).style.opacity = String(effective);
+      }
+    }
     const { nodes, primitives } = readSvgTree(host, root as SVGSVGElement);
     if (!primitives.length) return { ok: false, reason: "empty", error: "This diagram contains no painted shapes to convert." };
     const textRuns = primitives.reduce((n, p) => n + (p.text?.runs.filter((r) => r.text.trim()).length ?? 0), 0);

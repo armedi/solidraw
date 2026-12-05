@@ -7,7 +7,7 @@ import { isEventHandlerProp } from "../shared/event-props.ts";
 import { commitSource, enqueue, readSerialized } from "./file-store.ts";
 import { computeStructuralIds } from "./ids.ts";
 import { equalJsx } from "./jsx-equality.ts";
-import { analyzeMermaid, type BlockReason, type MermaidLocator } from "./mermaid-eligibility.ts";
+import { analyzeMermaid, mermaidCssOf, type BlockReason, type MermaidLocator } from "./mermaid-eligibility.ts";
 import { literalText } from "./patch-jsx.ts";
 import { jsxTextChild } from "./jsx-text.ts";
 import { parseModule } from "./source-tag.ts";
@@ -26,7 +26,7 @@ export type CheckMermaidResult = { ok: true; source: string } | Failure<BlockRea
 export type ConvertMermaidResult = { ok: true; txId: string; written: boolean; ids: string[] } & Location | Failure<BlockReason | "stale" | "invalid" | "write-failed">;
 export type MermaidHistoryResult = { ok: true; written: boolean; ids?: string[] } & Location | Failure<"unknown-transaction" | "diverged" | "write-failed">;
 export type MermaidStatusResult = { ok: true; state: "unknown" | "converted" | "original" | "diverged"; line?: number; column?: number; stableId?: string; ids?: string[] };
-type ConvertRequest = MermaidLocator & { txId: string; expectedSource: string; children: ConvertedNode[] };
+type ConvertRequest = MermaidLocator & { txId: string; expectedSource: string; expectedCss?: string; children: ConvertedNode[] };
 type Transaction = {
   file: string; original: string; replacement: string; stableId: string;
   originalElement: t.JSXElement; replacementElement: t.JSXElement;
@@ -182,12 +182,25 @@ export async function convertMermaidToShapes(ctx: ApiContext, req: ConvertReques
         const invalid = validateChildren(req.children);
         if (invalid) { reason = "invalid"; return failure("invalid", invalid); }
         const el = checked.element;
+        // The displayed result does not change when only `css` edits, so the
+        // client's source check alone can accept stale paint. Reject a literal
+        // css edit here; computed css is unverifiable and keeps the client-side
+        // displayed-snapshot check.
+        if (req.expectedCss !== undefined) {
+          const actualCss = mermaidCssOf(el);
+          if (actualCss !== undefined && actualCss !== req.expectedCss) {
+            reason = "stale";
+            return failure("stale", "The diagram's CSS changed; wait for the displayed diagram to update, then convert again.");
+          }
+        }
         const indent = text.slice(text.lastIndexOf("\n", el.start! - 1) + 1, el.start!).match(/^[ \t]*/)![0];
         // Preserve every retained attribute's exact bytes, including whitespace
-        // before it, while removing both source attributes and their trivia.
+        // before it, while removing the Mermaid-only attributes and their trivia.
+        // `css` is baked into the generated shapes, so it must not move to the
+        // `<group>` as an unknown prop.
         let attrs = "", cursor = el.openingElement.name.end!;
         for (const attr of el.openingElement.attributes) {
-          if (t.isJSXAttribute(attr) && !(t.isJSXIdentifier(attr.name) && ["code", "source"].includes(attr.name.name))) attrs += text.slice(cursor, attr.end!);
+          if (t.isJSXAttribute(attr) && !(t.isJSXIdentifier(attr.name) && ["code", "source", "css"].includes(attr.name.name))) attrs += text.slice(cursor, attr.end!);
           cursor = attr.end!;
         }
         const replacement = `<group${attrs}>\n${req.children.map((node) => serializeNode(node, indent + "  ")).join("\n")}\n${indent}</group>`;

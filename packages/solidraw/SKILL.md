@@ -186,6 +186,35 @@ wrapped rows.
   dashboards, precise custom diagrams, anything interactive, and anything you
   want to export element by element.
 
+### Mermaid custom CSS
+
+`<mermaid css={...}>` styles one diagram. The CSS is scoped to that diagram's
+SVG, so it cannot touch tldraw's UI or sibling diagrams, and the same styles
+apply on canvas, in SVG/PNG/clipboard export, and after Convert to editable
+shapes.
+
+```tsx
+<mermaid css={`
+  :scope { --pele-accent: #e03131; }
+  .pele-node[data-id="api"] rect { fill: var(--pele-accent); }
+  .pele-edge path { stroke: #1971c2; }
+`}>{`flowchart LR
+  api[API] --> db[(Database)]`}</mermaid>
+```
+
+- `:scope` is the picture wrapper; `.pele` is Pele's SVG root. Both can set
+  `--pele-*` variables without `!important`.
+- Pele measures text before CSS runs: changing `font-size`, `font-family`, or
+  `letter-spacing` is paint-only and can overflow boxes.
+- Mermaid inline `style` / `classDef` wins over `css`; add `!important` to
+  override it.
+- `filter`, `box-shadow`, and similar effects show on canvas but are not baked
+  into SVG export.
+- `@keyframes`, `@property`, `@font-face`, and other document-global at-rules
+  cannot be scoped and are ignored inside `css`; define them in project CSS.
+- Convert to editable shapes bakes the scoped CSS into the generated native
+  shapes and drops the `css` prop from the replacement `<group>`.
+
 ### Literal props or Solid abstractions?
 
 Only **literal** prop values round-trip. A shape whose props come from a signal
@@ -212,7 +241,7 @@ edited on the canvas: the edit is refused and snaps back.
 | `group` | `group` | Untitled container |
 | `image`, `video` | `image`, `video` | Media via `src` |
 | `bookmark`, `embed` | `bookmark`, `embed` | Via `url` |
-| `mermaid` | diagram | Source as text children or `code` |
+| `mermaid` | diagram | Source as text children or `code`; optional scoped `css` |
 | `table` (`thead` `tbody` `tr` `th` `td`) | table | One shape; see below |
 
 Every shape accepts `x`, `y`, `rotation` (degrees), `opacity` (0–1), `isLocked`,

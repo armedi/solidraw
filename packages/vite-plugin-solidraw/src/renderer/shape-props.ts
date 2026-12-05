@@ -304,7 +304,10 @@ export function shapeRecord(entry: PlanEntry, parentId: string, existing?: TLSha
   let props: Record<string, unknown>;
   switch (type) {
     case "solidraw-mermaid":
-      props = { source: mermaidSourceOf(n), w: Number(prev.w ?? MERMAID_DEFAULT_SIZE.w), h: Number(prev.h ?? MERMAID_DEFAULT_SIZE.h), fontReady: Boolean(prev.fontReady) };
+      props = {
+        source: mermaidSourceOf(n), w: Number(prev.w ?? MERMAID_DEFAULT_SIZE.w), h: Number(prev.h ?? MERMAID_DEFAULT_SIZE.h),
+        fontReady: Boolean(prev.fontReady), css: typeof p.css === "string" ? p.css : "",
+      };
       break;
     case "solidraw-table":
       props = {

@@ -3,12 +3,14 @@
  * through `vite-plugin-solidraw/renderer`, not this file (separate esbuild bundles).
  *
  * Conversion seam: getDisplayedMermaidDiagram(id) returns the exact RenderResult
- * committed to the shape's DOM, never a fresh render. Mount `result.svg` under
- * `theme.cssVariables` to reproduce its computed styles off-screen. All text uses
- * fontFamily (including mono labels); give the host class="solidraw-mermaid-picture"
- * and install MERMAID_PICTURE_CSS as on canvas.
- * Theme changes only replace that CSS context, not the layout/result. A culled
- * shape retains its last displayed snapshot. An unpainted shape is not convertible.
+ * and author css committed to the shape's DOM, never a fresh render. Mount
+ * `result.svg` under `theme.cssVariables` to reproduce its computed styles
+ * off-screen: an outer wrapper carries the variables, an inner
+ * `class="solidraw-mermaid-picture"` `[data-mermaid-shape-id]` element is the
+ * `@scope` root (see scopeMermaidCss), and MERMAID_PICTURE_CSS is installed as on
+ * canvas. Theme changes only replace that CSS context, not the layout/result. A
+ * culled shape retains its last displayed snapshot. An unpainted shape is not
+ * convertible.
  */
 import { PeleError, render, type RenderResult } from "pele";
 import { DEFAULT_THEME, DefaultFontFaces, type Editor } from "tldraw";
@@ -33,6 +35,231 @@ export const MERMAID_PICTURE_CSS = `.solidraw-mermaid-picture, .solidraw-mermaid
 .solidraw-mermaid-picture text, .solidraw-mermaid-picture tspan {
   font-family: ${MERMAID_FONT_FAMILY} !important;
 }`;
+
+/** Escape a shape id for a double-quoted CSS attribute selector. */
+function escapeCssAttributeValue(value: string): string {
+  let out = "";
+  for (const char of value) {
+    const code = char.codePointAt(0)!;
+    if (char === "\\" || char === '"') out += `\\${char}`;
+    else if (code <= 0x1f || code === 0x7f) out += `\\${code.toString(16)} `;
+    else out += char;
+  }
+  return out;
+}
+
+const isCssWhitespace = (char: string | undefined) => char != null && " \t\n\r\f".includes(char);
+const isCssIdentChar = (char: string | undefined) => char != null && /[A-Za-z0-9_-]/.test(char);
+const isHexDigit = (char: string | undefined) => char != null && /[0-9A-Fa-f]/.test(char);
+
+/** At-rules whose effects are document-global even inside `@scope`. */
+const GLOBAL_AT_RULES = new Set([
+  "keyframes", "-webkit-keyframes", "-moz-keyframes", "-o-keyframes",
+  "property", "font-face", "counter-style", "font-feature-values",
+  "font-palette-values", "color-profile", "position-try", "view-transition",
+]);
+
+/** Read a CSS name from `start`, decoding escapes; stop at the first non-name char. */
+function readCssName(css: string, start: number): { name: string; end: number } {
+  let name = "";
+  let i = start;
+  while (i < css.length) {
+    const char = css[i]!;
+    if (isCssIdentChar(char) || char.codePointAt(0)! > 0x7f) {
+      name += char;
+      i++;
+      continue;
+    }
+    if (char !== "\\") break;
+    // Escape: up to six hex digits plus optional whitespace, else the next char.
+    let j = i + 1;
+    if (isHexDigit(css[j])) {
+      let hex = "";
+      while (hex.length < 6 && isHexDigit(css[j])) hex += css[j++]!;
+      if (isCssWhitespace(css[j])) j++;
+      const code = Number.parseInt(hex, 16);
+      name += code === 0 || code > 0x10ffff ? "\ufffd" : String.fromCodePoint(code);
+    } else if (css[j] !== undefined && css[j] !== "\n" && css[j] !== "\r" && css[j] !== "\f") {
+      name += css[j]!;
+      j++;
+    } else {
+      break;
+    }
+    i = j;
+  }
+  return { name, end: i };
+}
+
+/**
+ * Track brace nesting outside CSS strings, comments, escapes, and unquoted
+ * `url(...)` tokens. Unmatched closing braces are dropped (they could otherwise
+ * close the `@scope` block early and leak author rules into tldraw), dangling
+ * strings/comments/URLs are terminated, and unclosed braces are closed.
+ */
+function balanceCssBraces(input: string): string {
+  // CSS preprocessing folds CRLF, CR and form feeds into one newline. Do the
+  // same so escaped line continuations and name-escape whitespace agree with
+  // the browser.
+  const css = input.replace(/\r\n?|\f/g, "\n");
+  let out = "";
+  let depth = 0;
+  let state: "code" | "single" | "double" | "comment" | "url" = "code";
+  // Document-global at-rules (keyframes, @property, fonts) cannot be scoped by
+  // @scope; skip them rather than let them change other diagrams or the editor.
+  let skipping = false;
+  let skipDepth = 0;
+  const write = (text: string) => { if (!skipping) out += text; };
+  const endSkip = () => { skipping = false; out += " "; };
+  for (let i = 0; i < css.length; i++) {
+    const char = css[i]!;
+    const next = css[i + 1];
+    if (state === "comment") {
+      write(char);
+      if (char === "*" && next === "/") {
+        write("/");
+        i++;
+        state = "code";
+      }
+      continue;
+    }
+    if (state === "single" || state === "double") {
+      const quote = state === "single" ? "'" : '"';
+      if (char === "\\") {
+        if (next === undefined) continue;
+        write(char);
+        write(next);
+        i++;
+        continue;
+      }
+      if (char === quote) {
+        write(char);
+        state = "code";
+        continue;
+      }
+      write(char);
+      // An unescaped newline makes this a "bad string"; the browser resumes
+      // tokenizing ordinary code after it, so braces must count again.
+      if (char === "\n") state = "code";
+      continue;
+    }
+    if (state === "url") {
+      if (char === "\\") {
+        if (next === undefined) continue;
+        write(char);
+        write(next);
+        i++;
+        continue;
+      }
+      write(char);
+      if (char === ")") state = "code";
+      continue;
+    }
+    if (char === "/" && next === "*") {
+      write("/*");
+      i++;
+      state = "comment";
+      continue;
+    }
+    if (char === '"' || char === "'") {
+      write(char);
+      state = char === '"' ? "double" : "single";
+      continue;
+    }
+    // An unquoted url(...) is one token: braces inside it are URL data, not
+    // block delimiters. The name is decoded so escapes (`\75 rl(`) and case
+    // variants cannot hide a URL from this scanner while the browser still sees
+    // one. Quoted forms fall through to the string rules.
+    if (
+      (char === "u" || char === "U" || char === "\\") &&
+      !isCssIdentChar(css[i - 1]) && css[i - 1] !== "#" && css[i - 1] !== "@"
+    ) {
+      const { name, end } = readCssName(css, i);
+      if (name.toLowerCase() === "url" && css[end] === "(") {
+        let after = end + 1;
+        while (after < css.length && isCssWhitespace(css[after])) after++;
+        const nextNonSpace = css[after];
+        write(css.slice(i, end + 1));
+        i = end;
+        if (nextNonSpace !== "'" && nextNonSpace !== '"' && nextNonSpace !== ")") state = "url";
+        continue;
+      }
+    }
+    if (char === "\\") {
+      if (next === undefined) continue;
+      write(char);
+      write(next);
+      i++;
+      continue;
+    }
+    if (skipping) {
+      if (char === ";" && skipDepth === 0) {
+        endSkip();
+        continue;
+      }
+      if (char === "{") {
+        skipDepth++;
+        continue;
+      }
+      if (char === "}") {
+        if (skipDepth === 0) endSkip();
+        else {
+          skipDepth--;
+          if (skipDepth === 0) endSkip();
+        }
+        continue;
+      }
+      continue;
+    }
+    if (char === "@") {
+      const start = i + 1;
+      const { name, end } = readCssName(css, start);
+      if (GLOBAL_AT_RULES.has(name.toLowerCase())) {
+        out += " ";
+        skipping = true;
+        skipDepth = 0;
+        i = end - 1;
+        continue;
+      }
+    }
+    if (char === "{") {
+      depth++;
+      out += char;
+      continue;
+    }
+    if (char === "}") {
+      if (depth > 0) {
+        depth--;
+        out += char;
+      } else {
+        // Neutralize rather than delete: removing a delimiter can join the
+        // tokens around it (e.g. `u}rl(` becomes a URL token for the browser).
+        out += " ";
+      }
+      continue;
+    }
+    out += char;
+  }
+  if (!skipping) {
+    if (state === "single" || state === "double") out += state === "single" ? "'" : '"';
+    else if (state === "comment") out += "*/";
+    else if (state === "url") out += ")";
+  }
+  if (depth > 0) out += "}".repeat(depth);
+  return out;
+}
+
+/**
+ * Isolate author CSS to one rendered diagram. The `@scope` root is the
+ * `[data-mermaid-shape-id]` element, so `:scope` targets it and every other
+ * selector only reaches its descendants.
+ */
+export function scopeMermaidCss(shapeId: string, css: string): string {
+  const source = css.trim();
+  if (!source) return "";
+  const body = balanceCssBraces(source);
+  if (!body.trim()) return "";
+  return `@scope ([data-mermaid-shape-id="${escapeCssAttributeValue(shapeId)}"]) {\n${body}\n}`;
+}
 
 export function getMermaidThemeContext(isDarkMode: boolean) {
   const t = DEFAULT_THEME.colors[isDarkMode ? "dark" : "light"];
@@ -73,7 +300,7 @@ export type MermaidThemeContext = ReturnType<typeof getMermaidThemeContext>;
 export type MermaidRenderState =
   | { ok: true; source: string; result: RenderResult; fontFamily: string; fontSize: number; idPrefix: string }
   | { ok: false; source: string; message: string };
-export type DisplayedMermaidDiagram = MermaidRenderState & { theme: MermaidThemeContext };
+export type DisplayedMermaidDiagram = MermaidRenderState & { theme: MermaidThemeContext; css: string };
 
 // Pin Gantt's clock for the editor session. Keep successful/error results for
 // source undo/redo as well as incidental React renders, independent of viewport.
@@ -140,13 +367,18 @@ export function prepareMermaidShape(editor: Editor, shape: MermaidShape): Mermai
   return next;
 }
 
-export function publishDisplayedMermaidDiagram(id: string, state: MermaidRenderState, theme: MermaidThemeContext) {
-  displayed.set(id, { ...state, theme });
+export function publishDisplayedMermaidDiagram(
+  id: string,
+  state: MermaidRenderState,
+  theme: MermaidThemeContext,
+  css = "",
+) {
+  displayed.set(id, { ...state, theme, css });
 }
 
 export function getDisplayedMermaidDiagram(id: string): DisplayedMermaidDiagram {
   return displayed.get(id) ?? {
-    ok: false, source: "", message: "Diagram has not been displayed yet.", theme: getMermaidThemeContext(false),
+    ok: false, source: "", message: "Diagram has not been displayed yet.", theme: getMermaidThemeContext(false), css: "",
   };
 }
 

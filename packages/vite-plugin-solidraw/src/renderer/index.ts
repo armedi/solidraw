@@ -39,7 +39,7 @@ export { buildPlan, shapeTypeForElement };
 export {
   getDisplayedMermaidDiagram, getMermaidRenderState, getMermaidThemeContext,
   MERMAID_DEFAULT_SIZE, MERMAID_FONT_FACES, MERMAID_FONT_FAMILY, MERMAID_FONT_SIZE, MERMAID_PICTURE_CSS,
-  prepareMermaidShape, publishDisplayedMermaidDiagram,
+  prepareMermaidShape, publishDisplayedMermaidDiagram, scopeMermaidCss,
   type DisplayedMermaidDiagram, type MermaidRenderState, type MermaidShape, type MermaidThemeContext,
 } from "../mermaid/diagram.ts";
 export { convertDisplayedDiagram, ConversionError } from "../mermaid/convert/index.ts";

@@ -105,6 +105,7 @@ export function shapeToPatchProps(shape: TLShape, editor?: Editor): PatchProps {
   const type = shape.type === "solidraw-rect" ? "geo" : shape.type;
   if (type === "solidraw-mermaid") {
     props.code = String(p.source ?? "");
+    if (typeof p.css === "string" && p.css) props.css = p.css;
   } else if (type === "solidraw-table") {
     for (const k of ["color", "labelColor", "fill", "dash", "font", "size"]) {
       if (typeof p[k] === "string") props[k] = p[k] as string;
