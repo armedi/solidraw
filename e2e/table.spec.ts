@@ -2,7 +2,7 @@ import { expect, test, type Page } from "@playwright/test";
 import path from "node:path";
 import { registerExampleIsolation } from "./example-isolation.ts";
 import {
-  ARTIFACTS, dragOnCanvas, expectEditorSyncIdle, expectNoUnmanagedShapes, expectParses,
+  ARTIFACTS, delayHmr, dragOnCanvas, expectEditorSyncIdle, expectNoUnmanagedShapes, expectParses,
   openEditor, read, reloadEditor, save, shapes,
 } from "./helpers.ts";
 
@@ -316,6 +316,86 @@ export default function CanvasPage() {
   await dragOnCanvas(page, center, { x: center.x + 70, y: center.y + 40 });
   await expect.poll(() => read(FILE), { timeout: 20_000 }).not.toContain("x={40} y={40}");
   await expectEditorSyncIdle(page);
+  expectParses(FILE);
+});
+
+test("a late scene update for an earlier move never pulls the table back from a newer one", async ({ page }) => {
+  save(FILE, scene(`<table x={40} y={40} w={360}><tr><th>Name</th></tr><tr><td>Value</td></tr></table>`));
+  const hmr = await delayHmr(page);
+  await openEditor(page);
+  await expect.poll(async () => (await tableModel(page))?.type).toBe("solidraw-table");
+  const position = () => page.evaluate((k) => {
+    const ed = (window as any).__solidrawEditor;
+    const s = ed.getCurrentPageShapes().find((s: any) => s.meta?.solidrawKey === k);
+    const b = ed.getShapePageBounds(s.id);
+    return { x: s.x as number, y: s.y as number, center: ed.pageToScreen({ x: b.x + b.w / 2, y: b.y + b.h / 2 }) as { x: number; y: number } };
+  }, K("0"));
+  // The first move is written, but its module update is held back so it
+  // arrives only after the second move has been released.
+  hmr.hold();
+  const start = await position();
+  await dragOnCanvas(page, start.center, { x: start.center.x + 100, y: start.center.y + 60 });
+  await expect.poll(() => read(FILE), { timeout: 20_000 }).not.toContain("x={40} y={40}");
+  const first = await position();
+  // Press again only after tldraw's double-click window: a second press on the
+  // same spot would open the cell editor instead of starting a drag.
+  await page.waitForTimeout(600);
+  await dragOnCanvas(page, first.center, { x: first.center.x + 100, y: first.center.y + 60 });
+  const second = await position();
+  expect(second.x - first.x).toBeGreaterThan(20);
+  await page.evaluate((k) => {
+    const ed = (window as any).__solidrawEditor;
+    const seen: Array<{ x: number; y: number }> = ((window as any).__tablePositions = []);
+    ed.store.listen((e: any) => {
+      for (const [, to] of Object.values(e.changes.updated) as any[]) {
+        if (to.meta?.solidrawKey === k) seen.push({ x: to.x, y: to.y });
+      }
+    });
+  }, K("0"));
+  // Let the second move's write-back start while the first update is still late.
+  await page.waitForTimeout(1500);
+  hmr.release();
+  await expect.poll(() => read(FILE), { timeout: 20_000 }).toContain(`x={${Math.round(second.x * 100) / 100}}`);
+  await expectEditorSyncIdle(page);
+  const seen = await page.evaluate(() => (window as any).__tablePositions as Array<{ x: number; y: number }>);
+  for (const p of seen) {
+    expect(Math.abs(p.x - second.x)).toBeLessThan(1);
+    expect(Math.abs(p.y - second.y)).toBeLessThan(1);
+  }
+  expectParses(FILE);
+});
+
+test("a late scene update for an earlier move never reverts a newer width change", async ({ page }) => {
+  save(FILE, scene(`<table x={40} y={40} w={360}><tr><th>Name</th></tr><tr><td>Value</td></tr></table>`));
+  const hmr = await delayHmr(page);
+  await openEditor(page);
+  await expect.poll(async () => (await tableModel(page))?.type).toBe("solidraw-table");
+  const update = (patch: Record<string, unknown>) => page.evaluate(([k, patch]) => {
+    const ed = (window as any).__solidrawEditor;
+    const s = ed.getCurrentPageShapes().find((s: any) => s.meta?.solidrawKey === k);
+    ed.updateShape({ id: s.id, type: s.type, ...(patch as object) });
+  }, [K("0"), patch] as const);
+  // The move is written, but its module update (which still has w={360}) is
+  // held back until after the width change.
+  hmr.hold();
+  await update({ x: 140 });
+  await expect.poll(() => read(FILE), { timeout: 20_000 }).toContain("x={140}");
+  await update({ props: { w: 480 } });
+  await page.evaluate((k) => {
+    const ed = (window as any).__solidrawEditor;
+    const seen: number[] = ((window as any).__tableWidths = []);
+    ed.store.listen((e: any) => {
+      for (const [, to] of Object.values(e.changes.updated) as any[]) {
+        if (to.meta?.solidrawKey === k) seen.push(to.props.w);
+      }
+    });
+  }, K("0"));
+  await page.waitForTimeout(1500);
+  hmr.release();
+  await expect.poll(() => read(FILE), { timeout: 20_000 }).toContain("w={480}");
+  await expectEditorSyncIdle(page);
+  const seen = await page.evaluate(() => (window as any).__tableWidths as number[]);
+  for (const w of seen) expect(w).toBe(480);
   expectParses(FILE);
 });
 

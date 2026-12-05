@@ -849,8 +849,18 @@ for (const heldReceipt of [false, true]) {
     const desired = await moveShape(page, id, -80);
     expect(desired).toBeCloseTo(100, 2);
     if (!heldReceipt) {
+      await page.evaluate((id) => {
+        const ed = (window as any).__solidrawEditor;
+        (window as any).__sceneTouches = 0;
+        ed.store.listen((e: any) => {
+          if (e.source === "remote" && e.changes.updated[id]) (window as any).__sceneTouches++;
+        });
+      }, id);
       gate.commit();
-      await expect.poll(() => page.evaluate((id) => (window as any).__solidrawEditor.getShape(id)?.x, id)).toBeCloseTo(Math.round(first * 100) / 100, 2);
+      // The first write's scene update lands while the move back is still
+      // unwritten: it must not pull the shape back to the first position.
+      await expect.poll(() => page.evaluate(() => (window as any).__sceneTouches)).toBeGreaterThan(0);
+      expect(await page.evaluate((id) => (window as any).__solidrawEditor.getShape(id)?.x, id)).toBeCloseTo(desired, 2);
     }
     gate.reply();
     await expectEditorSyncIdle(page, { ms: 600 });
