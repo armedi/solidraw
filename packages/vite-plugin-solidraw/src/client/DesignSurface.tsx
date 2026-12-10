@@ -483,7 +483,8 @@ export function DesignSurface({ options }: { options: SolidrawClientOptions }) {
       // returns to the page the user is looking at instead of the boot page.
       const params = new URLSearchParams(window.location.search);
       if (params.has("page")) {
-        const active = currentPageSpec(editor, options.pages);
+        // The live manifest: a page created after boot is not in `options.pages`.
+        const active = currentPageSpec(editor, pagesRef.current);
         if (active) {
           params.set("page", active.slug);
           window.history.replaceState(null, "", `${window.location.pathname}?${params.toString()}${window.location.hash}`);

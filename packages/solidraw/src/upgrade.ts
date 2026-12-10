@@ -4,12 +4,12 @@
  * CLI's peer range.
  *
  * The command is explicit and one-directional: it always asks npm for `latest`
- * and never runs from `open` or `export`. Every side effect goes through an
- * injectable runner so tests can cover package-manager detection and the
- * dependency sections without touching a registry.
+ * and never runs from `open` or `export`. The registry lookup and the install
+ * go through injectable seams so tests can cover package-manager detection and
+ * the dependency sections without touching a registry.
  */
 import { spawnSync } from "node:child_process";
-import { readFileSync, statSync } from "node:fs";
+import { readFileSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import type { UpgradeArgs } from "./args.js";
 import { assertScratchpadInitialized, scratchpadDir } from "./scratch.js";
@@ -43,6 +43,15 @@ export type UpgradeRunner = (
   options: UpgradeCommandOptions,
 ) => UpgradeCommandResult | Promise<UpgradeCommandResult>;
 
+/** What the registry's `latest` solidraw release is and which solid-js it needs. */
+export type LatestRelease = { version: string; solidPeer?: string };
+
+/** Look up `solidraw@latest` without installing it; tests may replace it. */
+export type ReleaseLookup = (options: {
+  cwd: string;
+  env: NodeJS.ProcessEnv;
+}) => LatestRelease | Promise<LatestRelease>;
+
 export type UpgradeContext = {
   /** Base for a relative target directory (default: process.cwd()). */
   cwd?: string;
@@ -52,6 +61,8 @@ export type UpgradeContext = {
   env?: NodeJS.ProcessEnv;
   /** Test seam; default runs the package manager with inherited stdio. */
   runner?: UpgradeRunner;
+  /** Test seam; default asks `npm view` for the latest release. */
+  lookup?: ReleaseLookup;
   /** Progress sink (default writes to stderr). */
   log?: (message: string) => void;
 };
@@ -70,10 +81,6 @@ function isFile(file: string): boolean {
 
 function isDirectory(dir: string): boolean {
   return statSync(dir, { throwIfNoEntry: false })?.isDirectory() === true;
-}
-
-function readJson(file: string): PackageJson {
-  return JSON.parse(readFileSync(file, "utf8")) as PackageJson;
 }
 
 function isPackageManager(value: string): value is PackageManager {
@@ -121,23 +128,9 @@ export function declaredSection(pkg: PackageJson, name: string): DependencySecti
   return undefined;
 }
 
-/** The package-manager command that adds `spec` to `section`. */
-export function addCommand(
-  pm: PackageManager,
-  spec: string,
-  section: DependencySection,
-): { command: string; args: string[] } {
-  const dev = section === "devDependencies";
-  switch (pm) {
-    case "npm":
-      return { command: "npm", args: ["install", dev ? "--save-dev" : "--save", spec] };
-    case "pnpm":
-      return { command: "pnpm", args: ["add", ...(dev ? ["-D"] : []), spec] };
-    case "yarn":
-      return { command: "yarn", args: ["add", ...(dev ? ["-D"] : []), spec] };
-    case "bun":
-      return { command: "bun", args: ["add", ...(dev ? ["-d"] : []), spec] };
-  }
+/** The package-manager command that installs what package.json declares. */
+export function installCommand(pm: PackageManager): { command: string; args: string[] } {
+  return { command: pm, args: ["install"] };
 }
 
 async function runCommand(
@@ -165,35 +158,93 @@ async function runCommand(
   }
 }
 
+// Windows needs a shell to run the package managers' `.cmd` shims. No argument
+// passed through it holds a character that cmd.exe reinterprets (`^`, `&`, `|`,
+// `<`, `>`): version ranges go into package.json, never onto the command line.
+const useShell = process.platform === "win32";
+
 function defaultRunner(): UpgradeRunner {
   return (command, args, options) => {
     const result = spawnSync(command, args, {
       cwd: options.cwd,
       env: options.env,
       stdio: "inherit",
-      shell: process.platform === "win32",
+      shell: useShell,
     });
     return { status: result.status, signal: result.signal, error: result.error };
   };
 }
 
-function installResult(
-  runner: UpgradeRunner,
-  pm: PackageManager,
-  spec: string,
-  section: DependencySection,
-  options: UpgradeCommandOptions,
-  log: (message: string) => void,
-): Promise<void> {
-  const { command, args } = addCommand(pm, spec, section);
-  log(`solidraw: ${section === "devDependencies" ? "devDependency" : "dependency"} ${spec} via ${pm}`);
-  return runCommand(runner, command, args, options);
+/** Parse `npm view solidraw@latest version peerDependencies --json`. */
+export function parseReleaseView(stdout: string): LatestRelease {
+  const parsed = JSON.parse(stdout) as unknown;
+  const view = (Array.isArray(parsed) ? parsed[parsed.length - 1] : parsed) as {
+    version?: unknown;
+    peerDependencies?: Record<string, unknown>;
+  } | null;
+  const version = view?.version;
+  if (typeof version !== "string" || version === "") {
+    throw new Error("the registry did not report a version");
+  }
+  const peer = view?.peerDependencies?.["solid-js"];
+  return typeof peer === "string" ? { version, solidPeer: peer } : { version };
+}
+
+const defaultLookup: ReleaseLookup = ({ cwd, env }) => {
+  const args = ["view", "solidraw@latest", "version", "peerDependencies", "--json"];
+  const result = spawnSync("npm", args, {
+    cwd,
+    env,
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "inherit"],
+    shell: useShell,
+  });
+  if (result.error) throw result.error;
+  if (result.status !== 0) {
+    throw new Error(`\`npm ${args.join(" ")}\` exited with code ${result.status ?? result.signal}`);
+  }
+  return parseReleaseView(result.stdout);
+};
+
+/**
+ * Set one entry in place: keep the section that already declares `name` (else
+ * `fallback`) and the key's position, so the manifest diff stays one line.
+ */
+function setDependency(
+  pkg: Record<string, unknown>,
+  name: string,
+  range: string,
+  fallback: DependencySection,
+): DependencySection {
+  const section = declaredSection(pkg as PackageJson, name) ?? fallback;
+  const deps = (pkg[section] ?? {}) as Record<string, string>;
+  deps[name] = range;
+  pkg[section] = deps;
+  return section;
+}
+
+function sectionLabel(section: DependencySection): string {
+  return section === "devDependencies" ? "devDependency" : "dependency";
+}
+
+/** Serialize with the manifest's own indentation, line endings and final newline. */
+function formatLike(original: string, pkg: Record<string, unknown>): string {
+  const indent = /^[{[]\r?\n([ \t]+)\S/.exec(original)?.[1] ?? 2;
+  const eol = original.includes("\r\n") ? "\r\n" : "\n";
+  const body = JSON.stringify(pkg, null, indent).replace(/\n/g, eol);
+  return /\r?\n$/.test(original) ? body + eol : body;
 }
 
 /**
  * Upgrade one project. `args.dir` is used for a normal project; `--scratch`
  * recomputes the fixed path from `ctx.homedir`, so tests never touch the real
  * home directory.
+ *
+ * The new CLI and its solid-js range are written to package.json together and
+ * resolved by one install. So the package manager never sees the new CLI next
+ * to an incompatible solid-js (npm refuses that graph with ERESOLVE), and the
+ * peer range comes from the registry, not from a `node_modules` layout that
+ * workspace hoisting may have moved.
  */
 export async function runUpgrade(args: UpgradeArgs, ctx: UpgradeContext = {}): Promise<void> {
   const cwd = ctx.cwd ?? process.cwd();
@@ -201,6 +252,7 @@ export async function runUpgrade(args: UpgradeArgs, ctx: UpgradeContext = {}): P
   const homedir = ctx.homedir;
   const log = ctx.log ?? ((message: string) => console.error(message));
   const runner = ctx.runner ?? defaultRunner();
+  const lookup = ctx.lookup ?? defaultLookup;
   const targetDir = args.scratch ? scratchpadDir(homedir) : path.resolve(cwd, args.dir);
 
   if (args.scratch) assertScratchpadInitialized(targetDir);
@@ -212,53 +264,61 @@ export async function runUpgrade(args: UpgradeArgs, ctx: UpgradeContext = {}): P
     throw new Error(`solidraw: ${targetDir} is not a SoliDraw project (missing package.json)`);
   }
 
-  let pkg: PackageJson;
+  let original: string;
+  let pkg: Record<string, unknown>;
   try {
-    pkg = readJson(manifestPath);
+    original = readFileSync(manifestPath, "utf8");
+    pkg = JSON.parse(original) as Record<string, unknown>;
   } catch (error) {
     throw new Error(
       `solidraw: could not read ${manifestPath}: ${error instanceof Error ? error.message : String(error)}`,
     );
   }
 
-  const pm = detectPackageManager(targetDir, pkg, env);
+  const pm = detectPackageManager(targetDir, pkg as PackageJson, env);
   const options: UpgradeCommandOptions = { cwd: targetDir, env, stdio: "inherit" };
   log(`solidraw: upgrading solidraw to latest in ${targetDir} with ${pm}`);
 
-  // Step 1: the CLI itself. A project that has not listed it yet gets a
-  // devDependency, matching what the scaffold writes.
-  const solidrawSection = declaredSection(pkg, "solidraw") ?? "devDependencies";
-  await installResult(runner, pm, "solidraw@latest", solidrawSection, options, log);
-
-  // Step 2: the freshly installed CLI declares the solid-js range it supports.
-  // Re-read the manifest: the package manager just rewrote it.
-  const installedPath = path.join(targetDir, "node_modules", "solidraw", "package.json");
-  if (!isFile(installedPath)) {
-    throw new Error(`solidraw: could not read ${installedPath} after upgrading solidraw`);
-  }
-  let installed: PackageJson;
+  let release: LatestRelease;
   try {
-    installed = readJson(installedPath);
+    release = await lookup({ cwd: targetDir, env });
   } catch (error) {
     throw new Error(
-      `solidraw: could not read ${installedPath}: ${error instanceof Error ? error.message : String(error)}`,
+      `solidraw: could not look up solidraw@latest: ${error instanceof Error ? error.message : String(error)}`,
     );
   }
 
-  const peer = installed.peerDependencies?.["solid-js"];
+  // A project that has not listed the CLI yet gets a devDependency, matching
+  // what the scaffold writes; one without solid-js gets a dependency.
+  const solidrawRange = `^${release.version}`;
+  const solidrawSection = setDependency(pkg, "solidraw", solidrawRange, "devDependencies");
+  log(`solidraw: ${sectionLabel(solidrawSection)} solidraw@${solidrawRange}`);
+
+  const peer = release.solidPeer;
+  const declared = pkg as PackageJson;
+  const current = declared.dependencies?.["solid-js"] ?? declared.devDependencies?.["solid-js"];
+  const syncSolid = peer !== undefined && current !== peer;
+  if (syncSolid) {
+    const solidSection = setDependency(pkg, "solid-js", peer, "dependencies");
+    log(`solidraw: ${sectionLabel(solidSection)} solid-js@${peer}`);
+  }
+
+  writeFileSync(manifestPath, formatLike(original, pkg));
+  const { command, args: installArgs } = installCommand(pm);
+  try {
+    await runCommand(runner, command, installArgs, options);
+  } catch (error) {
+    // Leave the project as it was: a failed install must not strand a
+    // package.json that names versions nothing installed.
+    writeFileSync(manifestPath, original);
+    throw error;
+  }
+
   if (peer === undefined) {
     log("solidraw: upgraded solidraw to latest (no solid-js peer range)");
-    return;
-  }
-
-  pkg = readJson(manifestPath);
-  const current = pkg.dependencies?.["solid-js"] ?? pkg.devDependencies?.["solid-js"];
-  if (current === peer) {
+  } else if (syncSolid) {
+    log(`solidraw: upgraded solidraw to latest; synced solid-js to ${peer}`);
+  } else {
     log(`solidraw: upgraded solidraw to latest; solid-js ${peer} already matches`);
-    return;
   }
-
-  const solidSection = declaredSection(pkg, "solid-js") ?? "dependencies";
-  await installResult(runner, pm, `solid-js@${peer}`, solidSection, options, log);
-  log(`solidraw: upgraded solidraw to latest; synced solid-js to ${peer}`);
 }
