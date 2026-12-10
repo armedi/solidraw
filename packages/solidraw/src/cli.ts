@@ -66,6 +66,8 @@ export async function runCli(argv: string[]): Promise<void> {
         port: args.port,
         host: args.host,
         open: args.open,
+        page: args.page,
+        scratch: args.scratch,
       });
       const shutdown = async () => {
         try {
@@ -76,6 +78,13 @@ export async function runCli(argv: string[]): Promise<void> {
       };
       process.on("SIGINT", () => void shutdown());
       process.on("SIGTERM", () => void shutdown());
+    },
+
+    upgrade: async (args) => {
+      // The upgrader only needs Node builtins and the package manager; the
+      // heavy Vite/Playwright graph stays out of this path.
+      const { runUpgrade } = await import("./upgrade.js");
+      await runUpgrade(args);
     },
   }).parseAsync(argv, { from: "user" });
 }

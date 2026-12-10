@@ -1,11 +1,11 @@
 import { expect, test, type Page } from "@playwright/test";
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { stripVTControlCharacters } from "node:util";
-import { probePng, probeSvg, type Rgba } from "./export-cli-harness.ts";
+import { probePng, probeSvg, reserveFreePort, type Rgba } from "./export-cli-harness.ts";
 import { removeViteCacheDir } from "./tmp-cache.ts";
 import {
   dragOnCanvas,
@@ -553,6 +553,81 @@ export default function About() {
     console.log("consumer plugin urls:\n" + pluginUrls.join("\n"));
   });
 
+  test("packed editor selects ?page= and keeps the URL on the active page", async ({ page }) => {
+    await page.goto(`http://127.0.0.1:${PORT}/?page=About`);
+    await waitForEditor(page);
+    await page.waitForFunction(() => (window as any).__solidrawEditor.getCurrentPage().name === "About", {
+      timeout: 60_000,
+    });
+
+    await selectPageFromMenu(page, "Home");
+    await expect.poll(() => new URL(page.url()).searchParams.get("page")).toBe("index");
+    await page.waitForFunction(() => (window as any).__solidrawEditor.getCurrentPage().name === "Home", {
+      timeout: 60_000,
+    });
+  });
+
+  test("packed CLI open --page boots the requested page without a URL parameter", async ({ page }) => {
+    const port = await reserveFreePort();
+    const open = packedCommand([
+      "open",
+      ".",
+      "--port",
+      String(port),
+      "--host",
+      "127.0.0.1",
+      "--no-open",
+      "--page",
+      "About",
+    ]);
+    let childLog = "";
+    const proc = spawn(open.command, open.args, {
+      cwd: open.cwd,
+      detached: true,
+      env: open.env,
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    proc.stdout?.on("data", (buf) => {
+      childLog += buf.toString();
+    });
+    proc.stderr?.on("data", (buf) => {
+      childLog += buf.toString();
+    });
+    const exited = new Promise<never>((_, reject) => {
+      proc.once("exit", (code) => reject(new Error(`solidraw open --page exited ${code}\n${childLog}`)));
+    });
+    const ready = new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error(`solidraw open --page did not print a URL\n${childLog}`)), 180_000);
+      const check = () => {
+        if (new RegExp(`Local:\\s+http://(localhost|127\\.0\\.0\\.1):${port}/`).test(stripVTControlCharacters(childLog))) {
+          clearTimeout(timer);
+          resolve();
+        }
+      };
+      proc.stdout?.on("data", check);
+      proc.stderr?.on("data", check);
+      check();
+    });
+    try {
+      await Promise.race([ready, exited]);
+      await page.goto(`http://127.0.0.1:${port}/`);
+      await waitForEditor(page);
+      await page.waitForFunction(() => (window as any).__solidrawEditor.getCurrentPage().name === "About", {
+        timeout: 60_000,
+      });
+      const plain = stripVTControlCharacters(childLog);
+      expect(plain).toContain("solid-js");
+      expect(plain).toContain('page "About" (about)');
+    } finally {
+      try {
+        process.kill(-proc.pid!, "SIGTERM");
+      } catch {
+        proc.kill("SIGTERM");
+      }
+      freePort(port);
+    }
+  });
+
   test("packed CLI exports the Mermaid About page as PNG and SVG and honours appearance flags", async ({ page }) => {
     const exportsDir = path.join(project, "exports");
 
@@ -706,5 +781,36 @@ export default function About() {
     const installed = path.join(CLI_HOST, "node_modules/solidraw");
     expect(existsSync(path.join(installed, "template")), "template is not packed").toBe(false);
     expect(existsSync(path.join(installed, "dist/init.js")), "init is not built").toBe(false);
+  });
+
+  test("packed CLI fails fast for an uninitialized --scratch on open, export, and upgrade", () => {
+    const home = mkdtempSync(path.join(tmpdir(), "solidraw-packed-home-"));
+    const run = (args: string[]): { code: number; stdout: string; stderr: string } => {
+      const packed = packedCommand(args);
+      try {
+        const stdout = execFileSync(packed.command, packed.args, {
+          cwd: packed.cwd,
+          env: { ...packed.env, HOME: home, USERPROFILE: home },
+          encoding: "utf8",
+          timeout: 60_000,
+          stdio: ["ignore", "pipe", "pipe"],
+        });
+        return { code: 0, stdout, stderr: "" };
+      } catch (error) {
+        const failed = error as { status?: number; stdout?: string; stderr?: string };
+        return { code: failed.status ?? 1, stdout: failed.stdout ?? "", stderr: failed.stderr ?? "" };
+      }
+    };
+    try {
+      for (const command of [["open", "--scratch", "--no-open"], ["export", "--scratch"], ["upgrade", "--scratch"]]) {
+        const result = run(command);
+        expect(result.code, command.join(" ")).toBe(1);
+        expect(result.stdout, command.join(" ")).toBe("");
+        expect(result.stderr, command.join(" ")).toContain("~/.solidraw/scratchpad");
+        expect(result.stderr, command.join(" ")).toContain("npm create solidraw@latest -- --scratch");
+      }
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
   });
 });

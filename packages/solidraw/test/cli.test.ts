@@ -98,6 +98,7 @@ describe("solidraw skill", () => {
       "--dark",
       "--no-daemon",
       "--stop",
+      "--scratch",
       // TypeScript's compiler flag, not a solidraw flag.
       "--noEmit",
     ]);

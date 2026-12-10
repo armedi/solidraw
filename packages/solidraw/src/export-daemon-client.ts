@@ -38,6 +38,7 @@ import {
   type StateSnapshot,
 } from "./export-daemon-key.js";
 import { exportJobFromArgs, type ExportJob } from "./export-job.js";
+import { assertScratchpadInitialized } from "./scratch.js";
 import { onShutdown, signalReceived } from "./signals.js";
 
 const HEALTH_TIMEOUT_MS = 2_000;
@@ -86,6 +87,10 @@ async function runOneShot(args: ExportArgs): Promise<void> {
  * `solidraw export`: warm daemon when enabled and reachable, one-shot otherwise.
  */
 export async function runExportCommand(args: ExportArgs): Promise<void> {
+  // Fail before spawning a daemon or a browser: an uninitialized scratchpad is
+  // a setup mistake, not an export.
+  if (args.scratch) assertScratchpadInitialized(args.dir);
+
   if (!daemonEnabled(args)) {
     await runOneShot(args);
     return;

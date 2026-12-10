@@ -50,6 +50,8 @@ export type SolidrawClientOptions = {
   pages?: SolidrawPageSpec[];
   /** When true, `pages/_meta` order is not a static string array — canvas reorder is locked. */
   pagesOrderLocked?: boolean;
+  /** Root-relative module path of the page to show on first boot. */
+  initialPage?: string;
   /** Dynamic import of a page module by root-relative path. */
   loadPageModule?: (modulePath: string, cacheBust?: number) => Promise<{ default?: () => unknown }>;
   /** @deprecated Single-entry mode; use `pages` instead. */
@@ -477,6 +479,17 @@ export function DesignSurface({ options }: { options: SolidrawClientOptions }) {
       const id = editor.getCurrentPageId();
       if (id === lastPageId) return;
       lastPageId = id;
+      // Keep an explicit `?page=` URL in step with the active tab, so a refresh
+      // returns to the page the user is looking at instead of the boot page.
+      const params = new URLSearchParams(window.location.search);
+      if (params.has("page")) {
+        // The live manifest: a page created after boot is not in `options.pages`.
+        const active = currentPageSpec(editor, pagesRef.current);
+        if (active) {
+          params.set("page", active.slug);
+          window.history.replaceState(null, "", `${window.location.pathname}?${params.toString()}${window.location.hash}`);
+        }
+      }
       const nextMod = modulePathForCurrentPage(editor);
       if (nextMod && nextMod !== sceneEntryRelRef.current) {
         const previousMod = sceneEntryRelRef.current;
@@ -538,7 +551,19 @@ export function DesignSurface({ options }: { options: SolidrawClientOptions }) {
             pagesRef.current = options.pages;
             const restorePage = sessionStorage.getItem("solidraw:restore-page") ?? undefined;
             sessionStorage.removeItem("solidraw:restore-page");
-            runRemotePageSync(ed, () => syncTldrawPagesFromManifest(ed, options.pages!, { selectModulePath: restorePage }));
+            // Priority: the editor's internal reload handover, then an explicit
+            // `?page=` URL, then the server-configured `--page`, then the first
+            // page. URL matching mirrors `export --page`: slug, display name,
+            // then module path.
+            const queryPage = new URLSearchParams(window.location.search).get("page");
+            const queryModule =
+              queryPage === null
+                ? undefined
+                : (options.pages.find((p) => p.slug === queryPage) ??
+                    options.pages.find((p) => p.name === queryPage) ??
+                    options.pages.find((p) => p.modulePath === queryPage))?.modulePath;
+            const initialPage = restorePage ?? queryModule ?? options.initialPage;
+            runRemotePageSync(ed, () => syncTldrawPagesFromManifest(ed, options.pages!, { selectModulePath: initialPage }));
             const spec = currentPageSpec(ed, options.pages) ?? options.pages[0]!;
             sceneEntryRelRef.current = spec.modulePath;
             setCanvasSyncEntryFile(spec.modulePath);

@@ -1,101 +1,63 @@
 # SoliDraw manual
 
-SoliDraw renders SolidJS JSX onto a **tldraw 2D canvas**: each tag (`<frame>`,
-`<rect>`, `<text>`, `<arrow>`, `<mermaid>`, …) becomes one tldraw shape.
+SoliDraw renders SolidJS JSX onto a **tldraw 2D canvas**: each tag becomes one
+tldraw shape. Layout is absolute `x` / `y` / `w` / `h` in canvas pixels (page
+space at top level; parent-relative inside `<frame>` or `<group>`) — there is
+no DOM, HTML, or CSS layout.
 
-## Mental model
-
-- **There is no DOM.** Layout is absolute `x` / `y` / `w` / `h` in canvas
-  pixels, never CSS, flexbox, or HTML elements. Page-level shapes use page
-  space; children of a `<frame>` or `<group>` are relative to it.
-- **Files on disk are the source of truth.** `pages/*.tsx` is the scene. Saving
-  the JSX re-renders the canvas, and canvas edits are written back into the JSX
-  (literal props only; see [Literal props or Solid abstractions?](#literal-props-or-solid-abstractions)).
-- **`--help` covers flags.** `npx solidraw --help`, `npx solidraw <command> --help`,
-  and `npm create solidraw@latest -- --help`. This manual covers what help
-  output cannot.
+Run `npx solidraw --help`, `npx solidraw <command> --help`, or
+`npm create solidraw@latest -- --help` for flags and directory resolution.
 
 ## Workflow
 
-### 1. Scaffold (new projects only)
+### 1. Scaffold (new projects or scratchpad)
 
 ```bash
 npm create solidraw@latest <dir> -- --no-interactive --no-immediate
 ```
 
-- Flags go after `--`; they are `create-solidraw` flags, not `solidraw` flags.
-  `--no-immediate` stops it installing and starting a dev server that never
-  exits; install dependencies in `<dir>` yourself.
-- Omit `<dir>` to scaffold into `.solidraw/` (package name `solidraw-canvas`).
-- Inside an existing repository, target a **new subdirectory**: `.` would
-  replace the parent project's `package.json`.
-- A non-empty target is an error. `--overwrite` empties it (keeping `.git`);
-  pass it only when the user wants that directory wiped.
+- Flags after `--` are `create-solidraw` flags, not `solidraw` flags.
+  `--no-immediate` prevents starting an infinite dev server; install
+  dependencies in `<dir>` yourself.
+- Inside an existing repo, target a **new subdirectory** (`.` replaces the
+  parent `package.json`).
+- **No local project or throwaway diagram:** reuse `~/.solidraw/scratchpad`
+  (initialize if `package.json` is missing with
+  `npm create solidraw@latest -- --scratch --no-interactive --no-immediate`).
+  Add `pages/<slug>.tsx`, leave other pages untouched even if broken (ignore
+  their type errors), and pass `--scratch --page <slug>` to `export` and
+  `open`.
 
 ### 2. Typecheck
 
-Run `npx tsc --noEmit` (the scaffold's `typecheck` script). An unknown tag fails
-here; at runtime it silently renders nothing.
+Run `npx tsc --noEmit`. Unknown tags fail here; at runtime they silently render
+nothing.
 
-### 3. Export and look (required before reporting a scene as done)
+### 3. Export and visually inspect (required before done)
 
 ```bash
 npx solidraw export [dir]
 ```
 
-stdout is **only** absolute image paths, one per line, in a fresh temp
-directory; the project is never touched. A warm background daemon keeps
-repeat exports fast; `--stop` stops it.
+Open **every** exported image and inspect for overlapping shapes, clipped or
+overflowing text, misaligned edges, low contrast, arrows crossing shapes or
+missing targets, and content outside its frame. Fix the JSX and re-export until
+every image is clean.
 
-Open every exported image and check for overlapping shapes, text clipped by or
-overflowing its shape, misaligned edges, low contrast, arrows that cross shapes
-or miss their target, and content outside its frame. Fix the JSX and export
-again until every image is clean.
+- Qualify `--element` as `<slug>#<id>`: a bare `--element <id>` searches only
+  `--page` pages, or the **first** page when `--page` is omitted.
+- A lone `<frame>` exports clipped to its bounds with no padding and no frame
+  label (`--padding` applies to all other selections).
 
-To export part of a scene:
+### Editor and upgrades
 
-```bash
-npx solidraw export --page architecture               # whole page
-npx solidraw export --element architecture#api-box    # one element
-npx solidraw export --element 'architecture#*' --split element   # each top-level element
-```
+- `npx solidraw open [dir]` is a foreground dev server that never exits; start
+  it in the background, only when asked.
+- When asked to upgrade, run `npx solidraw upgrade [dir]` (or `--scratch`)
+  instead of editing `package.json` — it also aligns `solid-js` with the CLI's
+  peer range.
 
-- Qualify elements as `<slug>#<id>`: a bare `--element <id>` searches only the
-  `--page` pages, or the **first** page when no `--page` is given. Quote
-  `'<slug>#*'` so the shell leaves `*` alone.
-- A lone `<frame>` exports clipped to its own bounds with **no padding and no
-  frame label**; `--padding` applies to every other selection.
-
-### Interactive editor (only when asked)
-
-`npx solidraw open [dir]` is a foreground dev server that never exits. Start it
-in the background, and only when the user asks for the editor.
-
-## Project layout
-
-A project is any directory with a `package.json` and a `pages/` folder, standalone
-or inside another repo. `open` and `export` use `[dir]` if given, else
-`./.solidraw` if it exists, else the current directory.
-
-```
-<project>/
-  package.json          # dependencies: solid-js; devDependencies: solidraw, typescript
-  tsconfig.json         # "jsxImportSource": "solidraw"
-  solidraw-env.d.ts     # /// <reference types="solidraw/jsx" />
-  pages/
-    index.tsx           # page slug "index"
-    nested/index.tsx    # page slug "nested"
-    _meta.ts            # optional page order
-  components/           # shared components imported by pages
-  public/
-    assets/             # images pasted in the editor; reference as /assets/<file>,
-                        # leave the files themselves to SoliDraw
-```
-
-SoliDraw bundles Vite, tldraw, React, and its own server; the project adds
-none of them and has no `vite.config.*`.
-
-## Pages
+## Pages and project rules
 
 `pages/architecture.tsx` (page slug `architecture`):
 
@@ -103,169 +65,131 @@ none of them and has no `vite.config.*`.
 export const name = "Architecture";
 
 export default function ArchitecturePage() {
-  let api;
-  let db;
-
   return (
-    <frame id="diagram" name="Architecture" w={960} h={600}>
-      <rect ref={api} id="api-box" x={40} y={80} w={220} h={120} color="blue" fill="semi" />
-      <text x={60} y={110} color="black" size="m" font="sans">
-        API <b>gateway</b>
-      </text>
-
-      <rect ref={db} id="db-box" x={600} y={80} w={240} h={120} color="green" fill="semi" />
-      <text x={620} y={110} color="black">Postgres</text>
-
-      <arrow x={0} y={0} start={api} end={db} kind="elbow" arrowheadEnd="arrow" color="black" />
-
-      <mermaid x={520} y={280}>{`flowchart LR
-  UI --> API
-  API --> DB[(Database)]`}</mermaid>
+    <frame id="overview" name="Architecture" w={960} h={520}>
+      <mermaid id="flow" x={40} y={60}>{`flowchart LR
+  UI --> API[API Gateway]
+  API --> DB[(Postgres)]`}</mermaid>
+      <note x={40} y={300} color="yellow">Auth terminates at API Gateway</note>
     </frame>
   );
 }
 ```
 
-- One page per module: `pages/<slug>.tsx` or `pages/<slug>/index.tsx`. The
-  default export is the scene: one element or a fragment of top-level shapes;
-  frames are optional.
-- `export const name` must be a **string literal**; it is the page tab title.
-- `id` is the page-local public name used by `export --element`, unique within
-  its page. (`data-solidraw-id` is internal; use `id`.)
-- `ref={api}` on a shape plus `start={api}` / `end={db}` on an arrow creates a
-  real tldraw binding: the arrow follows the shapes when they move.
-- `solidraw open` stamps each page with `/** @solidraw-page-id solidraw-… */`,
-  its stable identity. Keep an existing one verbatim (changing it loses camera,
-  selection, and page order); write new pages without one.
-- `pages/_meta.ts` orders pages by **slug**; unlisted pages follow in natural
-  sort. Keep `order` a literal array: a computed one locks canvas reordering.
+- **Pages:** `pages/<slug>.tsx` or `pages/<slug>/index.tsx`, default-exporting
+  one element or a fragment (frames are optional). `export const name` must be
+  a **string literal** (the page tab title).
+- **IDs:** use `id` for the page-local name targeted by `export --element`
+  (unique per page; `data-solidraw-id` is internal).
+- **Page stamp:** `solidraw open` adds `/** @solidraw-page-id solidraw-… */`.
+  Keep existing stamps verbatim (changing them loses camera, selection, and
+  order); omit them on new pages.
+- **Page order (`pages/_meta.ts`):** list slugs in a literal `order` array
+  (a computed array locks canvas reordering); unlisted pages follow naturally.
 
   ```ts
   import type { PagesMeta } from "solidraw";
   export default { order: ["index", "about"] } satisfies PagesMeta;
   ```
 
-## Authoring decisions
+- **Canvas round-trip:** saving JSX re-renders the canvas, and canvas edits
+  write back only to **literal** prop values. Shapes whose props come from
+  signals/expressions or `<For>` / `<Show>` / `.map()` cannot be edited on the
+  canvas (edits snap back). Mix literal canvas-editable shapes and code-driven
+  Solid components freely on the same page.
+- **Bundled toolchain & assets:** SoliDraw bundles Vite, tldraw, React, and its
+  server — keep them out of the project and add no `vite.config.*`. Reference
+  editor-pasted images in `public/assets/` as `/assets/<file>` and leave those
+  files to SoliDraw.
+
+## Shapes
+
+### `<mermaid>` (prefer when it fits)
+
+Default to `<mermaid>` for flowcharts, architecture/system graphs, sequence,
+state, ER, class, and Gantt diagrams — let Pele's layout engine place nodes and
+route edges. Combine `<mermaid>` with native shapes (frames, notes, tables,
+annotations) on the same page as needed.
+
+- Takes Mermaid syntax as text children or `code`, and renders as one diagram
+  at its natural size (not resizable).
+- **Scoped CSS (`css` prop):** styles one diagram's SVG via Pele selectors and
+  `--pele-*` variables:
+
+  ```tsx
+  <mermaid css={`
+    :scope { --pele-accent: #e03131; }
+    .pele-node[data-id="api"] rect { fill: var(--pele-accent); }
+    .pele-edge path { stroke: #1971c2; }
+  `}>{`flowchart LR
+    api[API] --> db[(Database)]`}</mermaid>
+  ```
+
+  - `:scope` is the picture wrapper; `.pele` is Pele's SVG root (both set
+    `--pele-*` without `!important`).
+  - Pele measures text before CSS runs: changing `font-size`, `font-family`, or
+    `letter-spacing` can overflow boxes.
+  - Mermaid inline `style` / `classDef` overrides `css` unless you add
+    `!important`.
+  - `filter` / `box-shadow` do not bake into SVG export; document-global
+    at-rules (`@keyframes`, `@property`, `@font-face`) are ignored inside `css`
+    (define them in project CSS).
+
+### Native shapes
+
+Use native shapes when you need explicit spatial layout (wireframes, slides,
+posters, dashboards), interactivity, per-element export, or visuals Mermaid
+cannot express.
+
+| Tag | Notes |
+|-----|-------|
+| `rect`, `ellipse`, `triangle`, `diamond`, `star` | Geo shortcuts (square-cornered; there is no `r` prop) |
+| `geo` | Any other geo kind via `geo="hexagon"` etc. |
+| `text`, `note` | Labels, rich text, sticky notes |
+| `arrow` | `start` / `end` take a point, a `ref`, or `{ to: ref, …binding props }` |
+| `line` | Polyline via `points` |
+| `frame`, `group` | Containers (`frame` takes `name`) |
+| `image`, `video` | Media via `src` |
+| `bookmark`, `embed` | External URL via `url` |
+| `table` | Atomic grid (`thead`, `tbody`, `tr`, `th`, `td`); see below |
+
+- **Common props:** `x`, `y`, `rotation` (degrees), `opacity` (0–1),
+  `isLocked`, `id`, `ref`; box shapes also take `w` / `h`.
+- **Verbatim tldraw schema:** no prop aliases (`w` / `h`, `size`,
+  `arrowheadStart` / `arrowheadEnd`). Text content on `text`, geo shapes,
+  `note`, and `arrow` is JSX children or `richText` — never a `text` prop.
+- **Rich text:** inside `<text>`, `<note>`, and geo labels, use
+  `<b>`/`<strong>`, `<i>`/`<em>`, `<u>`, `<s>`/`<strike>`, `<a href>`,
+  `<code>`, and `<br>`.
+- **Text wrapping:** `<text>` auto-sizes by default and ignores `w` alone; wrap
+  at a fixed width with `<text autoSize={false} w={280}>`.
+- **Bound arrows:** assign `ref={a}` / `ref={b}` on shapes and pass
+  `start={a} end={b}` on `<arrow>` so the arrow stays bound when shapes move.
 
 ### Tables
 
-`<table>` is **one** shape: move, rotate, resize, style and delete act on the
-whole grid. Rows are `<tr>` (bare, or inside `<thead>`/`<tbody>`), cells are
-`<th>`/`<td>` and take only `colSpan`. There is no `h`; the height follows the
-wrapped rows.
+`<table>` is one atomic shape: `<tr>` (bare or inside `<thead>` / `<tbody>`),
+`<th>` / `<td>` (accepts only `colSpan`; no `rowSpan`). Omit `h` (height tracks
+wrapped rows); omit `w` for content width or set `w` to distribute columns
+proportionally.
 
 ```tsx
 <table x={40} y={40} w={420} labelColor="black" size="s">
-  <thead><tr><th>Endpoint</th><th colSpan={2}>Latency</th></tr></thead>
+  <thead><tr><th>Endpoint</th><th>Latency</th></tr></thead>
   <tr><td>Auth</td><td><text textAlign="end" color="green">12ms</text></td></tr>
   <tr><td><b>Search</b></td><td><text textAlign="end">30ms</text></td></tr>
 </table>
 ```
 
-- **Bare or explicit cells.** `<td>Auth</td>` uses the table's `labelColor` /
-  `font` / `size`; `<td><text textAlign="end" color="green">12ms</text></td>`
-  overrides them for that cell. Alignment is `"start" | "middle" | "end"`.
-- **Width.** Omit `w` to size columns to content (capped at a wrap width); set
-  `w` to share that width across columns in proportion to their content.
-  Horizontal resize on canvas writes `w`; height stays automatic.
-- **Editing.** Double-click a literal cell to edit it with tldraw's text editor.
-  A plain edit rewrites the cell's children; adding formatting upgrades a bare
-  cell to `<text richText={…} />`. An explicit `<text>` cell keeps its element:
-  a plain edit writes its children, a formatted edit writes `richText={…}` and
-  clears them. A cell produced by code (`<td>{row.name}</td>`, `<For>`) is
-  read-only on the canvas, while the table itself stays movable.
-- **No `rowSpan`, no per-cell `align`/`color`, no `h`.** Use `<text>` for cell
-  styling. `<th>` (and cells in `<thead>`) are bold with a tint of `color`.
+Bare cells inherit the table's `labelColor` / `font` / `size`; wrap cell
+content in `<text ...>` for per-cell alignment or style (`<th>` and `<thead>`
+cells are bold with a tint of `color`).
 
-### Native shapes or `<mermaid>`?
+### Style enums
 
-- **`<mermaid>`** for graphs a layout engine should place: flowcharts, sequence,
-  state, ER, class, Gantt. It renders as one diagram object at its natural
-  size and **cannot be resized**.
-- **Native shapes** when you control the layout: wireframes, slides, posters,
-  dashboards, precise custom diagrams, anything interactive, and anything you
-  want to export element by element.
-
-### Mermaid custom CSS
-
-`<mermaid css={...}>` styles one diagram. The CSS is scoped to that diagram's
-SVG, so it cannot touch tldraw's UI or sibling diagrams, and the same styles
-apply on canvas, in SVG/PNG/clipboard export, and after Convert to editable
-shapes.
-
-```tsx
-<mermaid css={`
-  :scope { --pele-accent: #e03131; }
-  .pele-node[data-id="api"] rect { fill: var(--pele-accent); }
-  .pele-edge path { stroke: #1971c2; }
-`}>{`flowchart LR
-  api[API] --> db[(Database)]`}</mermaid>
-```
-
-- `:scope` is the picture wrapper; `.pele` is Pele's SVG root. Both can set
-  `--pele-*` variables without `!important`.
-- Pele measures text before CSS runs: changing `font-size`, `font-family`, or
-  `letter-spacing` is paint-only and can overflow boxes.
-- Mermaid inline `style` / `classDef` wins over `css`; add `!important` to
-  override it.
-- `filter`, `box-shadow`, and similar effects show on canvas but are not baked
-  into SVG export.
-- `@keyframes`, `@property`, `@font-face`, and other document-global at-rules
-  cannot be scoped and are ignored inside `css`; define them in project CSS.
-- Convert to editable shapes bakes the scoped CSS into the generated native
-  shapes and drops the `css` prop from the replacement `<group>`.
-
-### Literal props or Solid abstractions?
-
-Only **literal** prop values round-trip. A shape whose props come from a signal
-or expression, or that is produced by `<For>` / `<Show>` / `.map()`, cannot be
-edited on the canvas: the edit is refused and snaps back.
-
-- Use literal props where a human will tweak the canvas.
-- Use components, loops, and signals for reusable primitives, data-driven
-  visuals, and interactive prototypes, which are edited in code.
-- Mix freely: a literal `<frame>` holding a `<Counter />` stays canvas-editable
-  while the component stays code-driven.
-
-## Shapes
-
-| Tag | tldraw shape | Notes |
-|-----|--------------|-------|
-| `rect`, `ellipse`, `triangle`, `diamond`, `star` | `geo` | Fixed geo kind |
-| `geo` | `geo` | Any other kind via `geo="hexagon"` etc. |
-| `text` | `text` | Labels and rich text |
-| `note` | `note` | Sticky note |
-| `arrow` | `arrow` | `start` / `end` take a point, a `ref`, or `{ to: ref, …binding props }` |
-| `line` | `line` | Polyline via `points` |
-| `frame` | `frame` | Titled container (`name`) |
-| `group` | `group` | Untitled container |
-| `image`, `video` | `image`, `video` | Media via `src` |
-| `bookmark`, `embed` | `bookmark`, `embed` | Via `url` |
-| `mermaid` | diagram | Source as text children or `code`; optional scoped `css` |
-| `table` (`thead` `tbody` `tr` `th` `td`) | table | One shape; see below |
-
-Every shape accepts `x`, `y`, `rotation` (degrees), `opacity` (0–1), `isLocked`,
-`id`, and `ref`; box shapes also take `w` / `h`.
-
-Props are the tldraw schema's own, verbatim: there are no aliases. `width` /
-`height` are `w` / `h`, text size is `size` (not `fontSize`), arrow heads are
-`arrowheadStart` / `arrowheadEnd`, and text content is JSX children (plain) or
-`richText` (formatted) — never a `text` prop. Labels on every text-bearing shape
-(`text`, geo + convenience tags, `note`, `arrow`) follow the same rule.
-
-- **Rich text**: inside `<text>`, `<note>`, and geo labels, use `<b>`/`<strong>`,
-  `<i>`/`<em>`, `<u>`, `<s>`/`<strike>`, `<a href>`, `<code>`, and `<br>`.
-  A plain edit on canvas rewrites the children; a formatted edit writes
-  `richText={…}` and clears them.
-- **Text sizing**: `<text>` auto-sizes to its content, and `w` alone does not
-  wrap it. To wrap at a fixed width, pass both: `<text autoSize={false} w={280}>`.
-- **Corners**: geo shapes are square-cornered; there is no `r` prop.
-
-### Style values are tldraw enums
-
-Style props are typed as `string`, so typecheck accepts anything, but an
-out-of-enum value is silently replaced by the default. Hex, `rgb()`, and CSS
-colour names all fall back. Use the nearest enum value.
+Style props are typed as `string`, so typecheck accepts any string, but
+out-of-enum values silently fall back to defaults. Hex, `rgb()`, and CSS colour
+names all fall back — pick the nearest enum value.
 
 | Prop | Valid values |
 |------|--------------|
@@ -274,26 +198,23 @@ colour names all fall back. Use the nearest enum value.
 | `dash` | `draw`, `solid`, `dashed`, `dotted`, `none` |
 | `size` | `s`, `m`, `l`, `xl` |
 | `font` | `draw`, `sans`, `serif`, `mono` |
-| `align` | `start`, `middle`, `end`, `start-legacy`, `end-legacy`, `middle-legacy` |
-| `textAlign` | `start`, `middle`, `end` |
-| `verticalAlign` | `start`, `middle`, `end` |
+| `align`, `textAlign`, `verticalAlign` | `start`, `middle`, `end` |
 | `geo` | `rectangle`, `ellipse`, `triangle`, `diamond`, `pentagon`, `hexagon`, `octagon`, `star`, `rhombus`, `rhombus-2`, `oval`, `trapezoid`, `heart`, `cloud`, `x-box`, `check-box`, `arrow-up`, `arrow-down`, `arrow-left`, `arrow-right` |
 | arrow `kind` | `arc`, `elbow` |
 | `arrowheadStart`, `arrowheadEnd` | `none`, `arrow`, `triangle`, `square`, `dot`, `diamond`, `inverted`, `bar`, `pipe` |
 
 ## Interactivity
 
-Shapes accept Solid-style pointer handlers: `onClick`, `onDblClick`,
-`onContextMenu`, `onPointerDown|Up|Move|Enter|Leave|Over|Out|Cancel`, and
-`onDragStart` / `onDrag` / `onDragEnd`. The handler receives a
-`SolidrawPointerEvent` (type import from `solidraw/jsx`) whose `x` / `y` are
-page coordinates.
+Shapes accept Solid pointer handlers (`onClick`, `onDblClick`, `onContextMenu`,
+`onPointer*`) plus `onDragStart` / `onDrag` / `onDragEnd`, receiving
+`SolidrawPointerEvent` (import type from `solidraw/jsx`) with page-space
+`x` / `y`.
 
 - `preventDefault()` on `pointerdown` suppresses tldraw's select/drag gesture;
-  on `click` / `pointerup` it cancels the gesture and restores the prior selection.
-- `stopPropagation()` stops bubbling to ancestor frames and groups only; tldraw
+  on `click` / `pointerup` it cancels the gesture and restores prior selection.
+- `stopPropagation()` stops bubbling to ancestor frames/groups only; tldraw
   still sees the event.
-- `onDrag*` reports select-tool translation, not HTML5 drag-and-drop. A drag
-  does not also fire `click`.
-- Show live drag feedback on a **different** shape: the dragged shape's own
-  `x` / `y` belong to the gesture until pointer-up.
+- `onDrag*` tracks select-tool translation (not HTML5 drag-and-drop) and does
+  not also fire `click`.
+- Render live drag feedback on a **different** shape: the dragged shape's
+  `x` / `y` belong to tldraw until pointer-up.

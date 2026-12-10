@@ -208,9 +208,23 @@ npx solidraw open
 ```bash
 npx solidraw open path/to/project
 npx solidraw open path/to/project --no-open
+npx solidraw open path/to/project --page architecture
 ```
 
-`solidraw export` renders pages or elements to image files without opening an editor window; see [Export](#export). `npm create solidraw@latest` scaffolds a new project; see [Create a project](#create-a-project). `solidraw skill` prints a self-contained manual for agents; see [Agent skill](#agent-skill).
+`solidraw export` renders pages or elements to image files without opening an editor window; see [Export](#export). `npm create solidraw@latest` scaffolds a new project; see [Create a project](#create-a-project). `solidraw upgrade [dir]` moves an existing project to the latest `solidraw` and syncs its `solid-js` range; `solidraw skill` prints a self-contained manual for agents; see [Agent skill](#agent-skill).
+
+### Global scratchpad
+
+When there is no local project, or the user asks for a scratchpad or throwaway diagram, use the one persistent project at `~/.solidraw/scratchpad`. It is a normal SoliDraw project, so its pages live at `~/.solidraw/scratchpad/pages/<slug>.tsx`.
+
+```bash
+npm create solidraw@latest -- --scratch --no-interactive --no-immediate
+(cd ~/.solidraw/scratchpad && npm install)
+npx solidraw open --scratch --page <slug>
+npx solidraw export --scratch --page <slug>
+```
+
+`--scratch` is explicit on `open`, `export`, and `upgrade`; the CLI never falls back to it when no project exists. It cannot be combined with a `[dir]`. If `~/.solidraw/scratchpad/package.json` does not exist, the command fails and asks you to run the scaffold command above; nothing is created implicitly. To wipe the scratchpad (including `node_modules`), pass `--scratch --overwrite` to `create-solidraw`.
 
 ### Flags
 
@@ -219,6 +233,8 @@ npx solidraw open path/to/project --no-open
 | `[dir]` | Project directory (default: `./.solidraw` if it is a directory, otherwise `.`) |
 | `-p, --port <port>` | Port (default `5173`). When you pass a port, SoliDraw binds that port only and exits if it is taken. |
 | `--host [host]` | Bind address. `--host` with no value listens on all interfaces, same as Vite. |
+| `--page <selector>` | Page slug, display name, or zero-based index to show first |
+| `--scratch` | Use the global scratchpad at `~/.solidraw/scratchpad`; cannot be combined with `[dir]` |
 | `--open` / `--no-open` | Open the editor in a browser (default) / start the server only |
 | `-h, --help` | Help |
 | `-v, --version` | Print the CLI version (`-V` is also accepted) |
@@ -245,6 +261,7 @@ npm create solidraw@latest                                 # asks for a director
 npm create solidraw@latest my-drawing -- --no-immediate    # scaffold, then print the next steps
 npm create solidraw@latest my-drawing -- --immediate       # scaffold, install, and start the editor
 npm create solidraw@latest . -- --overwrite --no-interactive  # scaffold into the current directory, clearing it
+npm create solidraw@latest -- --scratch --no-interactive --no-immediate  # initialize ~/.solidraw/scratchpad
 ```
 
 npm treats everything after `--` as arguments to the initializer; without it `npm` swallows the flags. `pnpm create solidraw my-drawing --immediate` and `npx create-solidraw@latest my-drawing --immediate` need no separator.
@@ -266,6 +283,7 @@ The three scripts are `dev` (`solidraw open`), `export` (`solidraw export`), and
 | Flag | Meaning |
 |------|---------|
 | `[dir]` | Target directory (default `.solidraw`) |
+| `--scratch` | Scaffold the global scratchpad at `~/.solidraw/scratchpad` (package name `solidraw-scratchpad`); cannot be combined with `[dir]` |
 | `--overwrite` / `--no-overwrite` | Directory not empty: remove its files (`.git` is kept) / exit with an error. With neither, prompts; a non-interactive run exits with an error that says to pass `--overwrite` |
 | `--immediate` / `--no-immediate` | Install dependencies and start `dev` right after scaffolding / only print the next steps (`cd <dir>`, install, dev). With neither, prompts (default No) or prints the next steps |
 | `-i, --interactive` / `--no-interactive` | Force prompts on / off (default: interactive when stdin is a TTY and `CI` is unset) |
@@ -277,6 +295,15 @@ When the directory is not empty, the overwrite prompt offers Cancel operation / 
 The `.solidraw` directory uses the private package name `solidraw-canvas`. For other directories, the package name comes from the directory name. If that is not a valid npm package name, an interactive run asks `Package name:` with a cleaned-up suggestion; a non-interactive run uses the cleaned-up name (`My Drawing` → `my-drawing`).
 
 The package manager is the one that launched the CLI, from `npm_config_user_agent` (npm, pnpm, yarn, bun, deno, …), default npm. Commands are formatted per manager: `npm run dev`, `pnpm dev`, `yarn dev`, `bun dev`, `deno task dev`.
+
+### Upgrade
+
+```bash
+npx solidraw upgrade [dir]
+npx solidraw upgrade --scratch
+```
+
+`solidraw upgrade` asks the registry (`npm view`) for the latest `solidraw` release and its `solid-js` peer range. It writes `solidraw` at `^<latest>` and, when they differ, the peer range as the project's `solid-js` range into `package.json`, keeping the dependency section each already uses, then resolves both in one install with the project's package manager (a lockfile wins over `packageManager`, then the invoking user agent, then npm). That install may update the lockfile even under CI (`pnpm install --no-frozen-lockfile`; Yarn with immutable installs off). If it fails, `package.json` and the lockfile are restored. It never edits `typescript`, `tsconfig.json`, `solidraw-env.d.ts`, or user pages. `--scratch` targets `~/.solidraw/scratchpad` and fails the same way `open --scratch` does until that scratchpad is initialized. Nothing upgrades automatically: `open` and `export` never run it.
 
 ### Project layout
 
@@ -455,6 +482,7 @@ With no selectors at all, the first page in project order is exported in full.
 |--------|---------|---------|
 | `--page <selector>` | — | Page slug, display name, or index. Repeatable |
 | `--element <selector>` | — | `<id>` or `<page-slug>#<id>`; `'<page-slug>#*'` for all top-level elements. Repeatable |
+| `--scratch` | off | Export from the global scratchpad at `~/.solidraw/scratchpad`; cannot be combined with `[dir]` or `--stop` |
 | `--split <page\|element>` | `page` | One image per page, or one per selected element |
 | `-f, --format <png\|svg>` | `png` | Output format |
 | `-o, --output <dir>` | `<os.tmpdir()>/solidraw-export/run-XXXXXX/` | Output directory, created recursively |
