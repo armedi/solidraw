@@ -10,6 +10,8 @@ export const DEFAULT_TARGET_DIR = ".solidraw";
 export type InitArgs = {
   /** Target directory exactly as typed (init trims it); undefined when omitted. */
   dir?: string;
+  /** --scratch: scaffold the fixed global scratchpad instead of a [dir]. */
+  scratch?: boolean;
   /** --overwrite / --no-overwrite; the last one wins. */
   overwrite?: boolean;
   /** --immediate / --no-immediate; the last one wins. */
@@ -32,6 +34,7 @@ Arguments:
   dir                  target directory (default: ${DEFAULT_TARGET_DIR})
 
 Options:
+  --scratch            scaffold the global scratchpad at ~/.solidraw/scratchpad
   --overwrite          empty a non-empty target directory (keeps .git) without asking
   --no-overwrite       exit with an error if the target directory is not empty
   --immediate          install dependencies and start the dev server after scaffolding
@@ -44,12 +47,14 @@ Options:
 Examples:
   npm create solidraw@latest
   npm create solidraw@latest my-drawing -- --immediate
+  npm create solidraw@latest -- --scratch --no-interactive --no-immediate
   pnpm create solidraw my-drawing --immediate
   npx create-solidraw@latest . --overwrite --no-interactive
 `;
 
 /** Every accepted tri-state spelling, by its raw argv form. */
 const TRIPLE_FLAGS = {
+  "--scratch": ["scratch", true],
   "--overwrite": ["overwrite", true],
   "--no-overwrite": ["overwrite", false],
   "--immediate": ["immediate", true],
@@ -81,6 +86,7 @@ export function parseCreateArgs(argv: readonly string[]): CreateCommand {
   const { tokens } = parseArgs({
     args: [...argv],
     options: {
+      scratch: { type: "boolean" },
       overwrite: { type: "boolean" },
       immediate: { type: "boolean" },
       interactive: { type: "boolean", short: "i" },
@@ -133,5 +139,8 @@ export function parseCreateArgs(argv: readonly string[]): CreateCommand {
     );
   }
   if (positionals.length === 1) args.dir = positionals[0];
+  if (args.scratch === true && args.dir !== undefined) {
+    throw usageError("--scratch cannot be combined with a target directory");
+  }
   return { kind: "init", args };
 }

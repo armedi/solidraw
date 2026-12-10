@@ -46,13 +46,20 @@ export default function Page() {
 
 | Command | What it does |
 |---------|--------------|
-| `solidraw open [dir]` | Start the editor dev server and open it in a browser (`--no-open`, `-p/--port`, `--host`) |
+| `solidraw open [dir]` | Start the editor dev server and open it in a browser (`--no-open`, `-p/--port`, `--host`, `--page <selector>`) |
 | `solidraw export [dir]` | Render pages or elements to PNG/SVG without opening a window. stdout is only the written file paths |
+| `solidraw upgrade [dir]` | Upgrade `solidraw` to `latest` and sync the `solid-js` peer range |
 | `solidraw skill` | Print a self-contained manual for coding agents |
 
 Run `npx solidraw <command> --help` for every flag.
 
 `open` and `export` use an explicit directory first, then `./.solidraw` if it is a directory, then `.`. Pass `.` to select the current directory explicitly.
+
+`--scratch` on `open`, `export`, or `upgrade` targets the global project at `~/.solidraw/scratchpad`; it cannot be combined with `[dir]`. Initialize it with:
+
+```bash
+npm create solidraw@latest -- --scratch --no-interactive --no-immediate
+```
 
 Export needs a Chromium. It uses `SOLIDRAW_CHROMIUM`, a Playwright browser, or a system Chrome/Edge. To install one:
 

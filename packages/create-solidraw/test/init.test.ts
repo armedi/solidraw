@@ -204,6 +204,81 @@ describe("scaffolding", () => {
   });
 });
 
+describe("--scratch", () => {
+  it("scaffolds the fixed scratchpad and names it solidraw-scratchpad", async () => {
+    const cwd = tempDir();
+    const home = tempDir();
+    captureStdout();
+
+    await runInit({ scratch: true }, { cwd, homedir: home, stdinIsTTY: false });
+
+    const root = path.join(home, ".solidraw", "scratchpad");
+    expect(listFiles(root)).toEqual([
+      ".gitignore",
+      "package.json",
+      "pages/index.tsx",
+      "solidraw-env.d.ts",
+      "tsconfig.json",
+    ]);
+    expect(readJson(path.join(root, "package.json")).name).toBe("solidraw-scratchpad");
+    expect(existsSync(path.join(cwd, ".solidraw"))).toBe(false);
+  });
+
+  it("shows the tilde path and how to install and open it", async () => {
+    const cwd = tempDir();
+    const home = tempDir();
+    const output = captureStdout();
+
+    await runInit({ scratch: true }, { cwd, homedir: home, stdinIsTTY: false, env: {} });
+
+    const text = output();
+    expect(text).toContain("cd ~/.solidraw/scratchpad");
+    expect(text).toContain("npm install");
+    expect(text).toContain("npx solidraw open --scratch");
+    expect(text).not.toContain(path.relative(cwd, path.join(home, ".solidraw", "scratchpad")));
+  });
+
+  it("follows the detected package manager for the scratchpad hints", async () => {
+    const cwd = tempDir();
+    const home = tempDir();
+    const output = captureStdout();
+
+    await runInit(
+      { scratch: true },
+      {
+        cwd,
+        homedir: home,
+        stdinIsTTY: false,
+        env: { npm_config_user_agent: "pnpm/10.33.4 npm/? node/v22.0.0 linux x64" },
+      },
+    );
+
+    expect(output()).toContain("pnpm install");
+    expect(output()).toContain("pnpm dev");
+  });
+
+  it("keeps the overwrite prompt for a non-empty scratchpad and --overwrite clears it", async () => {
+    const cwd = tempDir();
+    const home = tempDir();
+    const root = path.join(home, ".solidraw", "scratchpad");
+    mkdirSync(path.join(root, ".git"), { recursive: true });
+    writeFileSync(path.join(root, ".git/HEAD"), "ref: refs/heads/main\n");
+    writeFileSync(path.join(root, "stale.txt"), "stale");
+    captureStdout();
+
+    await expect(runInit({ scratch: true }, { cwd, homedir: home, stdinIsTTY: false })).rejects.toThrow(
+      /not empty/,
+    );
+    expect(readFileSync(path.join(root, "stale.txt"), "utf8")).toBe("stale");
+
+    await runInit({ scratch: true, overwrite: true }, { cwd, homedir: home, stdinIsTTY: false });
+
+    expect(existsSync(path.join(root, "stale.txt"))).toBe(false);
+    expect(readFileSync(path.join(root, ".git/HEAD"), "utf8")).toBe("ref: refs/heads/main\n");
+    expect(readJson(path.join(root, "package.json")).name).toBe("solidraw-scratchpad");
+  });
+});
+
 describe("existing targets", () => {
   it("refuses a non-empty directory without a flag and writes nothing", async () => {
     const cwd = tempDir();

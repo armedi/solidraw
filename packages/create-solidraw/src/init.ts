@@ -1,6 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import * as prompts from "@clack/prompts";
@@ -8,8 +9,15 @@ import { DEFAULT_TARGET_DIR, type InitArgs } from "./args.js";
 import { createSolidrawVersion } from "./manifest.js";
 
 const DEFAULT_PACKAGE_NAME = "solidraw-canvas";
+const SCRATCH_PACKAGE_NAME = "solidraw-scratchpad";
+const SCRATCH_DISPLAY_PATH = "~/.solidraw/scratchpad";
 const TEMPLATE_DIR = fileURLToPath(new URL("../template/", import.meta.url));
 const RENAME_FILES: Record<string, string> = { _gitignore: ".gitignore" };
+
+/** The fixed global scratchpad path; tests inject their own home directory. */
+export function scratchpadTargetDir(homedir: string): string {
+  return path.join(homedir, ".solidraw", "scratchpad");
+}
 
 export type ScaffoldFile = { path: string; contents: string };
 
@@ -89,8 +97,16 @@ export function mintPageId(): string {
   return `solidraw-${randomUUID().replace(/-/g, "").slice(0, 16)}`;
 }
 
-export function nextStepsMessage(cwd: string, root: string, pm: string): string {
+export function nextStepsMessage(cwd: string, root: string, pm: string, scratch = false): string {
   let message = "Done. Now run:\n";
+  if (scratch) {
+    // Never print the long relative path back to the home directory.
+    message += `\n  cd ${SCRATCH_DISPLAY_PATH}`;
+    message += `\n  ${installCommand(pm).join(" ")}`;
+    message += `\n  npx solidraw open --scratch`;
+    message += `\n\nor start it with the project script:\n  ${runCommand(pm, "dev").join(" ")}`;
+    return message;
+  }
   if (path.resolve(root) !== path.resolve(cwd)) {
     const rel = path.relative(cwd, root);
     message += `\n  cd ${rel.includes(" ") ? `"${rel}"` : rel}`;
@@ -156,6 +172,8 @@ export function writeScaffold(root: string, files: ScaffoldFile[]): void {
 export type InitContext = {
   /** Base for relative target dirs (default: process.cwd()). */
   cwd?: string;
+  /** Home directory for `--scratch` (default: os.homedir()). */
+  homedir?: string;
   /** Environment for CI/user-agent detection and for the spawned install/dev (default: process.env). */
   env?: NodeJS.ProcessEnv;
   /** Overrides process.stdin.isTTY for interactivity detection. */
@@ -164,29 +182,40 @@ export type InitContext = {
 
 export async function runInit(args: InitArgs, ctx: InitContext = {}): Promise<void> {
   const cwd = ctx.cwd ?? process.cwd();
+  const homedir = ctx.homedir ?? os.homedir();
   const env = ctx.env ?? process.env;
   const interactive = args.interactive ?? ((ctx.stdinIsTTY ?? process.stdin.isTTY) === true && !env.CI);
+  const scratch = args.scratch === true;
 
   // The intro gives the clack rail a matching top cap for `outro`; without it
   // the closing line renders without an opening one.
   prompts.intro("create-solidraw");
 
-  let targetDir = args.dir === undefined ? "" : formatTargetDir(args.dir);
-  if (targetDir === "") {
-    if (interactive) {
-      const answer = await prompts.text({
-        message: "Project directory:",
-        defaultValue: DEFAULT_TARGET_DIR,
-        placeholder: DEFAULT_TARGET_DIR,
-        validate: (value) => (!value || formatTargetDir(value).length > 0 ? undefined : "Invalid project directory"),
-      });
-      if (prompts.isCancel(answer)) cancelled();
-      targetDir = formatTargetDir(answer) || DEFAULT_TARGET_DIR;
-    } else {
-      targetDir = DEFAULT_TARGET_DIR;
+  let targetDir: string;
+  let root: string;
+  if (scratch) {
+    // One persistent whiteboard at a fixed path: no directory prompt, and no
+    // positional directory can accompany it (the parser rejects both).
+    targetDir = scratchpadTargetDir(homedir);
+    root = targetDir;
+  } else {
+    targetDir = args.dir === undefined ? "" : formatTargetDir(args.dir);
+    if (targetDir === "") {
+      if (interactive) {
+        const answer = await prompts.text({
+          message: "Project directory:",
+          defaultValue: DEFAULT_TARGET_DIR,
+          placeholder: DEFAULT_TARGET_DIR,
+          validate: (value) => (!value || formatTargetDir(value).length > 0 ? undefined : "Invalid project directory"),
+        });
+        if (prompts.isCancel(answer)) cancelled();
+        targetDir = formatTargetDir(answer) || DEFAULT_TARGET_DIR;
+      } else {
+        targetDir = DEFAULT_TARGET_DIR;
+      }
     }
+    root = path.resolve(cwd, targetDir);
   }
-  const root = path.resolve(cwd, targetDir);
 
   if (existsSync(root) && !statSync(root).isDirectory()) {
     throw new Error(`create-solidraw: ${targetDir} exists and is not a directory`);
@@ -216,25 +245,29 @@ export async function runInit(args: InitArgs, ctx: InitContext = {}): Promise<vo
     }
   }
 
-  const basename = path.basename(root);
-  const candidate = basename === DEFAULT_TARGET_DIR ? DEFAULT_PACKAGE_NAME : basename;
   let packageName: string;
-  if (isValidPackageName(candidate)) {
-    packageName = candidate;
+  if (scratch) {
+    packageName = SCRATCH_PACKAGE_NAME;
   } else {
-    const suggestedName = toValidPackageName(candidate);
-    const suggested = isValidPackageName(suggestedName) ? suggestedName : DEFAULT_PACKAGE_NAME;
-    if (interactive) {
-      const answer = await prompts.text({
-        message: "Package name:",
-        defaultValue: suggested,
-        placeholder: suggested,
-        validate: (value) => (!value || isValidPackageName(value) ? undefined : "Invalid package.json name"),
-      });
-      if (prompts.isCancel(answer)) cancelled();
-      packageName = answer || suggested;
+    const basename = path.basename(root);
+    const candidate = basename === DEFAULT_TARGET_DIR ? DEFAULT_PACKAGE_NAME : basename;
+    if (isValidPackageName(candidate)) {
+      packageName = candidate;
     } else {
-      packageName = suggested;
+      const suggestedName = toValidPackageName(candidate);
+      const suggested = isValidPackageName(suggestedName) ? suggestedName : DEFAULT_PACKAGE_NAME;
+      if (interactive) {
+        const answer = await prompts.text({
+          message: "Package name:",
+          defaultValue: suggested,
+          placeholder: suggested,
+          validate: (value) => (!value || isValidPackageName(value) ? undefined : "Invalid package.json name"),
+        });
+        if (prompts.isCancel(answer)) cancelled();
+        packageName = answer || suggested;
+      } else {
+        packageName = suggested;
+      }
     }
   }
 
@@ -264,7 +297,7 @@ export async function runInit(args: InitArgs, ctx: InitContext = {}): Promise<vo
     });
 
   if (!immediate) {
-    prompts.outro(nextStepsMessage(cwd, root, pm));
+    prompts.outro(nextStepsMessage(cwd, root, pm, scratch));
     return;
   }
 

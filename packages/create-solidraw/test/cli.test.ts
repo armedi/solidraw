@@ -66,6 +66,7 @@ describe("runCli output", () => {
     await expect(h.run(["my-app", "--no-interactive", "--no-immediate"])).resolves.toBe(0);
     expect(h.init).toHaveBeenCalledWith({
       dir: "my-app",
+      scratch: undefined,
       overwrite: undefined,
       immediate: false,
       interactive: false,

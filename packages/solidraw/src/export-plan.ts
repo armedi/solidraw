@@ -88,7 +88,8 @@ export function parseElementSelector(raw: string): ElementSelector {
   return { raw, pageSlug, elementId };
 }
 
-function resolvePageSelector(raw: string, pages: PageInfo[]): PageInfo {
+/** Rule 2: resolve one page by exact slug, then exact display name, then zero-based index. */
+export function resolvePageSelector(raw: string, pages: PageInfo[]): PageInfo {
   const slugMatch = pages.find((page) => page.slug === raw);
   if (slugMatch) return slugMatch;
 

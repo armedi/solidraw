@@ -1,6 +1,7 @@
 import { statSync } from "node:fs";
 import path from "node:path";
 import { Command, InvalidArgumentError, Option } from "commander";
+import { scratchpadDir } from "./scratch.js";
 
 const CANVAS_DIR = ".solidraw";
 const PROJECT_DIR_HELP = `project directory (default: ./${CANVAS_DIR} if it is a directory, otherwise .)`;
@@ -21,11 +22,17 @@ export type OpenArgs = {
   /** `true` means all interfaces (Vite's bare `--host`). */
   host?: HostFlag;
   open: boolean;
+  /** True when the target is the global scratchpad, not a project directory. */
+  scratch: boolean;
+  /** Page slug, display name, or zero-based index to show first. */
+  page?: string;
 };
 
 export type ExportArgs = {
   command: "export";
   dir: string;
+  /** True when the target is the global scratchpad, not a project directory. */
+  scratch: boolean;
   /** Raw `--page` values, in argv order. */
   pages: string[];
   /** Raw `--element` values, in argv order. */
@@ -45,15 +52,24 @@ export type ExportArgs = {
 /** `solidraw export --stop`: stop the shared daemon, no job involved. */
 export type ExportStopArgs = { command: "export-stop" };
 
+/** `solidraw upgrade`: refresh the CLI (and its solid-js peer) in a project. */
+export type UpgradeArgs = {
+  command: "upgrade";
+  dir: string;
+  /** True when the target is the global scratchpad, not a project directory. */
+  scratch: boolean;
+};
+
 /** `solidraw skill`: print the bundled agent manual. */
 export type SkillArgs = { command: "skill" };
 
-export type CliArgs = OpenArgs | ExportArgs | ExportStopArgs | SkillArgs;
+export type CliArgs = OpenArgs | ExportArgs | ExportStopArgs | UpgradeArgs | SkillArgs;
 
 /** Where a command's work happens. A handler runs only for its own command. */
 export type CliHandlers = {
   open(args: OpenArgs): void | Promise<void>;
   export(args: ExportArgs | ExportStopArgs): void | Promise<void>;
+  upgrade(args: UpgradeArgs): void | Promise<void>;
   skill(): void | Promise<void>;
 };
 
@@ -67,10 +83,15 @@ rules, and scene authoring guidance that --help leaves out.`;
 const EXAMPLES = `Examples:
   npx solidraw open
   npx solidraw open ./my-app --port 3000 --no-open
+  npx solidraw open --page architecture
+  npx solidraw open --scratch
   npx solidraw export
   npx solidraw export --page home --page about
+  npx solidraw export --scratch --page architecture
   npx solidraw export --element home#header --element about#footer
   npx solidraw export --element 'home#*' --split element -f svg
+  npx solidraw upgrade
+  npx solidraw upgrade --scratch
   npx solidraw skill`;
 
 /** Documented in help as `-v, --version`; `-V` stays accepted as an alias. */
@@ -162,6 +183,8 @@ type OpenOptions = {
   port?: number;
   host?: string | true;
   open?: boolean;
+  page?: string;
+  scratch?: boolean;
 };
 
 function toOpenArgs(dir: string | undefined, options: OpenOptions): OpenArgs {
@@ -169,7 +192,16 @@ function toOpenArgs(dir: string | undefined, options: OpenOptions): OpenArgs {
   // bare flag, so keep that meaning. `--open` has no default so that its help
   // line stays readable; omitted means true.
   const host = options.host === "" ? true : options.host;
-  return { command: "open", dir: projectDir(dir), port: options.port, host, open: options.open ?? true };
+  const scratch = options.scratch === true;
+  return {
+    command: "open",
+    dir: scratch ? scratchpadDir() : projectDir(dir),
+    port: options.port,
+    host,
+    open: options.open ?? true,
+    scratch,
+    page: options.page,
+  };
 }
 
 type ExportOptions = {
@@ -185,12 +217,15 @@ type ExportOptions = {
   dark?: boolean;
   daemon?: boolean;
   stop?: boolean;
+  scratch?: boolean;
 };
 
 function toExportArgs(dir: string | undefined, options: ExportOptions): ExportArgs {
+  const scratch = options.scratch === true;
   return {
     command: "export",
-    dir: projectDir(dir),
+    dir: scratch ? scratchpadDir() : projectDir(dir),
+    scratch,
     pages: options.page ?? [],
     elements: options.element ?? [],
     split: options.split,
@@ -203,6 +238,13 @@ function toExportArgs(dir: string | undefined, options: ExportOptions): ExportAr
     dark: options.dark === true,
     daemon: options.daemon ?? true,
   };
+}
+
+type UpgradeOptions = { scratch?: boolean };
+
+function toUpgradeArgs(dir: string | undefined, options: UpgradeOptions): UpgradeArgs {
+  const scratch = options.scratch === true;
+  return { command: "upgrade", dir: scratch ? scratchpadDir() : projectDir(dir), scratch };
 }
 
 /** Options the user actually passed, as their canonical long flags. */
@@ -251,10 +293,17 @@ export function buildProgram(version: string, handlers: CliHandlers, configure?:
     .argument("[dir]", PROJECT_DIR_HELP)
     .option("-p, --port <port>", "port to listen on (default: 5173); when set, that port is required", parsePort)
     .option("--host [host]", "bind address; no value listens on all interfaces")
+    .option("--page <selector>", "page slug, display name, or zero-based index to show first", flagValue("--page"))
+    .option("--scratch", "open the global scratchpad at ~/.solidraw/scratchpad")
     .option("--open", "open the editor in a browser (default)")
     .option("--no-open", "start the server without opening a browser")
     .addHelpText("after", `\n${AGENT_NUDGE}\n`)
-    .action((dir: string | undefined, options: OpenOptions) => handlers.open(toOpenArgs(dir, options)));
+    .action((dir: string | undefined, options: OpenOptions, command: Command) => {
+      if (options.scratch === true && dir !== undefined) {
+        command.error(`error: --scratch cannot be combined with a project directory (got ${JSON.stringify(dir)})`);
+      }
+      return handlers.open(toOpenArgs(dir, options));
+    });
 
   program
     .command("export")
@@ -278,6 +327,7 @@ export function buildProgram(version: string, handlers: CliHandlers, configure?:
     .option("--padding <px>", "content padding in pixels", parsePadding, 32)
     .option("--scale <factor>", "PNG resolution multiplier; PNG output only", parseScale, 1)
     .option("-d, --dark", "dark theme export")
+    .option("--scratch", "export from the global scratchpad at ~/.solidraw/scratchpad")
     .option("--no-daemon", "run the export in this process instead of the shared daemon")
     .option("--stop", "stop the shared export daemon for this install and exit")
     .addHelpText("after", `\n${AGENT_NUDGE}\n`)
@@ -294,10 +344,26 @@ export function buildProgram(version: string, handlers: CliHandlers, configure?:
         }
         return handlers.export({ command: "export-stop" });
       }
+      if (options.scratch === true && dir !== undefined) {
+        command.error(`error: --scratch cannot be combined with a project directory (got ${JSON.stringify(dir)})`);
+      }
       if (command.getOptionValueSource("scale") === "cli" && options.format === "svg") {
         command.error("error: --scale applies to PNG output only");
       }
       return handlers.export(toExportArgs(dir, options));
+    });
+
+  program
+    .command("upgrade")
+    .description("Upgrade solidraw to the latest release in a project")
+    .argument("[dir]", PROJECT_DIR_HELP)
+    .option("--scratch", "upgrade the global scratchpad at ~/.solidraw/scratchpad")
+    .addHelpText("after", `\n${AGENT_NUDGE}\n`)
+    .action((dir: string | undefined, options: UpgradeOptions, command: Command) => {
+      if (options.scratch === true && dir !== undefined) {
+        command.error(`error: --scratch cannot be combined with a project directory (got ${JSON.stringify(dir)})`);
+      }
+      return handlers.upgrade(toUpgradeArgs(dir, options));
     });
 
   program

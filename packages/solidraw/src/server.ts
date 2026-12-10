@@ -2,8 +2,10 @@ import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { createServer, type InlineConfig, type ViteDevServer } from "vite";
-import solidraw from "vite-plugin-solidraw";
+import solidraw, { listExportPages } from "vite-plugin-solidraw";
+import { ExportSelectionError, resolvePageSelector, type PageInfo } from "./export-plan.js";
 import { projectSolidPlugin, resolveProjectSolid } from "./project-solid.js";
+import { assertScratchpadInitialized } from "./scratch.js";
 
 /**
  * Vite's dep cache stays out of the project so `node_modules` is not filled with editor packages.
@@ -50,27 +52,47 @@ export type StartOptions = {
   port?: number;
   host?: string | true;
   open?: boolean;
+  /** Page selector shown first; resolved with the export command's semantics. */
+  page?: string;
+  /** The target is the global scratchpad; fail fast when it was never initialized. */
+  scratch?: boolean;
 };
 
 export async function startServer(options: StartOptions): Promise<ViteDevServer> {
   const root = path.resolve(options.dir);
+  if (options.scratch === true) assertScratchpadInitialized(root);
+
+  // Resolve the page before Vite exists: a bad selector must fail fast with the
+  // same message `export --page` uses, not after a server has been started.
+  let resolvedPage: PageInfo | undefined;
+  if (options.page !== undefined) {
+    const pages: PageInfo[] = listExportPages(root).map((page, index) => ({ ...page, index }));
+    if (pages.length === 0) throw new ExportSelectionError("no-pages", "no pages found in the project");
+    resolvedPage = resolvePageSelector(options.page, pages);
+  }
+
   const base = projectServerBase(root);
   const port = options.port ?? 5173;
+  const pageUrl = resolvedPage === undefined ? undefined : `/?page=${encodeURIComponent(resolvedPage.slug)}`;
   const inline: InlineConfig = {
     ...base.inline,
-    plugins: [projectSolidPlugin(root), solidraw()],
+    plugins: [projectSolidPlugin(root), solidraw({ initialPage: resolvedPage?.modulePath })],
     server: {
       ...base.inline.server,
       port,
       strictPort: options.port !== undefined,
       host: options.host,
-      open: options.open ?? false,
+      open: options.open === true && pageUrl !== undefined ? pageUrl : (options.open ?? false),
     },
   };
   const server = await createServer(inline);
   await server.listen();
   server.printUrls();
   server.config.logger.info(`  solid-js  ${base.solidDir}`);
+  if (resolvedPage !== undefined) {
+    const where = pageUrl === undefined ? "" : ` at ${pageUrl}`;
+    server.config.logger.info(`  solidraw  page ${JSON.stringify(resolvedPage.name)} (${resolvedPage.slug})${where}`);
+  }
   server.bindCLIShortcuts({ print: true });
   return server;
 }

@@ -16,7 +16,13 @@ function failure(argv: string[]): CliError {
   throw new Error(`${JSON.stringify(argv)} should have failed`);
 }
 
-const allUnset = { dir: undefined, overwrite: undefined, immediate: undefined, interactive: undefined };
+const allUnset = {
+  dir: undefined,
+  scratch: undefined,
+  overwrite: undefined,
+  immediate: undefined,
+  interactive: undefined,
+};
 
 describe("help and version", () => {
   it("resolves --help and -h to help", () => {
@@ -108,19 +114,45 @@ describe("init arguments", () => {
   it("keeps omitted flags undefined while others are set", () => {
     expect(parseCreateArgs(["my-app", "--overwrite"])).toEqual({
       kind: "init",
-      args: { dir: "my-app", overwrite: true, immediate: undefined, interactive: undefined },
+      args: { dir: "my-app", scratch: undefined, overwrite: true, immediate: undefined, interactive: undefined },
     });
     expect(parseCreateArgs(["--immediate", "my-app"])).toEqual({
       kind: "init",
-      args: { dir: "my-app", overwrite: undefined, immediate: true, interactive: undefined },
+      args: { dir: "my-app", scratch: undefined, overwrite: undefined, immediate: true, interactive: undefined },
     });
   });
 
   it("combines flags in any order", () => {
     expect(parseCreateArgs(["--overwrite", "my-app", "--no-immediate", "-i"])).toEqual({
       kind: "init",
-      args: { dir: "my-app", overwrite: true, immediate: false, interactive: true },
+      args: { dir: "my-app", scratch: undefined, overwrite: true, immediate: false, interactive: true },
     });
+  });
+
+  it("parses --scratch as a boolean target selector", () => {
+    expect(parseCreateArgs(["--scratch"])).toEqual({
+      kind: "init",
+      args: { ...allUnset, scratch: true },
+    });
+    expect(parseCreateArgs(["--scratch", "--no-interactive", "--overwrite"])).toEqual({
+      kind: "init",
+      args: { ...allUnset, scratch: true, overwrite: true, interactive: false },
+    });
+    // A word after `--` is still a positional, even when it looks like the flag.
+    expect(parseCreateArgs(["--", "--scratch"])).toEqual({
+      kind: "init",
+      args: { ...allUnset, dir: "--scratch" },
+    });
+  });
+
+  it("rejects --scratch together with a target directory", () => {
+    for (const argv of [
+      ["--scratch", "my-app"],
+      ["my-app", "--scratch"],
+      ["--scratch", "."],
+    ]) {
+      expect(failure(argv).message).toContain("--scratch cannot be combined with a target directory");
+    }
   });
 });
 

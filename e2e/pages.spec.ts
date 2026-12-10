@@ -45,6 +45,54 @@ test("discovers pages in natural sort and switches scenes", async ({ page }) => 
   expect(loads.count).toBe(1);
 });
 
+test("?page= selects a page by slug, display name, or module path", async ({ page }) => {
+  const waitReady = async () => {
+    await page.waitForFunction(
+      () => {
+        const ed = (window as any).__solidrawEditor;
+        return ed && ed.getPages().length > 0;
+      },
+      { timeout: 45_000 },
+    );
+  };
+  const currentName = () => page.evaluate(() => (window as any).__solidrawEditor.getCurrentPage().name);
+
+  await page.goto("/?page=welcome");
+  await waitReady();
+  await page.waitForFunction(() => (window as any).__solidrawEditor.getCurrentPage().name === "Welcome Board", {
+    timeout: 45_000,
+  });
+
+  await page.goto("/?page=Diagrams");
+  await waitReady();
+  await page.waitForFunction(() => (window as any).__solidrawEditor.getCurrentPage().name === "Diagrams", {
+    timeout: 45_000,
+  });
+
+  await page.goto("/?page=pages/welcome.tsx");
+  await waitReady();
+  await page.waitForFunction(() => (window as any).__solidrawEditor.getCurrentPage().name === "Welcome Board", {
+    timeout: 45_000,
+  });
+  expect(await currentName()).toBe("Welcome Board");
+});
+
+test("switching pages keeps an explicit ?page= URL in step", async ({ page }) => {
+  await page.goto("/?page=welcome");
+  await page.waitForFunction(() => (window as any).__solidrawEditor?.getCurrentPage().name === "Welcome Board", {
+    timeout: 45_000,
+  });
+
+  await selectPageFromMenu(page, "Diagrams");
+  await expect.poll(() => new URL(page.url()).searchParams.get("page")).toBe("diagrams");
+
+  await page.reload();
+  await page.waitForFunction(() => (window as any).__solidrawEditor?.getCurrentPage().name === "Diagrams", {
+    timeout: 45_000,
+  });
+  expect(new URL(page.url()).searchParams.get("page")).toBe("diagrams");
+});
+
 test("canvas drag on welcome page writes to pages/welcome.tsx", async ({ page }) => {
   await openEditor(page, { pageName: "Welcome Board" });
   const before = read(WELCOME);

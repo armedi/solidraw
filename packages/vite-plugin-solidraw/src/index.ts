@@ -35,6 +35,11 @@ export type SolidrawOptions = {
    * `export` serves a read-only export surface and never writes to the project.
    */
   mode?: "editor" | "export";
+  /**
+   * Root-relative `modulePath` of the page the editor boots into. `solidraw
+   * open --page` passes this so `--no-open` visitors of `/` still land there.
+   */
+  initialPage?: string;
 };
 
 const RENDERER_ID = "vite-plugin-solidraw/renderer";
@@ -311,6 +316,7 @@ mountSolidraw(document.getElementById("solidraw-root"), {
   hot: import.meta.hot,
   pages,
   pagesOrderLocked,
+  initialPage: ${JSON.stringify(options.initialPage)},
   loadPageModule: (modulePath, t) => import(/* @vite-ignore */ pageUrl(modulePath) + (t ? "?t=" + t : "")),
 });
 

@@ -189,6 +189,19 @@ describe("interactive prompts", () => {
     expect(confirm).not.toHaveBeenCalled();
     expect(readJson(path.join(cwd, "taken", "package.json")).name).toBe("taken");
   });
+  it("skips the directory and package-name prompts for --scratch but still offers install", async () => {
+    const home = mkdtempSync(path.join(tmpdir(), "create-solidraw-home-"));
+    captureStdout();
+
+    await runInit({ scratch: true, interactive: true }, { cwd, homedir: home, env: {} });
+
+    expect(text).not.toHaveBeenCalled();
+    expect(confirm).toHaveBeenCalledWith(
+      expect.objectContaining({ message: "Install with npm and start now?", initialValue: false }),
+    );
+    expect(readJson(path.join(home, ".solidraw", "scratchpad", "package.json")).name).toBe("solidraw-scratchpad");
+    rmSync(home, { recursive: true, force: true });
+  });
 });
 
 describe("interactivity detection", () => {

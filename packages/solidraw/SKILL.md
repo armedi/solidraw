@@ -32,6 +32,29 @@ npm create solidraw@latest <dir> -- --no-interactive --no-immediate
 - A non-empty target is an error. `--overwrite` empties it (keeping `.git`);
   pass it only when the user wants that directory wiped.
 
+### Global scratchpad (no local project)
+
+Use `~/.solidraw/scratchpad` when there is no local SoliDraw project, or when
+the user asks for a scratchpad or a throwaway diagram. It is one persistent
+whiteboard, not a temporary directory per request.
+
+```bash
+npm create solidraw@latest -- --scratch --no-interactive --no-immediate
+```
+
+- These are `create-solidraw` flags, not `solidraw` flags. If
+  `~/.solidraw/scratchpad/package.json` is missing, it is not initialized:
+  run the command above, then install dependencies in
+  `~/.solidraw/scratchpad`.
+- Add a dedicated page, e.g.
+  `~/.solidraw/scratchpad/pages/<slug>.tsx`, rather than overwriting an
+  unrelated existing page. Stale or broken pages are left alone.
+- Typecheck at the scratchpad root. Export with
+  `npx solidraw export --scratch --page <slug>`, and open the editor with
+  `npx solidraw open --scratch --page <slug>`.
+- To reset everything only when the user asks, pass `--overwrite` to the
+  scaffold command; it also replaces `node_modules`.
+
 ### 2. Typecheck
 
 Run `npx tsc --noEmit` (the scaffold's `typecheck` script). An unknown tag fails
@@ -58,6 +81,7 @@ To export part of a scene:
 npx solidraw export --page architecture               # whole page
 npx solidraw export --element architecture#api-box    # one element
 npx solidraw export --element 'architecture#*' --split element   # each top-level element
+npx solidraw export --scratch --page architecture     # scratchpad page
 ```
 
 - Qualify elements as `<slug>#<id>`: a bare `--element <id>` searches only the
@@ -69,7 +93,16 @@ npx solidraw export --element 'architecture#*' --split element   # each top-leve
 ### Interactive editor (only when asked)
 
 `npx solidraw open [dir]` is a foreground dev server that never exits. Start it
-in the background, and only when the user asks for the editor.
+in the background, and only when the user asks for the editor. Add
+`--page <selector>` (slug, display name, or zero-based index) to land on a page;
+`npx solidraw open --scratch --page <slug>` opens a scratchpad page.
+
+### Upgrade
+
+`npx solidraw upgrade [dir]` moves a project to the latest `solidraw` release,
+then matches its `solid-js` range to the new CLI's peer range. Use
+`npx solidraw upgrade --scratch` for the global scratchpad. Upgrades are
+explicit: `open` and `export` never upgrade anything.
 
 ## Project layout
 

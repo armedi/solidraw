@@ -24,6 +24,7 @@ import {
 } from "./export-engine.js";
 import { exportJobFromArgs } from "./export-job.js";
 import { startExportServer } from "./export-server.js";
+import { assertScratchpadInitialized } from "./scratch.js";
 import { onShutdown, signalReceived } from "./signals.js";
 
 function messageOf(error: unknown): string {
@@ -84,6 +85,7 @@ class Lifecycle {
 }
 
 export async function runExport(args: ExportArgs): Promise<void> {
+  if (args.scratch) assertScratchpadInitialized(args.dir);
   const job = exportJobFromArgs(args);
   const lifecycle = new Lifecycle();
   const controller = new AbortController();
