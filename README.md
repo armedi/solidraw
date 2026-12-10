@@ -303,7 +303,7 @@ npx solidraw upgrade [dir]
 npx solidraw upgrade --scratch
 ```
 
-`solidraw upgrade` asks the registry (`npm view`) for the latest `solidraw` release and its `solid-js` peer range. It writes `solidraw` at `^<latest>` and, when they differ, the peer range as the project's `solid-js` range into `package.json`, keeping the dependency section each already uses, then resolves both in one install with the project's package manager (a lockfile wins over `packageManager`, then the invoking user agent, then npm). If that install fails, `package.json` is restored. It never edits `typescript`, `tsconfig.json`, `solidraw-env.d.ts`, or user pages. `--scratch` targets `~/.solidraw/scratchpad` and fails the same way `open --scratch` does until that scratchpad is initialized. Nothing upgrades automatically: `open` and `export` never run it.
+`solidraw upgrade` asks the registry (`npm view`) for the latest `solidraw` release and its `solid-js` peer range. It writes `solidraw` at `^<latest>` and, when they differ, the peer range as the project's `solid-js` range into `package.json`, keeping the dependency section each already uses, then resolves both in one install with the project's package manager (a lockfile wins over `packageManager`, then the invoking user agent, then npm). That install may update the lockfile even under CI (`pnpm install --no-frozen-lockfile`; Yarn with immutable installs off). If it fails, `package.json` and the lockfile are restored. It never edits `typescript`, `tsconfig.json`, `solidraw-env.d.ts`, or user pages. `--scratch` targets `~/.solidraw/scratchpad` and fails the same way `open --scratch` does until that scratchpad is initialized. Nothing upgrades automatically: `open` and `export` never run it.
 
 ### Project layout
 

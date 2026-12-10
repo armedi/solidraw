@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -102,9 +102,16 @@ describe("dependency sections and install commands", () => {
   });
 
   it("installs with each package manager and puts no version range on the command line", () => {
-    for (const pm of ["npm", "pnpm", "yarn", "bun"] as const) {
-      expect(installCommand(pm)).toEqual({ command: pm, args: ["install"] });
-    }
+    const env = { CI: "true" };
+    expect(installCommand("npm", env)).toEqual({ command: "npm", args: ["install"], env });
+    expect(installCommand("bun", env)).toEqual({ command: "bun", args: ["install"], env });
+    expect(installCommand("pnpm", env)).toEqual({ command: "pnpm", args: ["install", "--no-frozen-lockfile"], env });
+    expect(installCommand("yarn", env)).toEqual({
+      command: "yarn",
+      args: ["install"],
+      env: { CI: "true", YARN_ENABLE_IMMUTABLE_INSTALLS: "false" },
+    });
+    expect(env).toEqual({ CI: "true" });
   });
 });
 
@@ -217,7 +224,7 @@ describe("runUpgrade", () => {
 
     await runUpgrade(upgradeArgs(dir), { runner, lookup, env, log: () => {} });
 
-    expect(calls).toEqual([["pnpm", "install"]]);
+    expect(calls).toEqual([["pnpm", "install", "--no-frozen-lockfile"]]);
     expect(seenEnv).toBe(env);
     expect(lookupEnv).toBe(env);
   });
@@ -232,6 +239,37 @@ describe("runUpgrade", () => {
     );
     expect(calls).toHaveLength(1);
     expect(readFileSync(path.join(dir, "package.json"), "utf8")).toBe(before);
+  });
+
+  it("restores the lockfile too when the install writes it and then fails", async () => {
+    const dir = makeProject({ name: "app" }, { "package-lock.json": '{"lockfileVersion":3}\n' });
+    const runner: UpgradeRunner = (_command, _args, opts) => {
+      // npm writes the lockfile, then a lifecycle script fails.
+      writeFileSync(path.join(opts.cwd, "package-lock.json"), '{"upgraded":true}\n');
+      writeFileSync(path.join(opts.cwd, "yarn.lock"), "stray\n");
+      return { status: 1 };
+    };
+
+    await expect(runUpgrade(upgradeArgs(dir), { runner, lookup: release(), env: {}, log: () => {} })).rejects.toThrow(
+      /exited with code 1/,
+    );
+    expect(readFileSync(path.join(dir, "package-lock.json"), "utf8")).toBe('{"lockfileVersion":3}\n');
+    expect(existsSync(path.join(dir, "yarn.lock"))).toBe(false);
+  });
+
+  it("lets yarn update its lockfile under CI without changing the caller's environment", async () => {
+    const dir = makeProject({ name: "app" }, { "yarn.lock": "" });
+    let seenEnv: NodeJS.ProcessEnv | undefined;
+    const runner: UpgradeRunner = (_command, _args, opts) => {
+      seenEnv = opts.env;
+      return { status: 0 };
+    };
+    const env = { CI: "true" };
+
+    await runUpgrade(upgradeArgs(dir), { runner, lookup: release(), env, log: () => {} });
+
+    expect(seenEnv).toEqual({ CI: "true", YARN_ENABLE_IMMUTABLE_INSTALLS: "false" });
+    expect(env).toEqual({ CI: "true" });
   });
 
   it("reports a runner that throws and restores package.json", async () => {

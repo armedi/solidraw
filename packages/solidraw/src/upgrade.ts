@@ -9,7 +9,7 @@
  * the dependency sections without touching a registry.
  */
 import { spawnSync } from "node:child_process";
-import { readFileSync, statSync, writeFileSync } from "node:fs";
+import { readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import type { UpgradeArgs } from "./args.js";
 import { assertScratchpadInitialized, scratchpadDir } from "./scratch.js";
@@ -128,9 +128,25 @@ export function declaredSection(pkg: PackageJson, name: string): DependencySecti
   return undefined;
 }
 
-/** The package-manager command that installs what package.json declares. */
-export function installCommand(pm: PackageManager): { command: string; args: string[] } {
-  return { command: pm, args: ["install"] };
+/**
+ * The package-manager command that installs what package.json declares and
+ * may rewrite the lockfile to match. pnpm freezes the lockfile under CI by
+ * default, and Yarn Berry makes installs immutable there; this command exists
+ * to change dependency ranges, so both are told to update it. Yarn's switch is
+ * an environment variable because Yarn 1 does not know `--no-immutable`.
+ */
+export function installCommand(
+  pm: PackageManager,
+  env: NodeJS.ProcessEnv,
+): { command: string; args: string[]; env: NodeJS.ProcessEnv } {
+  switch (pm) {
+    case "pnpm":
+      return { command: pm, args: ["install", "--no-frozen-lockfile"], env };
+    case "yarn":
+      return { command: pm, args: ["install"], env: { ...env, YARN_ENABLE_IMMUTABLE_INSTALLS: "false" } };
+    default:
+      return { command: pm, args: ["install"], env };
+  }
 }
 
 async function runCommand(
@@ -303,14 +319,25 @@ export async function runUpgrade(args: UpgradeArgs, ctx: UpgradeContext = {}): P
     log(`solidraw: ${sectionLabel(solidSection)} solid-js@${peer}`);
   }
 
+  // The install may write a lockfile before a later step (a lifecycle script)
+  // fails; keep each one's bytes so a failure can put both files back together.
+  const lockfiles = LOCKFILES.map(([file]) => {
+    const lockPath = path.join(targetDir, file);
+    return { lockPath, before: isFile(lockPath) ? readFileSync(lockPath) : undefined };
+  });
+
   writeFileSync(manifestPath, formatLike(original, pkg));
-  const { command, args: installArgs } = installCommand(pm);
+  const install = installCommand(pm, env);
   try {
-    await runCommand(runner, command, installArgs, options);
+    await runCommand(runner, install.command, install.args, { ...options, env: install.env });
   } catch (error) {
     // Leave the project as it was: a failed install must not strand a
-    // package.json that names versions nothing installed.
+    // package.json, or a lockfile, that names versions nothing installed.
     writeFileSync(manifestPath, original);
+    for (const { lockPath, before } of lockfiles) {
+      if (before !== undefined) writeFileSync(lockPath, before);
+      else rmSync(lockPath, { force: true });
+    }
     throw error;
   }
 
