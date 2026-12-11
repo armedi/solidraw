@@ -113,7 +113,7 @@ describePack("packed create-solidraw", () => {
     expect(scaffolded.name).toBe("scaffold-check");
     expect(scaffolded.dependencies["solid-js"]).toBe("^2.0.3");
     expect(scaffolded.devDependencies.solidraw).toBe(`^${version}`);
-    expect(scaffolded.devDependencies.typescript).toBe("^5.9.3");
+    expect(scaffolded.devDependencies.typescript).toBe("^7.0.2");
     expect(readFileSync(path.join(target, "pages/index.tsx"), "utf8")).toMatch(
       /^\/\*\* @solidraw-page-id solidraw-[0-9a-f]{16} \*\/\n/,
     );

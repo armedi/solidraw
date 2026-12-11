@@ -5,8 +5,16 @@
  * TypeScript checker, so this fails when the .d.ts drifts in either direction.
  */
 import { fileURLToPath } from "node:url";
-import { describe, expect, test } from "vitest";
-import ts from "typescript";
+import { afterAll, describe, expect, test } from "vitest";
+import { API, type Type } from "typescript/unstable/sync";
+import {
+  isIdentifier,
+  isInterfaceDeclaration,
+  isModuleBlock,
+  isModuleDeclaration,
+  isTypeAliasDeclaration,
+} from "typescript/unstable/ast/is";
+import type { InterfaceDeclaration } from "typescript/unstable/ast";
 import {
   arrowBindingProps,
   arrowShapeProps,
@@ -24,47 +32,64 @@ import {
   videoShapeProps,
 } from "@tldraw/tlschema";
 
+const parityConfigPath = fileURLToPath(new URL("../tsconfig.parity.json", import.meta.url));
 const jsxPath = fileURLToPath(new URL("../jsx.d.ts", import.meta.url));
 
 type Checker = {
-  typeAlias(name: string): ts.Type | undefined;
-  typeOfTag(tag: string): ts.Type | undefined;
-  keys(type: ts.Type): string[];
+  typeAlias(name: string): Type | undefined;
+  typeOfTag(tag: string): Type | undefined;
+  keys(type: Type): string[];
+  close(): void;
 };
 
 function loadChecker(): Checker {
-  const program = ts.createProgram([jsxPath], {
-    target: ts.ScriptTarget.ES2022,
-    module: ts.ModuleKind.ESNext,
-    moduleResolution: ts.ModuleResolutionKind.Bundler,
-    strict: true,
-    skipLibCheck: true,
-    noEmit: true,
-    jsx: ts.JsxEmit.ReactJSX,
-  });
-  const checker = program.getTypeChecker();
-  const source = program.getSourceFile(jsxPath);
-  if (!source) throw new Error(`Cannot read ${jsxPath}`);
+  const api = new API();
+  const snapshot = api.updateSnapshot({ openProjects: [parityConfigPath] });
+  const project = snapshot.getProject(parityConfigPath);
+  if (!project) {
+    snapshot.dispose();
+    api.close();
+    throw new Error(`Cannot load project ${parityConfigPath}`);
+  }
+  const checker = project.checker;
+  const source = project.program.getSourceFile(jsxPath);
+  if (!source) {
+    snapshot.dispose();
+    api.close();
+    throw new Error(`Cannot read ${jsxPath}`);
+  }
 
-  let jsxNamespace: ts.ModuleDeclaration | undefined;
+  let jsxNamespace;
   for (const statement of source.statements) {
-    if (ts.isModuleDeclaration(statement) && ts.isIdentifier(statement.name) && statement.name.text === "JSX") {
+    if (isModuleDeclaration(statement) && isIdentifier(statement.name) && statement.name.text === "JSX") {
       jsxNamespace = statement;
       break;
     }
   }
-  const intrinsicDecl = jsxNamespace?.body && ts.isModuleBlock(jsxNamespace.body)
+  const intrinsicDecl = jsxNamespace?.body && isModuleBlock(jsxNamespace.body)
     ? jsxNamespace.body.statements.find(
-        (s): s is ts.InterfaceDeclaration => ts.isInterfaceDeclaration(s) && s.name.text === "IntrinsicElements",
+        (s): s is InterfaceDeclaration => isInterfaceDeclaration(s) && s.name.text === "IntrinsicElements",
       )
     : undefined;
-  if (!intrinsicDecl) throw new Error("JSX.IntrinsicElements not found");
+  if (!intrinsicDecl) {
+    snapshot.dispose();
+    api.close();
+    throw new Error("JSX.IntrinsicElements not found");
+  }
 
-  const aliases = new Map<string, ts.Type>();
+  const aliases = new Map<string, Type>();
   for (const statement of source.statements) {
-    if (ts.isTypeAliasDeclaration(statement)) aliases.set(statement.name.text, checker.getTypeAtLocation(statement));
+    if (isTypeAliasDeclaration(statement)) {
+      const type = checker.getTypeAtLocation(statement);
+      if (type) aliases.set(statement.name.text, type);
+    }
   }
   const intrinsic = checker.getTypeAtLocation(intrinsicDecl);
+  if (!intrinsic) {
+    snapshot.dispose();
+    api.close();
+    throw new Error("Cannot resolve JSX.IntrinsicElements type");
+  }
 
   return {
     typeAlias: (name) => aliases.get(name),
@@ -74,6 +99,10 @@ function loadChecker(): Checker {
     },
     keys(type) {
       return checker.getPropertiesOfType(type).map((property) => property.name).sort();
+    },
+    close() {
+      snapshot.dispose();
+      api.close();
     },
   };
 }
@@ -102,6 +131,7 @@ const GEO_CONVENIENCE = [
 
 describe("JSX.IntrinsicElements ↔ @tldraw/tlschema", () => {
   const checker = loadChecker();
+  afterAll(() => checker.close());
   const layout = new Set(checker.keys(checker.typeAlias("LayoutCommon")!));
 
   test("every native tag has exact two-way prop parity", () => {

@@ -95,7 +95,7 @@ describe("scaffolding", () => {
         typecheck: "tsc --noEmit",
       },
       dependencies: { "solid-js": "^2.0.3" },
-      devDependencies: { solidraw: `^${cliPkg.version}`, typescript: "^5.9.3" },
+      devDependencies: { solidraw: `^${cliPkg.version}`, typescript: "^7.0.2" },
     });
     expect(Object.keys(pkg)).toEqual([
       "name",
