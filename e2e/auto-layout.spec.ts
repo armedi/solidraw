@@ -184,6 +184,62 @@ test("restyling or editing centered hug text in a stack keeps it attached", asyn
   expect(after[K("0.2")]!.x).toBeGreaterThan(after[K("0.1")]!.x);
 });
 
+test("duplicating a stack keeps it a flow container with its children", async ({ page }) => {
+  save(FILE, scene(`<stack id="s" x={20} y={20} direction="row" gap={10} padding={[8, 16]} w={300}><rect id="a" w="fill" h={40} color="blue" /><rect id="b" w="fill" h={40} color="red" /></stack>`));
+  await openEditor(page, { pageName: "Diagrams" });
+  await expectEditorSyncIdle(page, { ms: 400 });
+  const id = (await shapes(page))[K("0")]!.id;
+  await page.evaluate((shapeId) => {
+    const ed = (window as any).__solidrawEditor;
+    ed.duplicateShapes([shapeId], { x: 0, y: 200 });
+  }, id);
+  await expect.poll(() => (read(FILE).match(/<stack\b/g) ?? []).length).toBe(2);
+  await expectEditorSyncIdle(page);
+  expectParses(FILE);
+  const src = read(FILE);
+  const copy = src.slice(src.lastIndexOf("<stack"));
+  const copyTag = copy.slice(0, copy.indexOf(">") + 1);
+  expect(copyTag).toMatch(/\bdirection="row"/);
+  expect(copyTag).toMatch(/\bgap=\{10\}/);
+  expect(copyTag).toMatch(/\bpadding=\{\[8,16\]\}/);
+  expect(copyTag).toMatch(/\bw=\{300\}/);
+  expect(copyTag).not.toMatch(/\bh=/);
+  const inner = copy.slice(0, copy.indexOf("</stack>"));
+  expect((inner.match(/<rect\b/g) ?? []).length).toBe(2);
+  expect((inner.match(/\bw="fill"/g) ?? []).length).toBe(2);
+  expect(inner).not.toMatch(/<rect\b[^>]*\b[xy]=/);
+  expect(inner.indexOf('color="blue"')).toBeLessThan(inner.indexOf('color="red"'));
+  expect((src.match(/<rect\b/g) ?? []).length).toBe(4);
+
+  // The copy lays out like the original: (300 - 2*16 - 10) / 2 per child.
+  const rects = () => page.evaluate(() => {
+    const ed = (window as any).__solidrawEditor;
+    return ed.getCurrentPageShapes()
+      .filter((s: any) => s.type !== "solidraw-stack" && ed.getShape(s.parentId)?.type === "solidraw-stack" && !s.meta?.solidrawKey?.endsWith("#0.0") && !s.meta?.solidrawKey?.endsWith("#0.1"))
+      .map((s: any) => s.props.w);
+  });
+  await expect.poll(rects).toEqual([129, 129]);
+});
+
+test("duplicating a flow child adds an attached sibling", async ({ page }) => {
+  save(FILE, scene(`<stack id="s" direction="column" gap={10}><rect id="a" w={80} h="fill" color="blue" /><rect id="b" w={120} h={40} color="red" /></stack>`));
+  await openEditor(page, { pageName: "Diagrams" });
+  await expectEditorSyncIdle(page, { ms: 400 });
+  const id = (await shapes(page))[K("0.0")]!.id;
+  await page.evaluate((shapeId) => {
+    const ed = (window as any).__solidrawEditor;
+    ed.duplicateShapes([shapeId], { x: 300, y: 0 });
+  }, id);
+  await expect.poll(() => (read(FILE).match(/<rect\b/g) ?? []).length).toBe(3);
+  await expectEditorSyncIdle(page);
+  expectParses(FILE);
+  const src = read(FILE);
+  const inner = src.slice(src.indexOf("<stack"), src.indexOf("</stack>"));
+  expect((inner.match(/<rect\b/g) ?? []).length).toBe(3);
+  expect((inner.match(/\bh="fill"/g) ?? []).length).toBe(2);
+  expect(inner).not.toMatch(/<rect\b[^>]*\b[xy]=/);
+});
+
 test("restore to auto layout action removes x/y and reopens the gap", async ({ page }) => {
   const source = scene(`
     <frame id="board" direction="column" w={500} padding={20} gap={10} h="hug">

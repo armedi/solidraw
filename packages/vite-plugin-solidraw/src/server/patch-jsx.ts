@@ -116,7 +116,7 @@ export function literalText(prop: string, value: unknown, preferQuoted: boolean)
       return `{${Number.isFinite(n * 100) ? Math.round(n * 100) / 100 : n}}`;
     }
   }
-  if ((prop === "start" || prop === "end" || prop === "points" || prop === "segments" || prop === "richText" || prop === "crop") && typeof value === "string") {
+  if ((prop === "start" || prop === "end" || prop === "points" || prop === "segments" || prop === "richText" || prop === "crop" || prop === "padding") && typeof value === "string") {
     // Canvas patches send JSON strings for these props. They need a JSX
     // expression wrapper even when the JSON itself starts with an object.
     if (value.startsWith("{")) return `{${value}}`;

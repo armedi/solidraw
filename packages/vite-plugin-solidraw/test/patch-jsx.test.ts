@@ -1,5 +1,5 @@
 import { test } from "vitest";
-import { patchJsxAttribute } from "../src/server/patch-jsx.ts";
+import { literalText, patchJsxAttribute } from "../src/server/patch-jsx.ts";
 import { REMOVE_PROP } from "../src/shared/source-batch.ts";
 
 const sample = `export default function App() {
@@ -45,6 +45,11 @@ test("patchJsxAttribute removes detached x/y and writes layout size keywords", (
   if (refused.ok || !refused.locked) throw new Error("expected color removal refusal");
   const computed = patchJsxAttribute(`<rect x={pos.x} />`, 1, 0, "x", REMOVE_PROP);
   if (computed.ok || !computed.locked) throw new Error("expected computed removal refusal");
+});
+
+test("literalText writes a copied padding array as an expression", () => {
+  if (literalText("padding", "[8,16]", true) !== "{[8,16]}") throw new Error(literalText("padding", "[8,16]", true));
+  if (literalText("padding", 8, true) !== "{8}") throw new Error(literalText("padding", 8, true));
 });
 
 test("patchJsxAttribute rejects computed props", () => {

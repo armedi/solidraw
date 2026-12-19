@@ -52,7 +52,18 @@ export type ShapeLayoutInfo = {
   decl: { w: SizeDecl; h: SizeDecl };
   /** Where this shape sits (or would sit) when attached in its flow parent. */
   slot?: { x: number; y: number };
+  /** The layout props as the JSX declares them, for copies of this element. */
+  jsx: Partial<Record<JsxLayoutProp, unknown>>;
 };
+
+export const JSX_LAYOUT_PROPS = ["direction", "gap", "padding", "align", "justify", "w", "h"] as const;
+export type JsxLayoutProp = (typeof JSX_LAYOUT_PROPS)[number];
+
+function jsxLayoutProps(props: Record<string, unknown>): Partial<Record<JsxLayoutProp, unknown>> {
+  const out: Partial<Record<JsxLayoutProp, unknown>> = {};
+  for (const key of JSX_LAYOUT_PROPS) if (props[key] != null) out[key] = props[key];
+  return out;
+}
 
 export type LayoutPassResult = { changed: boolean; updated: number };
 
@@ -401,6 +412,7 @@ function buildPass(editor: Editor, root: SolidrawNode): {
         jsxDetached: info.jsxDetached,
         decl: { w: info.declW, h: info.declH },
         slot,
+        jsx: jsxLayoutProps(info.node.props),
       });
       for (const child of node.children) walk(child);
 

@@ -15,6 +15,7 @@ import {
   setLayoutOverrideProvider,
   shapeLayout,
   type LayoutOverride,
+  type ShapeLayoutInfo,
 } from "vite-plugin-solidraw/renderer";
 import {
   resolveSceneRoot,
@@ -168,6 +169,41 @@ function filterPatchProps(shape: TLShape, changed: PatchProps, bound: boolean): 
   return changed;
 }
 
+const FLOW_CONTAINER_PROPS = ["direction", "gap", "padding", "align", "justify"] as const;
+
+/**
+ * Give a copy the layout declarations of the element it was copied from. The
+ * shape only holds resolved sizes, which would freeze hug and fill into
+ * numbers and drop the container's flow settings.
+ */
+function applyCopiedLayout(props: PatchProps, tag: string, layout: ShapeLayoutInfo, intoFlow: boolean): void {
+  const jsx = layout.jsx;
+  if (layout.container) {
+    for (const key of FLOW_CONTAINER_PROPS) {
+      const value = jsx[key];
+      if (typeof value === "string" || typeof value === "number") props[key] = value;
+      else if (Array.isArray(value)) props[key] = JSON.stringify(value);
+    }
+  }
+  // A child's fill or hug only means something inside a flow container.
+  const flowChild = !!layout.parentFlow && intoFlow;
+  if (!layout.container && !flowChild) return;
+  for (const axis of ["w", "h"] as const) {
+    const raw = jsx[axis];
+    if (raw === "fill") {
+      if (flowChild) props[axis] = raw;
+    } else if (raw === "hug") props[axis] = raw;
+    // An omitted size is an implicit hug; a number is already on the shape.
+    else if (raw == null) delete props[axis];
+  }
+  if (tag === "text" && flowChild && typeof jsx.w !== "number") delete props.autoSize;
+  // An attached flow child takes its place from layout, not from coordinates.
+  if (flowChild && layout.inFlow) {
+    delete props.x;
+    delete props.y;
+  }
+}
+
 function filterInsertProps(shape: TLShape, props: PatchProps): PatchProps {
   const withoutRemovals = Object.fromEntries(Object.entries(props).filter(([, v]) => v !== REMOVE_PROP));
   if (shape.type === "solidraw-table") {
@@ -287,6 +323,12 @@ export function wireCanvasToCode(editor: Editor, entryFile: string | null) {
   let selectAfterReconcile: string | null = null;
   /** Original flow size keyword per intent, so undo can put `"fill"` / `"hug"` / omitted back. */
   const sizeRestore = new Map<string, Partial<Record<"w" | "h", { value: number; replacement: string }>>>();
+  /**
+   * Layout of the element a new shape was copied from (duplicate, paste), by
+   * new shape id. Flow declarations live only in JSX, so the copy's insert
+   * takes them from here instead of from the resolved sizes on the shape.
+   */
+  const copiedLayout = new Map<TLShapeId, ShapeLayoutInfo>();
 
   const pageFile = () => activeEntryFile?.replace(/^\//, "") ?? sceneRoot?.file ?? "";
 
@@ -829,7 +871,10 @@ export function wireCanvasToCode(editor: Editor, entryFile: string | null) {
     if (bypassCanvasSync || !isUserEdit(source)) return shape;
     const key = shape.meta?.solidrawKey;
     if (typeof key !== "string" || !key) return shape;
-    const clash = editor.getCurrentPageShapes().some((s) => s.id !== shape.id && s.meta?.solidrawKey === key);
+    const original = editor.getCurrentPageShapes().find((s) => s.id !== shape.id && s.meta?.solidrawKey === key);
+    const clash = !!original;
+    const layout = original && shapeLayout(original.id);
+    if (layout) copiedLayout.set(shape.id, layout);
     // updateShape merges meta, so clearing it after creation with {} retains the
     // copied key. Strip it before insertion: the ordinary create path must own
     // this new tag, and reconcile must never adopt a duplicate as the original.
@@ -1434,8 +1479,18 @@ export function wireCanvasToCode(editor: Editor, entryFile: string | null) {
 
       // Inserts, parent source first. A child whose parent is still in flight
       // keeps its record and waits; it is never silently moved to the page.
-      for (const intent of intents.values()) {
+      // Siblings go in canvas order: a copy creates them in no particular order.
+      const pendingInserts = [...intents.values()]
+        .filter((intent) => !intent.source && intent.state === "pending" && exists(intent) && intent.shape)
+        .sort((a, b) => byIndex(editor.getShape(a.shape!.id) ?? a.shape!, editor.getShape(b.shape!.id) ?? b.shape!));
+      for (const intent of pendingInserts) {
         if (intent.source || intent.state !== "pending" || !exists(intent) || !intent.shape) continue;
+        // A copied child can be created before its copied container has a
+        // record, so it saw no managed parent. Look again now.
+        const live = editor.getShape(intent.shape.id);
+        if (!intent.parent && intent.fromParent.kind === "page" && live && !isPageParent(editor, String(live.parentId))) {
+          intent.fromParent = managedParentRef(live);
+        }
         const desiredParent = intent.parent?.value ?? intent.fromParent;
         const parent = resolveParentRef(desiredParent);
         if (parent === "wait") continue;
@@ -1451,6 +1506,17 @@ export function wireCanvasToCode(editor: Editor, entryFile: string | null) {
           bindInstance(intent, shape);
         }
         const props = filterInsertProps(shape, desiredProps(intent));
+        const copied = copiedLayout.get(shape.id) ?? (intent.shape ? copiedLayout.get(intent.shape.id) : undefined);
+        if (copied) {
+          const parentShape = editor.getShape(shape.parentId);
+          const intoFlow = !!parentShape && !!(shapeLayout(parentShape.id)?.container ?? copiedLayout.get(parentShape.id)?.container);
+          const resolved = { ...props };
+          applyCopiedLayout(props, intent.tag, copied, intoFlow);
+          // What the user changed on the copy since it was made wins.
+          for (const key of Object.keys(intent.props)) {
+            if (key in resolved) props[key] = resolved[key]!;
+          }
+        }
         // A duplicated/pasted table carries its literal grid; the server turns
         // it into child markup (raw JSX is never accepted from the client).
         const tableRows = intent.tag === "table" ? tableChildrenSource((shape.props as { rows?: unknown }).rows) : undefined;
