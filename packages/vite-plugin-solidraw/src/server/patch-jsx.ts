@@ -36,6 +36,17 @@ function isLockedAttribute(attr) {
   return false;
 }
 
+const REMOVABLE_PROPS = new Set(["crop", "x", "y", "w", "h"]);
+/**
+ * Attributes whose mere presence means something on one tag: any border
+ * attribute turns a stack's outline on, and `autoSize` on text overrides the
+ * sizing layout picks. Turning that back off has to remove the attribute.
+ */
+const REMOVABLE_BY_TAG: Record<string, ReadonlySet<string>> = {
+  stack: new Set(["color", "dash", "size"]),
+  text: new Set(["autoSize"]),
+};
+
 export function patchJsxAttribute(
   source: string,
   line: number,
@@ -64,7 +75,7 @@ export function patchJsxAttribute(
   // crop, when the canvas removes it). Only that optional object prop is
   // removable; every other value is written literally.
   if (value === REMOVE_PROP) {
-    if (propName !== "crop") {
+    if (!REMOVABLE_PROPS.has(propName) && !REMOVABLE_BY_TAG[tag]?.has(propName)) {
       return { ok: false, error: `Property "${propName}" cannot be removed`, locked: true };
     }
     const attr = attrs.find((a) => t.isJSXAttribute(a) && t.isJSXIdentifier(a.name) && a.name.name === propName);
@@ -104,6 +115,7 @@ export function patchJsxAttribute(
 }
 
 export function literalText(prop: string, value: unknown, preferQuoted: boolean): string {
+  if ((prop === "w" || prop === "h") && (value === "fill" || value === "hug")) return `"${value}"`;
   if (value != null && typeof value === "object") return `{${JSON.stringify(value)}}`;
   if (typeof value === "boolean") return `{${value}}`;
   if (typeof value === "number" || NUMERIC_PROPS.has(prop) || FULL_PRECISION_NUMERIC.has(prop)) {
@@ -113,7 +125,7 @@ export function literalText(prop: string, value: unknown, preferQuoted: boolean)
       return `{${Number.isFinite(n * 100) ? Math.round(n * 100) / 100 : n}}`;
     }
   }
-  if ((prop === "start" || prop === "end" || prop === "points" || prop === "segments" || prop === "richText" || prop === "crop") && typeof value === "string") {
+  if ((prop === "start" || prop === "end" || prop === "points" || prop === "segments" || prop === "richText" || prop === "crop" || prop === "padding") && typeof value === "string") {
     // Canvas patches send JSON strings for these props. They need a JSX
     // expression wrapper even when the JSON itself starts with an object.
     if (value.startsWith("{")) return `{${value}}`;

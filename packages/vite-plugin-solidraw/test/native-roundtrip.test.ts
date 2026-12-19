@@ -4,6 +4,7 @@ import { afterEach, beforeEach, expect, test } from "vitest";
 import { api } from "../src/server/api.ts";
 import { computeStructuralIds, jsxTagName } from "../src/server/ids.ts";
 import { parseModule } from "../src/server/source-tag.ts";
+import { REMOVE_PROP } from "../src/shared/source-batch.ts";
 
 let root: string, full: string;
 const file = "Page.tsx";
@@ -93,6 +94,25 @@ test.each([
   const original = setup(`<>${jsx}</>`);
   expect(await api.unwrapJsxGroup(context(), { file, stableId: "0" })).toMatchObject({ ok: false, locked: true, error: expect.any(String) });
   expect(read()).toBe(original);
+});
+
+test("stack is a container for move/insert and canvas patches can remove x/y", async () => {
+  setup(`<frame><stack id="s"><rect id="a" x={1} y={2} w={10} h={10} /></stack><rect id="b" x={30} y={40} w={10} h={10} /></frame>`);
+  success(await api.patchJsxProps(context(), { file, stableId: "0.0.0", props: { x: REMOVE_PROP, y: REMOVE_PROP } }));
+  expect(props(layouts().find(({ id }) => id === "0.0.0")!.node)).toEqual({ id: "a", w: 10, h: 10 });
+  success(await api.insertJsxChild(context(), {
+    file, parentLine: 0, parentColumn: 0, parentStableId: "0.0", tag: "stack",
+    props: { id: "nested", direction: "row", w: "fill", gap: 8 },
+  }));
+  expect(layouts().map(({ tag }) => tag)).toEqual(["frame", "stack", "rect", "stack", "rect"]);
+  success(await api.moveJsxToParent(context(), {
+    file, stableId: "0.1", parentLine: 0, parentColumn: 0, parentStableId: "0.0",
+  }));
+  expect(layouts().map(({ tag }) => tag)).toEqual(["frame", "stack", "rect", "stack", "rect"]);
+  const moved = props(layouts().find(({ node }) => props(node).id === "b")!.node);
+  // The moved node is now inside the stack and carries its new literal coords.
+  expect(moved.id).toBe("b");
+  expect(moved.x).toBeTypeOf("number");
 });
 
 test("wrap, reorder and unwrap use the complete native layout vocabulary at the scene root", async () => {

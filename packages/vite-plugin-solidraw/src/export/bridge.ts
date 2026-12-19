@@ -15,9 +15,11 @@
 import type { Box, Editor, TLAsset, TLAssetId, TLFontFace, TLImageExportOptions, TLShape, TLShapeId } from "tldraw";
 import {
   getMermaidRenderState,
+  hasPendingFlowLayout,
   hasPendingRendererBatch,
   mountScene,
   onReconcile,
+  runFlowLayout,
   unmountScene,
   type MermaidShape,
 } from "vite-plugin-solidraw/renderer";
@@ -217,7 +219,7 @@ function createSettler(editor: Editor, pageLabel: () => string) {
       // Microtasks queued before us (a scheduled renderer batch flush) run
       // first; a flush can schedule another batch, hence the loop.
       await Promise.resolve();
-      if (!hasPendingRendererBatch() || round >= MAX_FLUSH_ROUNDS) break;
+      if ((!hasPendingRendererBatch() && !hasPendingFlowLayout()) || round >= MAX_FLUSH_ROUNDS) break;
     }
     await nextFrame();
   }
@@ -316,6 +318,9 @@ function createSettler(editor: Editor, pageLabel: () => string) {
       await ensureFonts(deadline);
       await ensureMermaid(deadline);
       await ensureAssets(deadline);
+      // Flow layout must run after fonts, Mermaid and tables have measured,
+      // not only when the reconcile first created the shapes.
+      runFlowLayout(editor);
       if (activity === start) {
         settledAt = activity;
         return;

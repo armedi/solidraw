@@ -1,9 +1,10 @@
 # SoliDraw manual
 
 SoliDraw renders SolidJS JSX onto a **tldraw 2D canvas**: each tag becomes one
-tldraw shape. Layout is absolute `x` / `y` / `w` / `h` in canvas pixels (page
-space at top level; parent-relative inside `<frame>` or `<group>`) — there is
-no DOM, HTML, or CSS layout.
+tldraw shape. There is no DOM, HTML, or CSS layout: shapes either flow inside
+a `<stack>` or `<frame direction>` (see Auto Layout), or sit at absolute
+`x` / `y` / `w` / `h` in canvas pixels (page space at top level;
+parent-relative inside `<frame>` or `<group>`).
 
 Run `npx solidraw --help`, `npx solidraw <command> --help`, or
 `npm create solidraw@latest -- --help` for flags and directory resolution.
@@ -24,9 +25,9 @@ npm create solidraw@latest <dir> -- --no-interactive --no-immediate
 - **No local project or throwaway diagram:** reuse `~/.solidraw/scratchpad`
   (initialize if `package.json` is missing with
   `npm create solidraw@latest -- --scratch --no-interactive --no-immediate`).
-  Add `pages/<slug>.tsx`, leave other pages untouched even if broken (ignore
-  their type errors), and pass `--scratch --page <slug>` to `export` and
-  `open`.
+  Add `pages/<slug>.tsx` and pass `--scratch --page <slug>` to `export` and
+  `open`. Other pages are unrelated user work: leave them untouched even if
+  broken (ignore their type errors) and take no style cues from them.
 
 ### 2. Typecheck
 
@@ -66,11 +67,13 @@ export const name = "Architecture";
 
 export default function ArchitecturePage() {
   return (
-    <frame id="overview" name="Architecture" w={960} h={520}>
-      <mermaid id="flow" x={40} y={60}>{`flowchart LR
+    <frame id="overview" name="Architecture" direction="column" gap={16} padding={24} w={960}>
+      <mermaid id="flow">{`flowchart LR
   UI --> API[API Gateway]
   API --> DB[(Postgres)]`}</mermaid>
-      <note x={40} y={300} color="yellow">Auth terminates at API Gateway</note>
+      <stack w="fill" padding={12} color="yellow" fill="semi" dash="solid">
+        <text w="fill">Auth terminates at API Gateway</text>
+      </stack>
     </frame>
   );
 }
@@ -148,7 +151,7 @@ cannot express.
 | `text`, `note` | Labels, rich text, sticky notes |
 | `arrow` | `start` / `end` take a point, a `ref`, or `{ to: ref, …binding props }` |
 | `line` | Polyline via `points` |
-| `frame`, `group` | Containers (`frame` takes `name`) |
+| `frame`, `group`, `stack` | Containers (`frame` takes `name`; `stack` is Auto Layout, below) |
 | `image`, `video` | Media via `src` |
 | `bookmark`, `embed` | External URL via `url` |
 | `table` | Atomic grid (`thead`, `tbody`, `tr`, `th`, `td`); see below |
@@ -161,10 +164,43 @@ cannot express.
 - **Rich text:** inside `<text>`, `<note>`, and geo labels, use
   `<b>`/`<strong>`, `<i>`/`<em>`, `<u>`, `<s>`/`<strike>`, `<a href>`,
   `<code>`, and `<br>`.
-- **Text wrapping:** `<text>` auto-sizes by default and ignores `w` alone; wrap
-  at a fixed width with `<text autoSize={false} w={280}>`.
+- **Text wrapping:** `<text>` hugs its content by default. In flow, `w="fill"`
+  or a numeric `w` wraps at that width; freeform, wrap with
+  `<text autoSize={false} w={280}>`.
 - **Bound arrows:** assign `ref={a}` / `ref={b}` on shapes and pass
   `start={a} end={b}` on `<arrow>` so the arrow stays bound when shapes move.
+
+### Auto Layout (`<stack>` and flow `<frame>`)
+
+Lay out cards, rows, and columns with `<stack>` or `<frame direction>`. Both
+take the same Figma-style props:
+
+```tsx
+<frame direction="column" gap={16} padding={24} w={960} h={420}>
+  <text w="fill" size="xl"><b>Header</b></text>
+  <stack direction="row" gap={12} w="fill" h="fill">
+    <stack w="fill" h="fill" padding={16} color="light-red" fill="semi" dash="solid">
+      <text w="fill"><b>Problem</b></text>
+      <text w="fill" size="s">Body text wraps to the card width.</text>
+    </stack>
+    <stack w="fill" h="fill" padding={16} color="light-green" fill="semi" dash="solid">
+      <text w="fill"><b>Fix</b></text>
+      <text w="fill" size="s">Equal-width, equal-height cards fill the fixed frame.</text>
+    </stack>
+  </stack>
+</frame>
+```
+
+- `<stack>` defaults to `direction="column"`; a `<frame>` without `direction`
+  is freeform. `align` and `justify` take `"start" | "middle" | "end"`, and
+  `justify` also `"space-between"`.
+- `w` / `h` take a number, `"hug"` (the default when omitted), or `"fill"`. In
+  a `"hug"` parent, a `"fill"` child matches its largest non-fill sibling.
+- `<stack>` is transparent; `color`, `fill`, `dash`, and `size` style it like
+  `<rect>`.
+- `<arrow>` children and any child with `x` or `y` stay out of flow, placed
+  absolutely inside the container. Dragging a flow child on the canvas writes
+  `x` / `y`; delete them to return it to flow.
 
 ### Tables
 

@@ -16,13 +16,17 @@ import {
   mountScene,
   onReconcile,
   hotRefreshEntryScene,
+  runFlowLayout,
   setEditor as setRendererEditor,
+  shapeLayout,
   unmountScene,
 } from "vite-plugin-solidraw/renderer";
 import { clearCanvasOrderSnapshot, setCanvasSyncEntryFile, SOURCE_EDIT_REFUSED_KEY, wireCanvasToCode } from "./canvas-sync.ts";
 import { MermaidShapeUtil } from "./MermaidShapeUtil.tsx";
 import { TableShapeUtil } from "./TableShapeUtil.tsx";
+import { StackShapeUtil } from "./StackShapeUtil.tsx";
 import { MermaidConvertToolbar, solidrawUiComponents } from "./mermaid-convert-action.tsx";
+import { AutoLayoutToolbar } from "./auto-layout-action.tsx";
 import { installMermaidClipboard } from "./mermaid-clipboard.ts";
 import {
   exposeSolidrawSyncMetricsOnWindow,
@@ -75,7 +79,7 @@ const errorStyle: React.CSSProperties = {
   whiteSpace: "pre-wrap",
   pointerEvents: "none",
 };
-const shapeUtils = [MermaidShapeUtil, TableShapeUtil];
+const shapeUtils = [MermaidShapeUtil, TableShapeUtil, StackShapeUtil];
 
 /** The SoliDraw page: tldraw with its default UI, driven by the user's Solid scene. */
 export function DesignSurface({ options }: { options: SolidrawClientOptions }) {
@@ -538,6 +542,8 @@ export function DesignSurface({ options }: { options: SolidrawClientOptions }) {
           const win = window as unknown as Record<string, unknown>;
           win.__solidrawEditor = ed;
           win.__solidrawLastReconcile = getLastReconcileStats;
+          win.__solidrawShapeLayout = shapeLayout;
+          win.__solidrawRunFlowLayout = () => runFlowLayout(ed);
           // T3 test/debug seam: freeze the displayed Pele picture into native
           // ConvertedNode[] without touching source or history.
           win.__solidrawConvertDiagram = (shapeId: string) => convertDisplayedDiagram(ed, shapeId as never);
@@ -628,6 +634,7 @@ export function DesignSurface({ options }: { options: SolidrawClientOptions }) {
         }}
       >
         <MermaidConvertToolbar />
+        <AutoLayoutToolbar />
       </Tldraw>
       {sceneError
         ? (

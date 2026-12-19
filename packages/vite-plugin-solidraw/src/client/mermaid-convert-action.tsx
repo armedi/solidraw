@@ -55,6 +55,7 @@ import {
 } from "./design-bridge.ts";
 import { flushCanvasSyncAndIdle, sourceOf } from "./canvas-sync.ts";
 import { plainReportMessage, plainReportNote } from "./mermaid-convert-wording.ts";
+import { AutoLayoutContextMenuItem, AutoLayoutMainMenuItem } from "./auto-layout-action.tsx";
 
 /** Exact user-facing label in every discovery surface. */
 export const MERMAID_CONVERT_LABEL = "Convert to editable shapes";
@@ -274,12 +275,14 @@ export const solidrawUiComponents: TLComponents = {
     <DefaultContextMenu {...props}>
       <DefaultContextMenuContent />
       <MermaidConvertContextMenuItem />
+      <AutoLayoutContextMenuItem />
     </DefaultContextMenu>
   ),
   MainMenu: () => (
     <DefaultMainMenu>
       <DefaultMainMenuContent />
       <MermaidConvertMainMenuItem />
+      <AutoLayoutMainMenuItem />
     </DefaultMainMenu>
   ),
 };

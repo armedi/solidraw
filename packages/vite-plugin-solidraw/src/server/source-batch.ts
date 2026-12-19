@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import * as t from "@babel/types";
 import type { SourceBatch, SourceBatchResult, SourceLocator, SourceProps } from "../shared/source-batch.ts";
-import { LAYOUT_TAGS } from "../shared/shapes.ts";
+import { CONTAINER_TAGS, LAYOUT_TAGS } from "../shared/shapes.ts";
 import { omitEventHandlerProps } from "../shared/event-props.ts";
 import { computeStructuralIds, jsxTagName } from "./ids.ts";
 import { findJsxElementPath, parseAst, readStringAttr } from "./jsx-locator.ts";
@@ -13,7 +13,7 @@ import { cellAtPath, hasDynamicChildren, patchTableCell, tableRows } from "./tab
 import { sceneRootJsxNode, SCENE_ROOT_STABLE_ID } from "./scene-root.ts";
 import { recordedHistory, sourceRevision, type RecordedWrite } from "./source-revision.ts";
 
-const containers = new Set(["frame", "group"]);
+const containers = CONTAINER_TAGS;
 type TagRole = "layout" | "container" | "arrow" | "ref" | "group";
 type Locator = { stableId?: string; line?: number; column?: number };
 export function expectSourceTag(source: string, locator: Locator, expected?: string, role: TagRole = "layout") {

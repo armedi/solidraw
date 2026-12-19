@@ -9,11 +9,13 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import {
   cpSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
   readlinkSync,
   readdirSync,
+  realpathSync,
   rmSync,
   symlinkSync,
 } from "node:fs";
@@ -35,7 +37,9 @@ export const EXAMPLE_SOLID = path.join(REPO, "examples/basic/node_modules/solid-
  * the Vite dep cache stay out of the fixture itself.
  */
 export function createFixtureProject(): string {
-  const dir = mkdtempSync(path.join(tmpdir(), "solidraw-export-e2e-"));
+  // Canonical path: a child's cwd is the realpath (macOS /var -> /private/var),
+  // so a relative -o resolves there.
+  const dir = realpathSync(mkdtempSync(path.join(tmpdir(), "solidraw-export-e2e-")));
   cpSync(FIXTURE_PROJECT, dir, { recursive: true });
   mkdirSync(path.join(dir, "node_modules"));
   symlinkSync(EXAMPLE_SOLID, path.join(dir, "node_modules", "solid-js"), "dir");
@@ -170,6 +174,12 @@ export function trackProcess(run: ExportProcess): ProcessTracking {
     },
   };
 }
+
+/**
+ * Process tracking reads other processes' environ and sockets through procfs,
+ * which only Linux has; tests built on it skip elsewhere (e.g. macOS).
+ */
+export const HAS_PROCFS = existsSync("/proc/self/environ");
 
 /** PIDs whose environment contains `NAME=value`. */
 export function envPids(name: string, value: string): number[] {

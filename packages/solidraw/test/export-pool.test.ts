@@ -201,6 +201,9 @@ async function waitForDisconnected(port: number, message: string): Promise<void>
   throw new Error(message);
 }
 
+/** `listeningPorts` reads procfs, so it only sees sockets on Linux. */
+const CAN_LIST_PORTS = existsSync("/proc/net/tcp");
+
 /**
  * TCP LISTEN ports owned by `pid`, resolved through its socket inodes. The
  * pool's export servers and Playwright's launch-server socket both live in
@@ -810,7 +813,9 @@ describe("ExportPool", () => {
       expect(maxListeners).toBeLessThanOrEqual(2);
       expect(pool.status().projects).toHaveLength(1);
       const live = listeningPorts(process.pid).filter((port) => !baseline.has(port));
-      expect(live, "one warm project's server plus Playwright's launch server").toHaveLength(2);
+      if (CAN_LIST_PORTS) {
+        expect(live, "one warm project's server plus Playwright's launch server").toHaveLength(2);
+      }
       const pid = pool.status().browserPid!;
       expect(pidAlive(pid)).toBe(true);
 

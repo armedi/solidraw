@@ -535,6 +535,10 @@ test("an interval page settles between ticks and loads/exports without quiet win
 
     // The old settle ran two 150 ms quiet windows in ready() and two more in
     // exportImage(): one load+export pair paid >=600 ms of pure sleeping.
+    // An untimed first load warms the browser's import of the page's module
+    // graph (over a second on a cold macOS run); the timed load below still
+    // mounts a fresh ticking scene and settles it.
+    await loadPage(page, "pages/counter.tsx");
     const loadStarted = Date.now();
     const inventory = await loadPage(page, "pages/counter.tsx");
     const loadMs = Date.now() - loadStarted;

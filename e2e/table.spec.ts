@@ -63,6 +63,11 @@ async function editCell(page: Page, key: string, index: number, text: string) {
   if (!box) throw new Error(`table cell ${index} is not rendered`);
   await page.mouse.dblclick(box.x, box.y);
   await page.waitForFunction(() => !!(window as any).__solidrawEditor.getEditingShapeId(), null, { timeout: 15_000 });
+  // The editing id is set before the rich-text editor takes focus; select-all
+  // and typing sent in between land nowhere (or append to the old text).
+  await page.waitForFunction(() => (document.activeElement as HTMLElement | null)?.isContentEditable === true, null, {
+    timeout: 15_000,
+  });
   await page.keyboard.press("ControlOrMeta+a");
   await page.keyboard.type(text);
   // Escape completes the rich-text edit (tldraw's own "click away" path).

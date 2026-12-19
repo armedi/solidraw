@@ -32,10 +32,38 @@ import {
 import { isEventHandlerProp } from "../shared/event-props.ts";
 import { isAtomicTag, tagToTldrawType } from "../shared/shapes.ts";
 import { attachShapePointerEvents, resetShapePointerEvents } from "./shape-events.ts";
+import { hasFlowLayout, resetLayoutState, runLayoutPass, setLayoutOverrideProvider, type LayoutPassResult } from "./layout-pass.ts";
 import type { SourceLocator } from "../shared/source-batch.ts";
 
 export type { ReconcileStats, SolidrawNode };
 export { buildPlan, shapeTypeForElement };
+export {
+  allShapeLayouts,
+  hasFlowLayout,
+  resetLayoutState,
+  setLayoutOverrideProvider,
+  shapeLayout,
+  type LayoutOverride,
+  type LayoutOverrideProvider,
+  type ShapeLayoutInfo,
+} from "./layout-pass.ts";
+export {
+  parseAlign,
+  parseDirection,
+  parseFlowSpec,
+  parseGap,
+  parseJustify,
+  parsePadding,
+  parseSizeDecl,
+  parseSizeValue,
+  type FlowAlign,
+  type FlowDirection,
+  type FlowJustify,
+  type FlowPadding,
+  type FlowSpec,
+  type SizeDecl,
+  type SizeValue,
+} from "../layout/index.ts";
 export {
   getDisplayedMermaidDiagram, getMermaidRenderState, getMermaidThemeContext,
   MERMAID_DEFAULT_SIZE, MERMAID_FONT_FACES, MERMAID_FONT_FAMILY, MERMAID_FONT_SIZE, MERMAID_PICTURE_CSS,
@@ -51,6 +79,9 @@ export type {
 let editorRef: Editor | null = null;
 let detachShapeEvents: (() => void) | null = null;
 let detachMermaidFonts: (() => void) | null = null;
+let detachLayoutListener: (() => void) | null = null;
+let layoutScheduled = false;
+let applyingLayout = 0;
 let container: SolidrawNode | null = null;
 let disposeRoot: (() => void) | null = null;
 let building = false;
@@ -165,9 +196,28 @@ const removalHold = new Map<string, { shapeId: TLShapeId; meta: Record<string, u
 export function setEditor(editor: Editor) {
   detachShapeEvents?.();
   detachMermaidFonts?.();
+  detachLayoutListener?.();
   editorRef = editor;
+  resetLayoutState();
+  setLayoutOverrideProvider(null);
+  layoutScheduled = false;
   detachShapeEvents = attachShapePointerEvents(editor, () => container);
   detachMermaidFonts = initializeMermaidFonts(editor);
+  const requestLayout = () => {
+    if (isApplyingScene() || applyingLayout > 0) return;
+    if (!hasFlowLayout()) return;
+    scheduleLayoutPass();
+  };
+  const unlisten = editor.store.listen(requestLayout, { scope: "document", source: "all" });
+  const onFonts = () => {
+    if (hasFlowLayout() && !isApplyingScene() && applyingLayout === 0) scheduleLayoutPass();
+  };
+  const canListenFonts = typeof document !== "undefined" && document.fonts && "addEventListener" in document.fonts;
+  if (canListenFonts) document.fonts.addEventListener("loadingdone", onFonts);
+  detachLayoutListener = () => {
+    unlisten();
+    if (canListenFonts) document.fonts.removeEventListener("loadingdone", onFonts);
+  };
 }
 export function getEditor() {
   return editorRef;
@@ -184,6 +234,62 @@ function emitStats(stats: ReconcileStats, reason: string) {
   lastStats = stats;
   lastFlushReason = reason;
   for (const fn of listeners) fn(stats, reason);
+}
+
+function scheduleLayoutPass() {
+  if (layoutScheduled) return;
+  layoutScheduled = true;
+  queueMicrotask(() => {
+    layoutScheduled = false;
+    const editor = editorRef;
+    const root = container;
+    if (!editor || !root) return;
+    if (isApplyingScene()) {
+      scheduleLayoutPass();
+      return;
+    }
+    let result: LayoutPassResult | null = null;
+    applyScene(editor, () => {
+      editor.run(() => {
+        applyingLayout++;
+        try {
+          result = runLayoutPass(editor, root);
+        } finally {
+          applyingLayout--;
+        }
+      }, { history: "ignore", ignoreShapeLock: true });
+    });
+    if (result && (result as LayoutPassResult).changed) {
+      const r = result as LayoutPassResult;
+      emitStats({ created: 0, updated: r.updated, deleted: 0, reordered: 0 }, "layout");
+    }
+  });
+}
+
+/** Test/export seam: run Auto Layout immediately in the current scene. */
+export function runFlowLayout(editor: Editor = editorRef as Editor): LayoutPassResult | null {
+  const root = container;
+  if (!editor || !root) return null;
+  let result: LayoutPassResult | null = null;
+  applyScene(editor, () => {
+    editor.run(() => {
+      applyingLayout++;
+      try {
+        result = runLayoutPass(editor, root);
+      } finally {
+        applyingLayout--;
+      }
+    }, { history: "ignore", ignoreShapeLock: true });
+  });
+  if (result && (result as LayoutPassResult).changed) {
+    const r = result as LayoutPassResult;
+    emitStats({ created: 0, updated: r.updated, deleted: 0, reordered: 0 }, "layout");
+  }
+  return result;
+}
+
+export function hasPendingFlowLayout(): boolean {
+  return layoutScheduled;
 }
 
 export type ReconcileOptions = {
@@ -411,6 +517,10 @@ export function commitStructuralRemovals(): ReconcileStats | null {
       editor.deleteShapes(deleteIds);
       for (const id of deleteIds) shapeSources.delete(id);
       stats.deleted = deleteIds.length;
+      if (root) {
+        const flow = runLayoutPass(editor, root);
+        stats.updated += flow.updated;
+      }
     }, { history: "ignore", ignoreShapeLock: true });
   });
   emitStats(stats, "hmr");
@@ -618,6 +728,8 @@ function flushBatch(reason: string) {
       if (insertedEntries.some((e) => tagToTldrawType(e.node.type) === "arrow")) {
         syncArrowBindings(editor, insertedEntries, keyToShapeId, root);
       }
+      const flow = runLayoutPass(editor, root);
+      stats.updated += flow.updated;
     }, { history: "ignore", ignoreShapeLock: true });
   });
 
@@ -738,6 +850,8 @@ export function reconcile(reason = "manual", opts?: ReconcileOptions): Reconcile
         reorderShapeList(editor, ids, stats);
       }
       syncArrowBindings(editor, plan, keyToShapeId, container);
+      const flow = runLayoutPass(editor, container!);
+      stats.updated += flow.updated;
     }, { history: "ignore", ignoreShapeLock: true });
   });
 
@@ -793,6 +907,8 @@ export function syncLayoutOrderFromTree(reason = "hmr"): ReconcileStats | null {
         stats.reordered++;
       }
       reorderShapeList(editor, topLevelLayoutShapeIds(root), stats);
+      const flow = runLayoutPass(editor, root);
+      stats.updated += flow.updated;
     }, { history: "ignore", ignoreShapeLock: true });
   });
   emitStats(stats, reason);
@@ -1067,4 +1183,6 @@ export function unmountScene(): void {
   sourceReceipts.clear();
   appliedRevisions.clear();
   shapeSources.clear();
+  resetLayoutState();
+  layoutScheduled = false;
 }

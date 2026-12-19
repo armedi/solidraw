@@ -5,6 +5,7 @@ import { mermaidSourceOf } from "../mermaid/source.ts";
 import { plainTextFromRichText, richTextFromProp } from "../shared/rich-text.ts";
 import type { PlanEntry, SolidrawNode } from "./reconcile.ts";
 import { textOf } from "./reconcile.ts";
+import { parseFlowSpec } from "../layout/parse.ts";
 import { tableCells, tableSignature } from "../table/model.ts";
 import { isEventHandlerProp } from "../shared/event-props.ts";
 import {
@@ -284,17 +285,35 @@ export function arrowTerminalSpec(value: unknown, refName: unknown): ArrowTermin
 }
 
 
+function isShapeTag(tag: string): boolean {
+  const t = tag.toLowerCase();
+  return t === "rect" || tagToTldrawType(t) !== null;
+}
+
+/** Nearest shape ancestor is a flow container and this node has no explicit x/y. */
+function isAttachedFlowChild(n: SolidrawNode): boolean {
+  if (n.type.toLowerCase() === "arrow") return false;
+  if (n.props.x != null || n.props.y != null) return false;
+  let p = n.parent;
+  while (p) {
+    if (isShapeTag(p.type)) return parseFlowSpec(p.type, p.props) !== null;
+    p = p.parent;
+  }
+  return false;
+}
+
 export function shapeRecord(entry: PlanEntry, parentId: string, existing?: TLShape) {
   const n = entry.node;
   const p = n.props;
   const type = tagToTldrawType(n.type)!;
   const prev = (existing?.props ?? {}) as Record<string, unknown>;
   const sig = signature(entry);
+  const keepXY = !!existing && isAttachedFlowChild(n);
   const base = {
     type,
     parentId,
-    x: num(p.x, 0),
-    y: num(p.y, 0),
+    x: keepXY ? existing!.x : num(p.x, 0),
+    y: keepXY ? existing!.y : num(p.y, 0),
     rotation: num(p.rotation, 0) * (Math.PI / 180),
     opacity: Math.max(0, Math.min(1, num(p.opacity, 1))),
     isLocked: Boolean(p.isLocked ?? false),
@@ -428,6 +447,17 @@ export function shapeRecord(entry: PlanEntry, parentId: string, existing?: TLSha
         h: num(p.h, Number(prev.h ?? 300)),
         name: String(p.name ?? prev.name ?? "Frame"),
         color: pickStyle(p.color, STYLE_COLORS, String(prev.color ?? "black")),
+      };
+      break;
+    case "solidraw-stack":
+      props = {
+        w: num(p.w, Number(prev.w ?? 0)),
+        h: num(p.h, Number(prev.h ?? 0)),
+        color: pickStyle(p.color, STYLE_COLORS, String(prev.color ?? "blue")),
+        fill: pickStyle(p.fill, STYLE_FILLS, String(prev.fill ?? "none")),
+        dash: pickStyle(p.dash, STYLE_DASHES, String(prev.dash ?? "draw")),
+        size: pickStyle(p.size, STYLE_SIZES, String(prev.size ?? "m")),
+        outline: p.color != null || p.dash != null || p.size != null,
       };
       break;
     case "group":

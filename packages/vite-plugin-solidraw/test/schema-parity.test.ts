@@ -133,6 +133,11 @@ describe("JSX.IntrinsicElements ↔ @tldraw/tlschema", () => {
   const checker = loadChecker();
   afterAll(() => checker.close());
   const layout = new Set(checker.keys(checker.typeAlias("LayoutCommon")!));
+  const flowKeys = checker.keys(checker.typeAlias("FlowContainerProps")!);
+
+  test("frame exposes the shared flow props and no other tag does", () => {
+    expect(flowKeys.sort()).toEqual(["align", "direction", "gap", "justify", "padding"]);
+  });
 
   test("every native tag has exact two-way prop parity", () => {
     for (const [tag, validator] of Object.entries(SHAPE_VALIDATORS)) {
@@ -141,6 +146,7 @@ describe("JSX.IntrinsicElements ↔ @tldraw/tlschema", () => {
       const jsxKeys = new Set(checker.keys(type!));
       const schemaKeys = new Set(Object.keys(validator));
       const allowed = new Set<string>([...schemaKeys, ...layout]);
+      if (tag === "frame") for (const key of flowKeys) allowed.add(key);
       if (CHILDREN_TAGS.has(tag)) allowed.add("children");
       if (SRC_TAGS.has(tag)) allowed.add("src");
       const missing = [...schemaKeys].filter((key) => !jsxKeys.has(key));

@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { createServer, type InlineConfig, type ViteDevServer } from "vite";
@@ -17,6 +18,20 @@ export function viteCacheDir(projectRoot: string, cacheVariant?: string): string
   const id = createHash("sha1").update(path.resolve(projectRoot)).digest("hex").slice(0, 16);
   const suffix = cacheVariant === undefined ? "" : `-${cacheVariant.replace(/[^a-zA-Z0-9._-]/g, "-")}`;
   return path.join(tmpdir(), "solidraw-vite", `${id}${suffix}`);
+}
+
+/**
+ * The project root with symlinks resolved. Vite resolves module ids to real
+ * paths, so a symlinked root (macOS `/var` -> `/private/var`) would otherwise
+ * fall outside `server.fs.allow` and every module would answer 403.
+ */
+export function resolveProjectRoot(dir: string): string {
+  const root = path.resolve(dir);
+  try {
+    return realpathSync(root);
+  } catch {
+    return root;
+  }
 }
 
 export type ProjectServerBase = {
@@ -59,7 +74,7 @@ export type StartOptions = {
 };
 
 export async function startServer(options: StartOptions): Promise<ViteDevServer> {
-  const root = path.resolve(options.dir);
+  const root = resolveProjectRoot(options.dir);
   if (options.scratch === true) assertScratchpadInitialized(root);
 
   // Resolve the page before Vite exists: a bad selector must fail fast with the

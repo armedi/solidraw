@@ -133,6 +133,16 @@ export function shapeToPatchProps(shape: TLShape, editor?: Editor): PatchProps {
     props.h = round2(Number(p.h));
     if (typeof p.name === "string") props.name = p.name;
     if (typeof p.color === "string") props.color = p.color;
+  } else if (type === "solidraw-stack") {
+    props.w = round2(Number(p.w));
+    props.h = round2(Number(p.h));
+    if (typeof p.fill === "string") props.fill = p.fill;
+    // Any border attribute in source turns the outline on, so a chromeless
+    // stack removes all of them (an insert simply omits them).
+    for (const k of ["color", "dash", "size"]) {
+      if (!p.outline) props[k] = REMOVE_PROP;
+      else if (typeof p[k] === "string") props[k] = p[k] as string;
+    }
   } else if (type === "group") {
     // position only
   } else if (type === "text") {

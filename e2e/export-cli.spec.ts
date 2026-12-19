@@ -14,6 +14,7 @@ import {
   connectionResult,
   createFixtureProject,
   FIXTURE_PROJECT,
+  HAS_PROCFS,
   markerPids,
   pidAlive,
   probePng,
@@ -68,6 +69,17 @@ function fileNamed(files: string[], name: string): string {
 
 function luminance([r, g, b]: Rgba): number {
   return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+}
+
+/** Whether `dir` tells `x` and `X` apart. */
+function caseSensitive(dir: string): boolean {
+  const probe = path.join(dir, ".case-probe");
+  writeFileSync(probe, "");
+  try {
+    return !existsSync(path.join(dir, ".CASE-PROBE"));
+  } finally {
+    rmSync(probe, { force: true });
+  }
 }
 
 async function expectNoLeftovers(run: ExportProcess, tracking: ProcessTracking): Promise<void> {
@@ -489,20 +501,23 @@ test.describe("solidraw export", () => {
     ]);
     expect(expectPaths(again), "an existing result is overwritten in place").toEqual(singleFiles);
 
-    // Contract collision example: slugs a, A, a-2 → a, A-2, a-2-2.
-    writeFileSync(
-      path.join(project, "pages/_meta.ts"),
-      `import type { PagesMeta } from "solidraw";\n\nexport default {\n  order: ["a", "A", "a-2"],\n} satisfies PagesMeta;\n`,
-    );
-    for (const [slug, x] of [["a", 0], ["A", 200], ["a-2", 400]] as const) {
+    // Contract collision example: slugs a, A, a-2 → a, A-2, a-2-2. Pages `a`
+    // and `A` are one file on a case-insensitive filesystem (macOS default).
+    if (caseSensitive(project)) {
       writeFileSync(
-        path.join(project, "pages", `${slug}.tsx`),
-        `export default function Page() {\n  return <rect x={${x}} y={0} w={100} h={60} />;\n}\n`,
+        path.join(project, "pages/_meta.ts"),
+        `import type { PagesMeta } from "solidraw";\n\nexport default {\n  order: ["a", "A", "a-2"],\n} satisfies PagesMeta;\n`,
       );
+      for (const [slug, x] of [["a", 0], ["A", 200], ["a-2", 400]] as const) {
+        writeFileSync(
+          path.join(project, "pages", `${slug}.tsx`),
+          `export default function Page() {\n  return <rect x={${x}} y={0} w={100} h={60} />;\n}\n`,
+        );
+      }
+      const collisions = await runCli(["export", project, "--page", "a", "--page", "A", "--page", "a-2"]);
+      const collisionFiles = expectPaths(collisions);
+      expect(collisionFiles.map((file) => path.basename(file))).toEqual(["a.png", "A-2.png", "a-2-2.png"]);
     }
-    const collisions = await runCli(["export", project, "--page", "a", "--page", "A", "--page", "a-2"]);
-    const collisionFiles = expectPaths(collisions);
-    expect(collisionFiles.map((file) => path.basename(file))).toEqual(["a.png", "A-2.png", "a-2-2.png"]);
 
     // A relative -o resolves against the process cwd and is created recursively.
     const relative = await runCli(
@@ -663,6 +678,7 @@ test.describe("solidraw export", () => {
   });
 
   test("every run releases its processes and ports and leaves the project untouched", async () => {
+    test.skip(!HAS_PROCFS, "process and port tracking needs Linux procfs");
     // This is the one contract test that owns its processes end to end, so it
     // runs the in-process path: a shared daemon outlives any single run.
     const original = snapshotProject(FIXTURE_PROJECT);
