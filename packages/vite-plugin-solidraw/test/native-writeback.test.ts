@@ -1,6 +1,7 @@
 import { expect, test } from "vitest";
 import { DefaultDashStyle, DefaultFillStyle, toRichText, type TLShape } from "tldraw";
 import { shapeToPatchProps } from "../src/client/shape-patch.ts";
+import { REMOVE_PROP } from "../src/shared/source-batch.ts";
 import { shapeRecord } from "../src/renderer/shape-props.ts";
 import type { PlanEntry, SolidrawNode } from "../src/renderer/reconcile.ts";
 
@@ -89,11 +90,10 @@ test("stack props map styles/outline and resolved sizes back to JSX", () => {
   };
   const fresh = shapeRecord(plain, "page:1");
   expect(fresh.props).toMatchObject({ w: 0, h: 0, color: "blue", fill: "none", dash: "draw", size: "m", outline: false });
-  // A chromeless stack writes no border attribute, which would turn its outline on.
+  // A chromeless stack removes every border attribute, any of which would turn
+  // its outline on; so turning the outline off (an undo) clears them in source.
   const freshPatch = shapeToPatchProps({ ...fresh, type: "solidraw-stack" } as unknown as TLShape);
-  expect(freshPatch).toMatchObject({ fill: "none" });
-  for (const k of ["color", "dash", "size"]) expect(freshPatch[k]).toBeUndefined();
-  expect(shapeRecord({ ...plain, node: { ...plain.node, props: freshPatch } }, "page:1").props.outline).toBe(false);
+  expect(freshPatch).toMatchObject({ fill: "none", color: REMOVE_PROP, dash: REMOVE_PROP, size: REMOVE_PROP });
 });
 
 test("every fill style tldraw 5's panel offers survives canvas → source → canvas", () => {

@@ -324,7 +324,7 @@ export function wireCanvasToCode(editor: Editor, entryFile: string | null) {
   /** Original flow size keyword per intent, so undo can put `"fill"` / `"hug"` / omitted back. */
   const sizeRestore = new Map<string, Partial<Record<"w" | "h", { value: number; replacement: string }>>>();
   /** `"fill"` sizes a detaching drag pinned to numbers, per intent, until the child is back in its slot. */
-  const detachPins = new Map<string, Partial<Record<"w" | "h", number>>>();
+  const detachPins = new Map<string, { w?: number; h?: number; autoSize?: true }>();
   /**
    * Layout of the element a new shape was copied from (duplicate, paste), by
    * new shape id. Flow declarations live only in JSX, so the copy's insert
@@ -597,19 +597,23 @@ export function wireCanvasToCode(editor: Editor, entryFile: string | null) {
       }
       // Once detached, layout no longer sizes a `"fill"` axis, and a fresh
       // render would fall back to a default size. Pin it to the size it shows;
-      // putting the child back into its slot writes `"fill"` again. Text and
-      // tables measure their own size, so they keep the keyword.
+      // putting the child back into its slot writes `"fill"` again. Text keeps
+      // its wrapping width only with autoSize off. Tables measure their own size.
       if (
-        flowChild && info?.inFlow && shape.type !== "text" && shape.type !== "solidraw-table" &&
+        flowChild && info?.inFlow && shape.type !== "solidraw-table" &&
         typeof filtered.x === "number" && typeof filtered.y === "number"
       ) {
         const pins = detachPins.get(intent.key) ?? {};
-        for (const axis of ["w", "h"] as const) {
+        for (const axis of shape.type === "text" ? ["w"] as const : ["w", "h"] as const) {
           const decl = axis === "w" ? info.decl.w : info.decl.h;
           const value = after[axis];
           if (decl.kind !== "fill" || filtered[axis] !== undefined || typeof value !== "number") continue;
           filtered[axis] = value;
           pins[axis] = value;
+          if (shape.type === "text") {
+            filtered.autoSize = false;
+            pins.autoSize = true;
+          }
         }
         if (pins.w !== undefined || pins.h !== undefined) detachPins.set(intent.key, pins);
       }
@@ -1415,11 +1419,33 @@ export function wireCanvasToCode(editor: Editor, entryFile: string | null) {
         if (intent.source && exists(intent) && intent.shape?.type === "arrow") writeTerminals(intent, intent.source.file, false);
       }
 
+      // tldraw deletes a container with its descendants. The container's
+      // delete removes their source as well, so a descendant's own delete would
+      // name an element the batch has already removed and fail the batch.
+      const removedWithAncestor = (intent: ShapeIntent): boolean => {
+        if (intent.parent) return false;
+        const seen = new Set<string>();
+        let ref = intent.fromParent;
+        while (ref.kind === "intent" && !seen.has(ref.key)) {
+          seen.add(ref.key);
+          const parent = intents.get(ref.key);
+          if (!parent || parent.parent) return false;
+          if (
+            parent.source && !exists(parent) && !unwritable.has(parent.key) &&
+            parent.source.file === intent.source?.file
+          ) return true;
+          ref = parent.fromParent;
+        }
+        return false;
+      };
+
       // Props and deletes.
       for (const intent of intents.values()) {
         if (!intent.source || unwritable.has(intent.key)) continue;
         if (!exists(intent)) {
-          batch.operation(intent.source.file, { method: "deleteJsxElement", target: batch.source(intent.key, intent.source) });
+          if (!removedWithAncestor(intent)) {
+            batch.operation(intent.source.file, { method: "deleteJsxElement", target: batch.source(intent.key, intent.source) });
+          }
           ackExistence(intent);
           continue;
         }
@@ -1458,6 +1484,8 @@ export function wireCanvasToCode(editor: Editor, entryFile: string | null) {
                 const size = typeof filtered[axis] === "number" ? filtered[axis] : props?.[axis];
                 if (pinned !== undefined && typeof size === "number" && Math.abs(size - pinned) <= 0.5) {
                   filtered[axis] = "fill";
+                  // Layout turns autoSize off for fill text by itself.
+                  if (axis === "w" && pins.autoSize) filtered.autoSize = REMOVE_PROP;
                 }
               }
               detachPins.delete(intent.key);

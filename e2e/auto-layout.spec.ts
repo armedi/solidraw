@@ -114,6 +114,71 @@ test("dragging a flow child detaches with x/y, closes the gap, and undo restores
   expect((await shapes(page))[K("0.1")]?.w).toBeCloseTo(460, 1);
 });
 
+test("dragging wrapped fill text out of flow keeps its width across a reload", async ({ page }) => {
+  const words = "Auto layout keeps this sentence wrapped at the width of its frame ".repeat(3).trim();
+  const source = scene(`
+    <frame id="board" direction="column" w={500} padding={20} gap={10} h="hug">
+      <text id="t" w="fill">${words}</text>
+      <rect id="b" w="fill" h={60} color="green" />
+    </frame>
+  `);
+  save(FILE, source);
+  await openEditor(page, { pageName: "Diagrams" });
+  await expectEditorSyncIdle(page, { ms: 400 });
+  expect((await shapes(page))[K("0.0")]?.w).toBeCloseTo(460, 1);
+  await page.evaluate(() => { (window as any).__solidrawEditor.clearHistory(); });
+
+  const textId = (await shapes(page))[K("0.0")]!.id;
+  await page.evaluate((shapeId) => {
+    const ed = (window as any).__solidrawEditor;
+    const s = ed.getShape(shapeId);
+    ed.markHistoryStoppingPoint("detach");
+    ed.updateShape({ id: shapeId, type: "text", x: s.x + 20, y: s.y + 30 });
+  }, textId);
+  await expect.poll(() => tag("t")).toMatch(/\bx=\{/);
+  await expectEditorSyncIdle(page);
+  expectParses(FILE);
+  expect(tag("t")).toMatch(/\bw=\{460\}/);
+  expect(tag("t")).toMatch(/\bautoSize=\{false\}/);
+
+  await focusTldrawApplication(page, undefined, { escape: false });
+  await page.keyboard.press("ControlOrMeta+z");
+  await expect.poll(() => tag("t")).not.toMatch(/\bx=\{/);
+  await expect.poll(() => tag("t")).toMatch(/\bw="fill"/);
+  expect(tag("t")).not.toMatch(/\bautoSize=/);
+  await expectEditorSyncIdle(page);
+
+  await page.keyboard.press("ControlOrMeta+Shift+z");
+  await expect.poll(() => tag("t")).toMatch(/\bw=\{460\}/);
+  await expectEditorSyncIdle(page);
+  await page.reload();
+  await openEditor(page, { pageName: "Diagrams" });
+  await expectEditorSyncIdle(page, { ms: 400 });
+  expect((await shapes(page))[K("0.0")]?.w).toBeCloseTo(460, 1);
+});
+
+test("undoing a restyle of a plain stack removes its border attributes", async ({ page }) => {
+  save(FILE, scene(`<stack id="s" direction="row" gap={10}><rect id="a" w={40} h={40} color="blue" /></stack>`));
+  await openEditor(page, { pageName: "Diagrams" });
+  await expectEditorSyncIdle(page, { ms: 400 });
+  await page.evaluate(() => { (window as any).__solidrawEditor.clearHistory(); });
+  const id = (await shapes(page))[K("0")]!.id;
+  await page.evaluate((shapeId) => {
+    const ed = (window as any).__solidrawEditor;
+    ed.markHistoryStoppingPoint("restyle");
+    ed.updateShape({ id: shapeId, type: "solidraw-stack", props: { color: "red" } });
+  }, id);
+  await expect.poll(() => tag("s")).toMatch(/\bcolor="red"/);
+  await expectEditorSyncIdle(page);
+  await focusTldrawApplication(page, undefined, { escape: false });
+  await page.keyboard.press("ControlOrMeta+z");
+  await expect.poll(() => tag("s")).not.toMatch(/\b(color|dash|size)=/);
+  await expectEditorSyncIdle(page);
+  expectParses(FILE);
+  const outline = await page.evaluate((shapeId) => (window as any).__solidrawEditor.getShape(shapeId).props.outline, id);
+  expect(outline).toBe(false);
+});
+
 test("resizing a flow child writes literal w and reflows siblings; undo restores fill", async ({ page }) => {
   const source = scene(`
     <frame id="board" direction="row" w={600} padding={10} gap={10} h={100}>
@@ -221,6 +286,25 @@ test("a fixed-height rect whose label grows it keeps the gap to its sibling", as
   expect(g.stackBottom).toBeGreaterThanOrEqual(g.bBottom - 0.5);
   expect(tag("a")).toMatch(/\bh=\{40\}/);
 });
+
+for (const container of [
+  { name: "stack", jsx: `<stack id="s" direction="row" gap={10}><rect id="a" w={40} h={40} color="blue" /><rect id="b" w={40} h={40} color="red" /></stack>`, tag: /<stack\b/ },
+  { name: "freeform frame", jsx: `<frame id="s" x={0} y={0} w={300} h={200}><rect id="a" x={10} y={10} w={40} h={40} color="blue" /><rect id="b" x={60} y={10} w={40} h={40} color="red" /></frame>`, tag: /<frame\b/ },
+]) {
+  test(`deleting a ${container.name} with children removes its whole subtree from source`, async ({ page }) => {
+    save(FILE, scene(container.jsx + `<rect id="keep" x={400} y={0} w={40} h={40} color="green" />`));
+    await openEditor(page, { pageName: "Diagrams" });
+    await expectEditorSyncIdle(page, { ms: 400 });
+    const id = (await shapes(page))[K("0")]!.id;
+    await page.evaluate((shapeId) => { (window as any).__solidrawEditor.deleteShapes([shapeId]); }, id);
+    await expect.poll(() => read(FILE)).not.toMatch(container.tag);
+    await expectEditorSyncIdle(page);
+    expectParses(FILE);
+    expect(read(FILE)).not.toMatch(/id="[ab]"/);
+    expect(tag("keep")).toMatch(/color="green"/);
+    expect(await shapes(page)).not.toHaveProperty(K("0"));
+  });
+}
 
 test("duplicating a stack keeps it a flow container with its children", async ({ page }) => {
   save(FILE, scene(`<stack id="s" x={20} y={20} direction="row" gap={10} padding={[8, 16]} w={300}><rect id="a" w="fill" h={40} color="blue" /><rect id="b" w="fill" h={40} color="red" /></stack>`));

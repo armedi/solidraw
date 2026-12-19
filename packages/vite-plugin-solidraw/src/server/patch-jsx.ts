@@ -37,6 +37,15 @@ function isLockedAttribute(attr) {
 }
 
 const REMOVABLE_PROPS = new Set(["crop", "x", "y", "w", "h"]);
+/**
+ * Attributes whose mere presence means something on one tag: any border
+ * attribute turns a stack's outline on, and `autoSize` on text overrides the
+ * sizing layout picks. Turning that back off has to remove the attribute.
+ */
+const REMOVABLE_BY_TAG: Record<string, ReadonlySet<string>> = {
+  stack: new Set(["color", "dash", "size"]),
+  text: new Set(["autoSize"]),
+};
 
 export function patchJsxAttribute(
   source: string,
@@ -66,7 +75,7 @@ export function patchJsxAttribute(
   // crop, when the canvas removes it). Only that optional object prop is
   // removable; every other value is written literally.
   if (value === REMOVE_PROP) {
-    if (!REMOVABLE_PROPS.has(propName)) {
+    if (!REMOVABLE_PROPS.has(propName) && !REMOVABLE_BY_TAG[tag]?.has(propName)) {
       return { ok: false, error: `Property "${propName}" cannot be removed`, locked: true };
     }
     const attr = attrs.find((a) => t.isJSXAttribute(a) && t.isJSXIdentifier(a.name) && a.name.name === propName);

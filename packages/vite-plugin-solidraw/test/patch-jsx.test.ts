@@ -47,6 +47,25 @@ test("patchJsxAttribute removes detached x/y and writes layout size keywords", (
   if (computed.ok || !computed.locked) throw new Error("expected computed removal refusal");
 });
 
+test("patchJsxAttribute removes a stack's border attributes and a text's autoSize, and nothing else of theirs", () => {
+  const stack = `<stack color="red" dash="draw" size="m" fill="semi" />`;
+  let content = stack;
+  for (const prop of ["color", "dash", "size"]) {
+    const r = patchJsxAttribute(content, 1, 0, prop, REMOVE_PROP);
+    if (!r.ok) throw new Error(r.error);
+    content = r.content;
+  }
+  if (content !== `<stack fill="semi" />`) throw new Error(content);
+  const fill = patchJsxAttribute(stack, 1, 0, "fill", REMOVE_PROP);
+  if (fill.ok || !fill.locked) throw new Error("expected fill removal refusal");
+
+  const text = patchJsxAttribute(`<text w={460} autoSize={false}>Hi</text>`, 1, 0, "autoSize", REMOVE_PROP);
+  if (!text.ok) throw new Error(text.error);
+  if (text.content.includes("autoSize")) throw new Error(text.content);
+  const rect = patchJsxAttribute(`<rect autoSize={false} />`, 1, 0, "autoSize", REMOVE_PROP);
+  if (rect.ok || !rect.locked) throw new Error("expected autoSize removal refusal outside text");
+});
+
 test("literalText writes a copied padding array as an expression", () => {
   if (literalText("padding", "[8,16]", true) !== "{[8,16]}") throw new Error(literalText("padding", "[8,16]", true));
   if (literalText("padding", 8, true) !== "{8}") throw new Error(literalText("padding", 8, true));
