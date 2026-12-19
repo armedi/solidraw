@@ -140,14 +140,15 @@ export class StackShapeUtil extends BaseFrameLikeShapeUtil<StackShape> {
 
   override toBackgroundSvg(shape: StackShape, ctx: SvgExportContext) {
     const { w, h, color, fill, dash, size, outline } = shape.props;
-    if (fill === "none" && !outline) return null;
+    const showOutline = outline && dash !== "none";
+    if (fill === "none" && !showOutline) return null;
     const paint = paintFor(this.editor.getCurrentTheme().colors[ctx.colorMode] as unknown as Record<string, unknown>, color, fill, dash, size);
     return (
       <g>
         {fill !== "none" ? (
           <rect width={w} height={h} fill={paint.fill} fillOpacity={paint.fillOpacity} />
         ) : null}
-        {outline ? (
+        {showOutline ? (
           <rect
             width={w}
             height={h}
@@ -168,7 +169,8 @@ function StackBackground({ shape }: { shape: StackShape }) {
   const colorMode = useColorMode();
   const theme = editor.getCurrentTheme().colors[colorMode] as unknown as Record<string, unknown>;
   const { w, h, color, fill, dash, size, outline } = shape.props;
-  if (fill === "none" && !outline) return null;
+  const showOutline = outline && dash !== "none";
+  if (fill === "none" && !showOutline) return null;
   const paint = paintFor(theme, color, fill, dash, size);
   return (
     <HTMLContainer style={{ width: w, height: h, pointerEvents: "none" }}>
@@ -176,7 +178,7 @@ function StackBackground({ shape }: { shape: StackShape }) {
         {fill !== "none" ? (
           <rect width={w} height={h} fill={paint.fill} fillOpacity={paint.fillOpacity} />
         ) : null}
-        {outline ? (
+        {showOutline ? (
           <rect
             width={w}
             height={h}

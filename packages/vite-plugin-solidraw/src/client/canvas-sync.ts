@@ -507,11 +507,11 @@ export function wireCanvasToCode(editor: Editor, entryFile: string | null) {
       const filtered = filterPatchProps(shape, changed, bound);
       const info = shapeLayout(shape.id);
       const flowChild = !!info?.parentFlow;
-      // A resized flow child stays in flow; its position belongs to layout.
-      if (flowChild && (filtered.w !== undefined || filtered.h !== undefined)) {
+      // A resized attached flow child stays in flow; its position belongs to layout.
+      if (info?.inFlow && (filtered.w !== undefined || filtered.h !== undefined)) {
         delete filtered.x;
         delete filtered.y;
-        if (shape.type === "text" && info?.inFlow) delete filtered.autoSize;
+        if (shape.type === "text") delete filtered.autoSize;
       }
       // Detaching drags write both coordinates, even when only one axis moved.
       if (flowChild && (filtered.x !== undefined || filtered.y !== undefined)) {
@@ -1221,7 +1221,8 @@ export function wireCanvasToCode(editor: Editor, entryFile: string | null) {
       acknowledge(intent.file, () => {
         if (!current(intent)) return;
         for (const [key, value] of Object.entries(sent)) {
-          intent.base[key] = value;
+          if (value === REMOVE_PROP) delete intent.base[key];
+          else intent.base[key] = value;
           const change = snapshot[key], pending = intent.props[key];
           if (change && pending?.seq === change.seq && pending.value === change.value) delete intent.props[key];
         }

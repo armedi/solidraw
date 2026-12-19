@@ -11,7 +11,6 @@
  */
 import type {
   FlowAlign,
-  FlowPadding,
   FlowSpec,
   LayoutMeasurer,
   LayoutNode,
@@ -44,18 +43,6 @@ function flowKids(node: LayoutNode): LayoutNode[] {
 
 function nonFlowKids(node: LayoutNode): LayoutNode[] {
   return node.children.filter((child) => !participates(child));
-}
-
-function paddingEnd(padding: FlowPadding, direction: "row" | "column"): number {
-  return direction === "row" ? padding.right : padding.bottom;
-}
-
-function paddingCrossStart(padding: FlowPadding, direction: "row" | "column"): number {
-  return direction === "row" ? padding.top : padding.left;
-}
-
-function paddingCrossEnd(padding: FlowPadding, direction: "row" | "column"): number {
-  return direction === "row" ? padding.bottom : padding.right;
 }
 
 type PassState = {
@@ -298,10 +285,6 @@ function placeNode(node: LayoutNode, x: number, y: number, state: PassState, out
     placeNode(kid, kx, ky, state, out);
     cursor += main + spacing;
   }
-  // Keep the end padding position referenced so a future padding operator can
-  // use it without changing the algorithm's structure.
-  void paddingEnd(pad, flow.direction);
-  void paddingCrossEnd(pad, flow.direction);
 
   for (const kid of nonFlowKids(node)) {
     const kx = typeof kid.x === "number" && Number.isFinite(kid.x) ? kid.x : 0;

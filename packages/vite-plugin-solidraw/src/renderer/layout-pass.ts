@@ -445,7 +445,13 @@ function buildPass(editor: Editor, root: SolidrawNode): {
             break;
           }
           case "geo":
-          case "solidraw-rect":
+          case "solidraw-rect": {
+            if (differs(currentProps.w, box.w)) nextProps.w = box.w;
+            // A hug-height geo uses tldraw's own growY measurement; writing the
+            // measured height back into `h` would ratchet it and prevent shrink.
+            if (info.declH.kind !== "hug" && differs(currentProps.h, box.h)) nextProps.h = box.h;
+            break;
+          }
           case "frame":
           case "image":
           case "video":

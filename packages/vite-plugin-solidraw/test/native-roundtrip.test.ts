@@ -115,7 +115,8 @@ test("stack is a container for move/insert and canvas patches can remove x/y", a
   expect(moved.x).toBeTypeOf("number");
 });
 
-test("wrap, reorder and unwrap use the complete native layout vocabulary at the scene root", async () => {  setup(`<><diamond /><ellipse /><arrow /><line /><draw /><text /><group><rect /><text /></group></>`);
+test("wrap, reorder and unwrap use the complete native layout vocabulary at the scene root", async () => {
+  setup(`<><diamond /><ellipse /><arrow /><line /><draw /><text /><group><rect /><text /></group></>`);
   const wrapped = success(await api.wrapJsxChildrenInGroup(context(), { file, parentStableId: "__root__", orderedChildStableIds: ["0", "1", "2", "3", "4", "5", "6"], groupProps: { x: 0, y: 0 } }));
   success(await api.reorderJsxChildren(context(), { file, parentStableId: wrapped.stableId, orderedKeys: ["0.6", "0.5", "0.4", "0.3", "0.2", "0.1", "0.0"] }));
   expect(layouts().slice(1).map(({ tag }) => tag)).toEqual(["group", "rect", "text", "text", "draw", "line", "arrow", "ellipse", "diamond"]);

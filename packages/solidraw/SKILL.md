@@ -71,7 +71,7 @@ export const name = "Architecture";
 
 export default function ArchitecturePage() {
   return (
-    <frame id="overview" name="Architecture" w={960} h={520}>
+    <frame id="overview" name="Architecture" direction="column" w={960} h={520}>
       <stack direction="column" gap={16} padding={24} w="fill" h="hug">
         <mermaid id="flow">{`flowchart LR
   UI --> API[API Gateway]
@@ -195,15 +195,16 @@ pixel arithmetic when composing cards, rows, and mixed content. Figma-style
 props are shared by both:
 
 ```tsx
-<frame direction="column" gap={16} padding={24} align="start" justify="start">
+<frame direction="column" gap={16} padding={24} align="start" justify="start" w={960} h={420}>
   <text w="fill" size="xl"><b>Header</b></text>
-  <stack direction="row" gap={12} w="fill" h="hug">
+  <stack direction="row" gap={12} w="fill" h="fill">
     <stack w="fill" h="fill" padding={16} color="light-red" fill="semi" dash="solid">
       <text w="fill"><b>Problem</b></text>
       <text w="fill" size="s">Body text wraps to the card width.</text>
     </stack>
     <stack w="fill" h="fill" padding={16} color="light-green" fill="semi" dash="solid">
       <text w="fill"><b>Fix</b></text>
+      <text w="fill" size="s">Equal-width, equal-height cards fill the fixed frame.</text>
     </stack>
   </stack>
 </frame>
