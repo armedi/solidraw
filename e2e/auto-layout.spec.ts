@@ -139,7 +139,11 @@ test("editing hug text in a stack keeps its hug sizing", async ({ page }) => {
   await openEditor(page, { pageName: "Diagrams" });
   await expectEditorSyncIdle(page, { ms: 400 });
   const id = (await shapes(page))[K("0.0")]!.id;
-  const before = (await shapes(page))[K("0.0")]!.w!;
+  // Auto-sized text's `props.w` is tldraw's measurement at edit time, which can
+  // predate the font load; its geometry (what the layout measures) is current.
+  const textWidth = (shapeId: string): Promise<number> =>
+    page.evaluate((s) => (window as any).__solidrawEditor.getShapePageBounds(s).w, shapeId);
+  const before = await textWidth(id);
   await page.evaluate((shapeId) => {
     const ed = (window as any).__solidrawEditor;
     ed.updateShape({
@@ -153,9 +157,10 @@ test("editing hug text in a stack keeps its hug sizing", async ({ page }) => {
   expectParses(FILE);
   expect(tag("t")).not.toMatch(/\bw=/);
   const after = await shapes(page);
-  expect(after[K("0.0")]!.w!).toBeGreaterThan(before);
+  const afterW = await textWidth(id);
+  expect(afterW).toBeGreaterThan(before);
   // The sibling reflows past the wider text.
-  expect(after[K("0.1")]!.x).toBeCloseTo(after[K("0.0")]!.x + after[K("0.0")]!.w! + 10, 0);
+  expect(after[K("0.1")]!.x).toBeCloseTo(after[K("0.0")]!.x + afterW + 10, 0);
 });
 
 test("restyling or editing centered hug text in a stack keeps it attached", async ({ page }) => {
