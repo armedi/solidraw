@@ -158,6 +158,32 @@ test("editing hug text in a stack keeps its hug sizing", async ({ page }) => {
   expect(after[K("0.1")]!.x).toBeCloseTo(after[K("0.0")]!.x + after[K("0.0")]!.w! + 10, 0);
 });
 
+test("restyling or editing centered hug text in a stack keeps it attached", async ({ page }) => {
+  save(FILE, scene(`<stack id="s" direction="row" gap={10}><text id="t">A</text><text id="u" textAlign="middle">B</text><rect id="r" w={40} h={40} /></stack>`));
+  await openEditor(page, { pageName: "Diagrams" });
+  await expectEditorSyncIdle(page, { ms: 400 });
+  const all = await shapes(page);
+  const t = all[K("0.0")]!.id;
+  const u = all[K("0.1")]!.id;
+  await page.evaluate(({ t, u }) => {
+    const ed = (window as any).__solidrawEditor;
+    ed.updateShape({ id: t, type: "text", props: { size: "xl" } });
+    ed.updateShape({
+      id: u,
+      type: "text",
+      props: { richText: { type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: "A much longer label" }] }] } },
+    });
+  }, { t, u });
+  await expect.poll(() => tag("t")).toMatch(/\bsize="xl"/);
+  await expect.poll(() => read(FILE)).toContain(">A much longer label</text>");
+  await expectEditorSyncIdle(page);
+  expectParses(FILE);
+  for (const id of ["t", "u"]) expect(tag(id)).not.toMatch(/\b[xyw]=/);
+  const after = await shapes(page);
+  expect(after[K("0.1")]!.x).toBeGreaterThan(after[K("0.0")]!.x);
+  expect(after[K("0.2")]!.x).toBeGreaterThan(after[K("0.1")]!.x);
+});
+
 test("restore to auto layout action removes x/y and reopens the gap", async ({ page }) => {
   const source = scene(`
     <frame id="board" direction="column" w={500} padding={20} gap={10} h="hug">

@@ -510,12 +510,18 @@ export function wireCanvasToCode(editor: Editor, entryFile: string | null) {
       // tldraw re-measures auto-sized text as its content changes. In flow that
       // width belongs to layout: writing it would turn hug sizing into a fixed
       // width. An explicit resize turns autoSize off, so it still writes `w`.
+      // The same remeasure shifts the text's anchor; that is not a detaching
+      // drag, which changes nothing but the position.
       if (
         shape.type === "text" && info?.inFlow && info.decl.w.kind !== "fixed" &&
         (prev.props as { autoSize?: boolean }).autoSize !== false &&
         (shape.props as { autoSize?: boolean }).autoSize !== false
       ) {
         delete filtered.w;
+        if (Object.keys(changed).some((key) => key !== "x" && key !== "y")) {
+          delete filtered.x;
+          delete filtered.y;
+        }
       }
       // A resized attached flow child stays in flow; its position belongs to layout.
       if (info?.inFlow && (filtered.w !== undefined || filtered.h !== undefined)) {
