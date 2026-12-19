@@ -332,12 +332,23 @@ function createMeasurer(editor: Editor, infos: Map<string, ShapeInfo>): LayoutMe
   };
 }
 
+/**
+ * tldraw grows a geo shape past its `h` by `growY` when its label does not
+ * fit. Layout places and hugs around that rendered height; `h` itself keeps
+ * the declared value (see the geo write below).
+ */
+function geoGrowY(shape: TLShape): number {
+  if (shape.type !== "geo" && shape.type !== "solidraw-rect") return 0;
+  return Math.max(0, numProp((shape.props as Record<string, unknown>).growY) ?? 0);
+}
+
 function toLayoutNode(info: ShapeInfo): LayoutNode {
   const children = info.flowSpec ? info.children.map(toLayoutNode) : [];
+  const growY = info.declH.kind === "fixed" ? geoGrowY(info.shape) : 0;
   return {
     id: info.shapeId,
     w: info.declW,
-    h: info.declH,
+    h: growY > 0 && info.declH.kind === "fixed" ? { kind: "fixed", value: info.declH.value + growY } : info.declH,
     canSet: info.canSet,
     flow: info.flowSpec,
     inFlow: info.inFlow,
@@ -461,7 +472,9 @@ function buildPass(editor: Editor, root: SolidrawNode): {
             if (differs(currentProps.w, box.w)) nextProps.w = box.w;
             // A hug-height geo uses tldraw's own growY measurement; writing the
             // measured height back into `h` would ratchet it and prevent shrink.
-            if (info.declH.kind !== "hug" && differs(currentProps.h, box.h)) nextProps.h = box.h;
+            // A fixed height was laid out including growY; `h` stays the declared value.
+            const nextH = info.declH.kind === "fixed" ? box.h - geoGrowY(shape) : box.h;
+            if (info.declH.kind !== "hug" && differs(currentProps.h, nextH)) nextProps.h = nextH;
             break;
           }
           case "frame":

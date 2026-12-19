@@ -323,6 +323,8 @@ export function wireCanvasToCode(editor: Editor, entryFile: string | null) {
   let selectAfterReconcile: string | null = null;
   /** Original flow size keyword per intent, so undo can put `"fill"` / `"hug"` / omitted back. */
   const sizeRestore = new Map<string, Partial<Record<"w" | "h", { value: number; replacement: string }>>>();
+  /** `"fill"` sizes a detaching drag pinned to numbers, per intent, until the child is back in its slot. */
+  const detachPins = new Map<string, Partial<Record<"w" | "h", number>>>();
   /**
    * Layout of the element a new shape was copied from (duplicate, paste), by
    * new shape id. Flow declarations live only in JSX, so the copy's insert
@@ -592,6 +594,24 @@ export function wireCanvasToCode(editor: Editor, entryFile: string | null) {
           };
         }
         if (Object.keys(map).length > 0) sizeRestore.set(intent.key, map);
+      }
+      // Once detached, layout no longer sizes a `"fill"` axis, and a fresh
+      // render would fall back to a default size. Pin it to the size it shows;
+      // putting the child back into its slot writes `"fill"` again. Text and
+      // tables measure their own size, so they keep the keyword.
+      if (
+        flowChild && info?.inFlow && shape.type !== "text" && shape.type !== "solidraw-table" &&
+        typeof filtered.x === "number" && typeof filtered.y === "number"
+      ) {
+        const pins = detachPins.get(intent.key) ?? {};
+        for (const axis of ["w", "h"] as const) {
+          const decl = axis === "w" ? info.decl.w : info.decl.h;
+          const value = after[axis];
+          if (decl.kind !== "fill" || filtered[axis] !== undefined || typeof value !== "number") continue;
+          filtered[axis] = value;
+          pins[axis] = value;
+        }
+        if (pins.w !== undefined || pins.h !== undefined) detachPins.set(intent.key, pins);
       }
       for (const [key, value] of Object.entries(filtered)) {
         intent.props[key] = { value, seq };
@@ -1210,6 +1230,7 @@ export function wireCanvasToCode(editor: Editor, entryFile: string | null) {
   function removeIntent(intent: ShapeIntent) {
     intents.delete(intent.key);
     sizeRestore.delete(intent.key);
+    detachPins.delete(intent.key);
     for (const [id, key] of byShape) if (key === intent.key) byShape.delete(id);
     for (const [locator, key] of bySource) if (key === intent.key) bySource.delete(locator);
   }
@@ -1248,7 +1269,7 @@ export function wireCanvasToCode(editor: Editor, entryFile: string | null) {
         if (intent.shape) ids.add(intent.shape.id);
         for (const id of ids) fromSource.set(id, new Set([...(fromSource.get(id) ?? []), ...keys]));
       }
-      intents.clear(); byShape.clear(); bySource.clear(); orders.clear(); orderBefore.clear(); sizeRestore.clear();
+      intents.clear(); byShape.clear(); bySource.clear(); orders.clear(); orderBefore.clear(); sizeRestore.clear(); detachPins.clear();
       groupWraps.clear(); pendingUnwrap.clear(); dissolvingGroups.clear();
       if (timer) { clearTimeout(timer); timer = null; }
       withoutCanvasSync(() => {
@@ -1429,6 +1450,18 @@ export function wireCanvasToCode(editor: Editor, entryFile: string | null) {
           ) {
             filtered.x = REMOVE_PROP;
             filtered.y = REMOVE_PROP;
+            const pins = detachPins.get(intent.key);
+            const props = cur?.props as Record<string, unknown> | undefined;
+            if (pins) {
+              for (const axis of ["w", "h"] as const) {
+                const pinned = pins[axis];
+                const size = typeof filtered[axis] === "number" ? filtered[axis] : props?.[axis];
+                if (pinned !== undefined && typeof size === "number" && Math.abs(size - pinned) <= 0.5) {
+                  filtered[axis] = "fill";
+                }
+              }
+              detachPins.delete(intent.key);
+            }
           }
         }
         if (!Object.keys(filtered).length && !intent.existence) continue;

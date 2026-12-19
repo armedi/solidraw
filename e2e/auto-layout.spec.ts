@@ -88,17 +88,30 @@ test("dragging a flow child detaches with x/y, closes the gap, and undo restores
   await expect.poll(() => tag("b")).toMatch(/\by=\{/);
   await expectEditorSyncIdle(page);
   expectParses(FILE);
+  // Layout no longer sizes a detached child, so its fill width is pinned.
+  expect(tag("b")).toMatch(/\bw=\{460\}/);
   const detached = await shapes(page);
+  expect(detached[K("0.1")]?.w).toBeCloseTo(460, 1);
   expect(detached[K("0.2")]?.y).toBeCloseTo(90, 1);
 
   await focusTldrawApplication(page, undefined, { escape: false });
   await page.keyboard.press("ControlOrMeta+z");
   await expect.poll(() => tag("b")).not.toMatch(/\bx=\{/);
   await expect.poll(() => tag("b")).not.toMatch(/\by=\{/);
+  await expect.poll(() => tag("b")).toMatch(/\bw="fill"/);
   await expectEditorSyncIdle(page);
   const restored = await shapes(page);
   expect(restored[K("0.1")]?.y).toBeCloseTo(90, 1);
   expect(restored[K("0.2")]?.y).toBeCloseTo(160, 1);
+
+  // A fresh render of the saved source shows the detached geometry.
+  await page.keyboard.press("ControlOrMeta+Shift+z");
+  await expect.poll(() => tag("b")).toMatch(/\bw=\{460\}/);
+  await expectEditorSyncIdle(page);
+  await page.reload();
+  await openEditor(page, { pageName: "Diagrams" });
+  await expectEditorSyncIdle(page, { ms: 400 });
+  expect((await shapes(page))[K("0.1")]?.w).toBeCloseTo(460, 1);
 });
 
 test("resizing a flow child writes literal w and reflows siblings; undo restores fill", async ({ page }) => {
@@ -189,6 +202,26 @@ test("restyling or editing centered hug text in a stack keeps it attached", asyn
   expect(after[K("0.2")]!.x).toBeGreaterThan(after[K("0.1")]!.x);
 });
 
+test("a fixed-height rect whose label grows it keeps the gap to its sibling", async ({ page }) => {
+  save(FILE, scene(`<stack id="s" direction="column" gap={8}><rect id="a" w={40} h={40} color="blue">OK OK OK</rect><rect id="b" w={80} h={40} color="red" /></stack>`));
+  await openEditor(page, { pageName: "Diagrams" });
+  await expectEditorSyncIdle(page, { ms: 400 });
+  const geometry = () => page.evaluate((keys) => {
+    const ed = (window as any).__solidrawEditor;
+    const find = (key: string) => ed.getCurrentPageShapes().find((x: any) => x.meta?.solidrawKey === key);
+    const a = ed.getShapePageBounds(find(keys[0]).id);
+    const b = ed.getShapePageBounds(find(keys[1]).id);
+    const s = ed.getShapePageBounds(find(keys[2]).id);
+    return { aH: a.h, gap: b.y - (a.y + a.h), stackBottom: s.y + s.h, bBottom: b.y + b.h, aProp: find(keys[0]).props.h };
+  }, [K("0.0"), K("0.1"), K("0")]);
+  const g = await geometry();
+  expect(g.aH).toBeGreaterThan(40);
+  expect(g.aProp).toBeCloseTo(40, 1);
+  expect(g.gap).toBeCloseTo(8, 1);
+  expect(g.stackBottom).toBeGreaterThanOrEqual(g.bBottom - 0.5);
+  expect(tag("a")).toMatch(/\bh=\{40\}/);
+});
+
 test("duplicating a stack keeps it a flow container with its children", async ({ page }) => {
   save(FILE, scene(`<stack id="s" x={20} y={20} direction="row" gap={10} padding={[8, 16]} w={300}><rect id="a" w="fill" h={40} color="blue" /><rect id="b" w="fill" h={40} color="red" /></stack>`));
   await openEditor(page, { pageName: "Diagrams" });
@@ -209,6 +242,12 @@ test("duplicating a stack keeps it a flow container with its children", async ({
   expect(copyTag).toMatch(/\bpadding=\{\[8,16\]\}/);
   expect(copyTag).toMatch(/\bw=\{300\}/);
   expect(copyTag).not.toMatch(/\bh=/);
+  expect(copyTag).not.toMatch(/\b(color|dash|size)=/);
+  const outlines = () => page.evaluate(() => {
+    const ed = (window as any).__solidrawEditor;
+    return ed.getCurrentPageShapes().filter((s: any) => s.type === "solidraw-stack").map((s: any) => s.props.outline);
+  });
+  await expect.poll(outlines).toEqual([false, false]);
   const inner = copy.slice(0, copy.indexOf("</stack>"));
   expect((inner.match(/<rect\b/g) ?? []).length).toBe(2);
   expect((inner.match(/\bw="fill"/g) ?? []).length).toBe(2);

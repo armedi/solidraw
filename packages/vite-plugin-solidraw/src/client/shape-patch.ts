@@ -136,8 +136,13 @@ export function shapeToPatchProps(shape: TLShape, editor?: Editor): PatchProps {
   } else if (type === "solidraw-stack") {
     props.w = round2(Number(p.w));
     props.h = round2(Number(p.h));
-    for (const k of ["color", "fill", "dash", "size"]) {
-      if (typeof p[k] === "string") props[k] = p[k] as string;
+    if (typeof p.fill === "string") props.fill = p.fill;
+    // Any border attribute in source turns the outline on, so a chromeless
+    // stack writes none of them.
+    if (p.outline) {
+      for (const k of ["color", "dash", "size"]) {
+        if (typeof p[k] === "string") props[k] = p[k] as string;
+      }
     }
   } else if (type === "group") {
     // position only

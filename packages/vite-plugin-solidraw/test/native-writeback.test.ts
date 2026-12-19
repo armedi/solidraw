@@ -89,6 +89,11 @@ test("stack props map styles/outline and resolved sizes back to JSX", () => {
   };
   const fresh = shapeRecord(plain, "page:1");
   expect(fresh.props).toMatchObject({ w: 0, h: 0, color: "blue", fill: "none", dash: "draw", size: "m", outline: false });
+  // A chromeless stack writes no border attribute, which would turn its outline on.
+  const freshPatch = shapeToPatchProps({ ...fresh, type: "solidraw-stack" } as unknown as TLShape);
+  expect(freshPatch).toMatchObject({ fill: "none" });
+  for (const k of ["color", "dash", "size"]) expect(freshPatch[k]).toBeUndefined();
+  expect(shapeRecord({ ...plain, node: { ...plain.node, props: freshPatch } }, "page:1").props.outline).toBe(false);
 });
 
 test("every fill style tldraw 5's panel offers survives canvas → source → canvas", () => {
