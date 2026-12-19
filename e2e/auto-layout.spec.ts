@@ -134,6 +134,30 @@ test("resizing a flow child writes literal w and reflows siblings; undo restores
   expect(undone[K("0.0")]?.w).toBeCloseTo(186.67, 1);
 });
 
+test("editing hug text in a stack keeps its hug sizing", async ({ page }) => {
+  save(FILE, scene(`<stack id="s" direction="row" gap={10}><text id="t">A</text><rect id="r" w={40} h={40} /></stack>`));
+  await openEditor(page, { pageName: "Diagrams" });
+  await expectEditorSyncIdle(page, { ms: 400 });
+  const id = (await shapes(page))[K("0.0")]!.id;
+  const before = (await shapes(page))[K("0.0")]!.w!;
+  await page.evaluate((shapeId) => {
+    const ed = (window as any).__solidrawEditor;
+    ed.updateShape({
+      id: shapeId,
+      type: "text",
+      props: { richText: { type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: "A much longer label" }] }] } },
+    });
+  }, id);
+  await expect.poll(() => read(FILE)).toContain(">A much longer label</text>");
+  await expectEditorSyncIdle(page);
+  expectParses(FILE);
+  expect(tag("t")).not.toMatch(/\bw=/);
+  const after = await shapes(page);
+  expect(after[K("0.0")]!.w!).toBeGreaterThan(before);
+  // The sibling reflows past the wider text.
+  expect(after[K("0.1")]!.x).toBeCloseTo(after[K("0.0")]!.x + after[K("0.0")]!.w! + 10, 0);
+});
+
 test("restore to auto layout action removes x/y and reopens the gap", async ({ page }) => {
   const source = scene(`
     <frame id="board" direction="column" w={500} padding={20} gap={10} h="hug">

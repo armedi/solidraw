@@ -507,6 +507,16 @@ export function wireCanvasToCode(editor: Editor, entryFile: string | null) {
       const filtered = filterPatchProps(shape, changed, bound);
       const info = shapeLayout(shape.id);
       const flowChild = !!info?.parentFlow;
+      // tldraw re-measures auto-sized text as its content changes. In flow that
+      // width belongs to layout: writing it would turn hug sizing into a fixed
+      // width. An explicit resize turns autoSize off, so it still writes `w`.
+      if (
+        shape.type === "text" && info?.inFlow && info.decl.w.kind !== "fixed" &&
+        (prev.props as { autoSize?: boolean }).autoSize !== false &&
+        (shape.props as { autoSize?: boolean }).autoSize !== false
+      ) {
+        delete filtered.w;
+      }
       // A resized attached flow child stays in flow; its position belongs to layout.
       if (info?.inFlow && (filtered.w !== undefined || filtered.h !== undefined)) {
         delete filtered.x;
