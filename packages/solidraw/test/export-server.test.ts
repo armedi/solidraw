@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -37,7 +37,8 @@ export default function AcceptPage() {
 
 /** The harness' createExportProject: copy examples/basic, link node_modules. */
 function createProject(files: Record<string, string> = {}): string {
-  const dir = mkdtempSync(path.join(tmpdir(), "solidraw-export-server-"));
+  // Canonical path: the server realpaths its root, and cache ids hash that path.
+  const dir = realpathSync(mkdtempSync(path.join(tmpdir(), "solidraw-export-server-")));
   cpSync(EXAMPLE, dir, {
     recursive: true,
     filter: (src) => !src.split(path.sep).includes("node_modules"),
@@ -127,6 +128,20 @@ describe("export server dep cache", () => {
 });
 
 describe("export server refresh", () => {
+  it("serves a project reached through a symlinked root", { timeout: TIMEOUT }, async () => {
+    const project = createProject({ "pages/welcome.tsx": BADGE_PAGE });
+    const link = path.join(realpathSync(tmpdir()), `solidraw-export-link-${path.basename(project)}`);
+    symlinkSync(project, link, "dir");
+    try {
+      await withServer(link, {}, async (server) => {
+        expect(await fetchText(`${server.url}/pages/welcome.tsx`)).toContain("components/Badge.tsx");
+      });
+    } finally {
+      unlinkSync(link);
+      removeProject(project);
+    }
+  });
+
   it(
     "invalidates a changed child immediately and versions the importing page",
     { timeout: TIMEOUT },

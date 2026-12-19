@@ -143,7 +143,11 @@ export function syncTldrawPagesFromManifest(editor: Editor, manifest: SolidrawPa
         (opts?.selectModulePath ? manifest.find((m) => m.modulePath === opts.selectModulePath) : undefined) ??
         defaultPage;
       const existing = findExistingPage(editor, target);
-      editor.setCurrentPage(existing?.id ?? pageId(target));
+      const targetId = existing?.id ?? pageId(target);
+      // setCurrentPage always completes the active interaction, so a manifest
+      // refresh (any source write) re-selecting the same page would end a drag
+      // in progress. Only switch when the page actually changes.
+      if (editor.getCurrentPageId() !== targetId) editor.setCurrentPage(targetId);
     }
   }, { history: "ignore", ignoreShapeLock: true });
   } finally {

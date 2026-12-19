@@ -22,7 +22,7 @@ import {
 } from "vite";
 import solidraw from "vite-plugin-solidraw";
 import { projectSolidPlugin } from "./project-solid.js";
-import { projectServerBase } from "./server.js";
+import { projectServerBase, resolveProjectRoot } from "./server.js";
 import { withTimeout } from "./timeout.js";
 
 export type ExportServerOptions = {
@@ -384,7 +384,7 @@ function createModuleTracker(root: string, cacheDir: string): ModuleTracker {
 }
 
 export async function startExportServer(dir: string, options: ExportServerOptions = {}): Promise<ExportServerHandle> {
-  const root = path.resolve(dir);
+  const root = resolveProjectRoot(dir);
   // One-shot exports and the daemon each get their own cache variant so two
   // optimizer writers never touch one cacheDir; `open` keeps the unnamed one.
   const base = projectServerBase(root, options.cacheVariant ?? "export");

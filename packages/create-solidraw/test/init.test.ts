@@ -5,6 +5,7 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -30,7 +31,8 @@ const cliPkg = JSON.parse(readFileSync(path.resolve("packages/create-solidraw/pa
 const dirs: string[] = [];
 
 function tempDir(): string {
-  const dir = mkdtempSync(path.join(tmpdir(), "create-solidraw-"));
+  // Resolve symlinks (macOS /var -> /private/var) so paths match the child's $PWD.
+  const dir = realpathSync(mkdtempSync(path.join(tmpdir(), "create-solidraw-")));
   dirs.push(dir);
   return dir;
 }

@@ -14,6 +14,7 @@ import path from "node:path";
 import {
   createFixtureProject,
   envPids,
+  HAS_PROCFS,
   pidAlive,
   pidCommandLine,
   probePng,
@@ -189,6 +190,8 @@ function expectPaths(result: CliResult, expected: string[]): string[] {
 
 test.describe("shared export daemon", () => {
   test.describe.configure({ mode: "serial", timeout: 300_000 });
+  // Every daemon assertion finds the daemon and its browser through procfs.
+  test.skip(!HAS_PROCFS, "daemon process tracking needs Linux procfs");
 
   let project = "";
   let freshPageFile = "";
