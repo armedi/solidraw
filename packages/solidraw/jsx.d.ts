@@ -190,6 +190,20 @@ export type LayoutCommon = ShapeEventProps & {
   id?: string;
 };
 
+/** Figma-style size: fixed pixels, fit content, or fill the parent. */
+export type LayoutSize = number | "hug" | "fill";
+
+export type LayoutPadding = number | [number, number] | [number, number, number, number];
+
+/** Shared Auto Layout props for `<stack>` and flow-enabled `<frame>`. */
+export type FlowContainerProps = {
+  direction?: "column" | "row";
+  gap?: number;
+  padding?: LayoutPadding;
+  align?: "start" | "middle" | "end";
+  justify?: "start" | "middle" | "end" | "space-between";
+};
+
 /**
  * Branded string ids (`IndexKey`, `TLAssetId`) cannot be written as JSX
  * literals, so only their brand is removed; every other literal union (colors,
@@ -210,7 +224,9 @@ type Unbrand<T> = T extends string
       : T;
 
 /** A native tldraw shape's props, all optional for JSX attributes. */
-type NativeProps<P> = { [K in keyof P]?: Unbrand<P[K]> };
+type NativeProps<P> = {
+  [K in keyof P]?: K extends "w" | "h" ? LayoutSize : Unbrand<P[K]>;
+};
 
 /**
  * Geo tags keep the same props as `<geo>`; the five convenience tags fix the
@@ -264,7 +280,18 @@ export type ArrowProps = LayoutCommon &
     children?: unknown;
   };
 
-export type FrameProps = LayoutCommon & NativeProps<TLFrameShapeProps> & { children?: unknown };
+export type FrameProps = LayoutCommon & NativeProps<TLFrameShapeProps> & FlowContainerProps & { children?: unknown };
+
+export type StackProps = LayoutCommon &
+  FlowContainerProps & {
+    w?: LayoutSize;
+    h?: LayoutSize;
+    color?: SolidrawStyleColor | string;
+    fill?: "none" | "semi" | "solid" | "pattern" | "fill" | "lined-fill";
+    dash?: "draw" | "solid" | "dashed" | "dotted" | "none";
+    size?: "s" | "m" | "l" | "xl";
+    children?: unknown;
+  };
 
 export type GroupProps = LayoutCommon & NativeProps<TLGroupShapeProps> & { children?: unknown };
 
@@ -304,6 +331,15 @@ export namespace JSX {
     bookmark: BookmarkProps;
     embed: EmbedProps;
     /**
+     * Figma-style Auto Layout container (tldraw shape `solidraw-stack`).
+     * Flows its children as a column by default; transparent unless `color`,
+     * `fill`, `dash` or `size` are set. A child with explicit `x` or `y` (or
+     * an `<arrow>`) is excluded from flow; `<text w="fill">` wraps
+     * automatically (`autoSize={false}`).
+     */
+    stack: StackProps;
+
+    /**
      * Mermaid syntax rendered locally by Pele as one non-resizable diagram.
      * Source is `code` / `source` or text children. `css` styles this one
      * diagram; it is scoped to the rendered SVG. Canvas edits write only
@@ -330,7 +366,7 @@ export namespace JSX {
      * the table's defaults and an explicit `<text>` overrides them per cell.
      */
     table: LayoutCommon & {
-      w?: number;
+      w?: LayoutSize;
       color?: SolidrawStyleColor | string;
       labelColor?: SolidrawStyleColor | string;
       fill?: "none" | "semi" | "solid" | "pattern" | "fill" | "lined-fill";

@@ -46,13 +46,12 @@ import { STYLE_COLORS, type TableCell, type TableShape } from "../shared/shapes.
 import { isEventHandlerProp } from "../shared/event-props.ts";
 import {
   cellAtPoint,
-  layoutTable,
   TABLE_CELL_PADDING_X as TABLE_CELL_PADDING_X_DEFAULT,
   TABLE_CELL_PADDING_Y as TABLE_CELL_PADDING_Y_DEFAULT,
   TABLE_MIN_COLUMN_WIDTH,
-  type Measure,
   type TableLayout,
 } from "../table/layout.ts";
+import { tableLayoutForShape } from "../table/measure.ts";
 import {
   boldRichText,
   getCellTextStyle,
@@ -85,26 +84,8 @@ function activeCellOf(rows: TableCell[][], active: ActiveCell | undefined): { ro
   return cell ? { row: active.row, cell } : undefined;
 }
 
-/** tldraw's measurement callback, in the shape's own units. */
-function measureWith(editor: Editor): Measure {
-  return ({ html, fontFamily, fontSize, lineHeight, fontWeight, maxWidth }) => {
-    const size = editor.textMeasure.measureHtml(html, {
-      fontFamily,
-      fontSize,
-      lineHeight,
-      fontWeight,
-      fontStyle: "normal",
-      padding: "0px",
-      maxWidth,
-    });
-    return { w: size.w, h: size.h };
-  };
-}
-
 /** The table's layout at the shape's current content, width and theme. */
 export function tableLayoutFor(editor: Editor, shape: TableShape, colorMode?: "light" | "dark"): TableLayout {
-  const theme = editor.getCurrentTheme();
-  const mode = colorMode ?? editor.getColorMode();
   const props = shape.props;
   const active = activeCells.get(shape.id);
   const buffer = props.richText as TLRichText | undefined;
@@ -114,16 +95,7 @@ export function tableLayoutFor(editor: Editor, shape: TableShape, colorMode?: "l
   if (active && buffer && rows[active.row]?.[active.cell]) {
     rows[active.row]![active.cell] = { ...rows[active.row]![active.cell]!, richText: buffer };
   }
-  return layoutTable({
-    rows,
-    width: props.w,
-    measure: measureWith(editor),
-    html: (cell) => renderHtmlFromRichTextForMeasurement(editor, (cell.richText ?? toRichText("")) as TLRichText),
-    cellTheme: (cell) => {
-      const style = getCellTextStyle(theme, mode, props, cell);
-      return { fontFamily: style.fontFamily, fontSize: style.fontSize * style.scale, lineHeight: style.lineHeight };
-    },
-  });
+  return tableLayoutForShape(editor, shape, colorMode, { width: props.w, rows });
 }
 
 function fontWeightOf(cell: TableCell) {

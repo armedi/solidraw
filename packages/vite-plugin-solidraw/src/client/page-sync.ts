@@ -145,7 +145,7 @@ export function syncTldrawPagesFromManifest(editor: Editor, manifest: SolidrawPa
       const existing = findExistingPage(editor, target);
       editor.setCurrentPage(existing?.id ?? pageId(target));
     }
-  });
+  }, { history: "ignore", ignoreShapeLock: true });
   } finally {
     syncingFromRemote = false;
   }

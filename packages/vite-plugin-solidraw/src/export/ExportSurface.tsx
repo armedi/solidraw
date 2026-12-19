@@ -3,9 +3,10 @@ import { Tldraw, type Editor } from "tldraw";
 import { setEditor as setRendererEditor } from "vite-plugin-solidraw/renderer";
 import { MermaidShapeUtil } from "../client/MermaidShapeUtil.tsx";
 import { TableShapeUtil } from "../client/TableShapeUtil.tsx";
+import { StackShapeUtil } from "../client/StackShapeUtil.tsx";
 import { installExportBridge } from "./bridge.ts";
 
-const shapeUtils = [MermaidShapeUtil, TableShapeUtil];
+const shapeUtils = [MermaidShapeUtil, TableShapeUtil, StackShapeUtil];
 
 /**
  * The export page's whole surface: tldraw with its defaults plus the Mermaid

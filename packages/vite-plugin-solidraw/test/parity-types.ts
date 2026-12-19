@@ -23,6 +23,7 @@ import type {
   BookmarkProps,
   DrawProps,
   EmbedProps,
+  FlowContainerProps,
   FrameProps,
   GeoProps,
   GroupProps,
@@ -33,6 +34,7 @@ import type {
   NoteProps,
   ShapeEventProps,
   SolidrawShapeRef,
+  StackProps,
   TextProps,
   VideoProps,
 } from "../jsx";
@@ -65,8 +67,10 @@ type _DrawExtra = Assert<Equal<Extra<DrawProps, never>, keyof TLDrawShapeProps>>
 type _DrawMissing = Assert<Equal<Missing<DrawProps, TLDrawShapeProps>, never>>;
 type _HighlightExtra = Assert<Equal<Extra<HighlightProps, never>, keyof TLHighlightShapeProps>>;
 type _HighlightMissing = Assert<Equal<Missing<HighlightProps, TLHighlightShapeProps>, never>>;
-type _FrameExtra = Assert<Equal<Extra<FrameProps, "children">, keyof TLFrameShapeProps>>;
+type _FrameExtra = Assert<Equal<Extra<FrameProps, "children" | keyof FlowContainerProps>, keyof TLFrameShapeProps>>;
 type _FrameMissing = Assert<Equal<Missing<FrameProps, TLFrameShapeProps>, never>>;
+type _FlowKeys = Assert<Equal<keyof FlowContainerProps, "direction" | "gap" | "padding" | "align" | "justify">>;
+type _StackExtra = Assert<Equal<Extra<StackProps, "children" | keyof FlowContainerProps>, "w" | "h" | "color" | "fill" | "dash" | "size">>;
 type _GroupExtra = Assert<Equal<Extra<GroupProps, "children">, keyof TLGroupShapeProps>>;
 type _GroupMissing = Assert<Equal<Missing<GroupProps, TLGroupShapeProps>, never>>;
 type _ImageExtra = Assert<Equal<Extra<ImageProps, "src">, keyof TLImageShapeProps>>;
@@ -88,6 +92,13 @@ const _arrowBinding: ArrowProps = { start: { to: {}, normalizedAnchor: { x: 0.25
 const _lineRecord: LineProps = { points: { a1: { id: "a1", index: "a1", x: 0, y: 0 } } };
 const _drawPath: DrawProps = { segments: [{ type: "free", path: "abc", dim: 2 }] };
 const _imageSrc: ImageProps = { src: "/image.png", crop: { topLeft: { x: 0, y: 0 }, bottomRight: { x: 1, y: 1 } } };
+const _flowFrame: FrameProps = { direction: "row", gap: 12, padding: [8, 16], align: "middle", justify: "space-between", w: "fill", h: "hug" };
+const _flowStack: StackProps = { direction: "column", padding: [1, 2, 3, 4], w: 320, h: "fill", fill: "semi", color: "blue", dash: "solid", size: "m" };
+const _flowText: TextProps = { w: "fill", autoSize: false };
+// @ts-expect-error only the three layout sizing values are accepted
+const _noBadSize: StackProps = { w: "stretch" };
+// @ts-expect-error padding only accepts 1, 2 or 4 values
+const _noBadPadding: FrameProps = { padding: [1, 2, 3] };
 
 // Arrow terminals: a real binding object and a point type-check; malformed ones do not.
 const _arrowPoint: ArrowProps = { start: { x: 0, y: 0 } };

@@ -39,6 +39,19 @@ export type SolidrawRectShapeProps = {
   size: TLDefaultSizeStyle;
 };
 
+/** Stored props of the `<stack>` Auto Layout container shape. */
+export type StackShapeProps = {
+  /** Resolved outer size (layout keywords live only in JSX). */
+  w: number;
+  h: number;
+  color: TLDefaultColorStyle;
+  fill: TLDefaultFillStyle;
+  dash: TLDefaultDashStyle;
+  size: TLDefaultSizeStyle;
+  /** Border style was set in JSX (or by the style panel); see StackShapeUtil. */
+  outline: boolean;
+};
+
 /**
  * One table cell, already normalized from JSX (`<td>Hi</td>` and
  * `<td><text>Hi</text></td>` both arrive as rich text).
@@ -92,12 +105,14 @@ declare module "tldraw" {
     "solidraw-mermaid": MermaidShapeProps;
     "solidraw-rect": SolidrawRectShapeProps;
     "solidraw-table": TableShapeProps;
+    "solidraw-stack": StackShapeProps;
   }
 }
 
 export type MermaidShape = TLShape<"solidraw-mermaid">;
 export type SolidrawRectShape = TLShape<"solidraw-rect">;
 export type TableShape = TLShape<"solidraw-table">;
+export type StackShape = TLShape<"solidraw-stack">;
 
 /** Native tldraw geo kinds (GeoShapeGeoStyle). */
 export const GEO_KINDS = GeoShapeGeoStyle.values;
@@ -140,6 +155,7 @@ export const LAYOUT_TAGS = new Set([
   "highlight",
   "frame",
   "group",
+  "stack",
   "image",
   "video",
   "bookmark",
@@ -169,7 +185,7 @@ export function isTableStructureTag(tag: string): boolean {
 }
 
 /** Shapes that may wrap layout children in JSX (tldraw parent containers). */
-export const CONTAINER_TAGS = new Set(["frame", "group"]);
+export const CONTAINER_TAGS = new Set(["frame", "group", "stack"]);
 
 export function isLayoutTag(tag: string): boolean {
   return LAYOUT_TAGS.has(tag.toLowerCase());
@@ -203,6 +219,7 @@ export function tagToTldrawType(tag: string): string | null {
   }
   if (t === "mermaid") return "solidraw-mermaid";
   if (t === "table") return "solidraw-table";
+  if (t === "stack") return "solidraw-stack";
   return null;
 }
 
@@ -218,6 +235,7 @@ export function tagFromTldrawShape(type: string, props?: Record<string, unknown>
   if (type === "solidraw-rect") return "rect"; // legacy shapes on canvas
   if (type === "solidraw-mermaid") return "mermaid";
   if (type === "solidraw-table") return "table";
+  if (type === "solidraw-stack") return "stack";
   if (LAYOUT_TAGS.has(type)) return type;
   return null;
 }

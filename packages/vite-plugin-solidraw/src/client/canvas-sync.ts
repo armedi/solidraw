@@ -10,7 +10,11 @@ import {
   appliedSourceRevision,
   isApplyingScene,
   onReconcile,
+  parseSizeDecl,
   reconcile,
+  setLayoutOverrideProvider,
+  shapeLayout,
+  type LayoutOverride,
 } from "vite-plugin-solidraw/renderer";
 import {
   resolveSceneRoot,
@@ -281,8 +285,49 @@ export function wireCanvasToCode(editor: Editor, entryFile: string | null) {
   /** Groups whose children are moving out as part of an unwrap, not a user move. */
   const dissolvingGroups = new Set<TLShapeId>();
   let selectAfterReconcile: string | null = null;
+  /** Original flow size keyword per intent, so undo can put `"fill"` / `"hug"` / omitted back. */
+  const sizeRestore = new Map<string, Partial<Record<"w" | "h", { value: number; replacement: string }>>>();
 
   const pageFile = () => activeEntryFile?.replace(/^\//, "") ?? sceneRoot?.file ?? "";
+
+  /** Pending user edits are the layout pass's view of canvas truth until source catches up. */
+  const overrideForShape = (shapeId: string): LayoutOverride | undefined => {
+    let intent: ShapeIntent | undefined;
+    const key = byShape.get(shapeId as TLShapeId);
+    if (key) intent = intents.get(key);
+    if (!intent) {
+      for (const candidate of intents.values()) {
+        if (candidate.shape?.id === shapeId) {
+          intent = candidate;
+          break;
+        }
+      }
+    }
+    if (!intent) return undefined;
+    const override: LayoutOverride = {};
+    const xChange = intent.props.x;
+    const yChange = intent.props.y;
+    if (xChange || yChange) {
+      if (xChange?.value === REMOVE_PROP || yChange?.value === REMOVE_PROP) {
+        override.detached = false;
+      } else {
+        const live = editor.getShape(shapeId as TLShapeId);
+        const px = typeof xChange?.value === "number" ? xChange.value : live?.x;
+        const py = typeof yChange?.value === "number" ? yChange.value : live?.y;
+        const slot = shapeLayout(shapeId)?.slot;
+        override.detached = !(
+          slot && px !== undefined && py !== undefined &&
+          Math.abs(px - slot.x) <= 0.5 && Math.abs(py - slot.y) <= 0.5
+        );
+      }
+    }
+    const wChange = intent.props.w;
+    const hChange = intent.props.h;
+    if (wChange) override.w = parseSizeDecl(wChange.value);
+    if (hChange) override.h = parseSizeDecl(hChange.value);
+    return Object.keys(override).length > 0 ? override : undefined;
+  };
+  setLayoutOverrideProvider(overrideForShape);
 
   const intentFor = (shape: TLShape): ShapeIntent | undefined => {
     const src = sourceOf(shape);
@@ -459,7 +504,38 @@ export function wireCanvasToCode(editor: Editor, entryFile: string | null) {
       const bound = shape.type === "arrow" && TERMINALS.some((term) =>
         (intent.terminals[term]?.value ?? intent.baseTerminals[term])?.kind === "target");
       const seq = ++editSeq;
-      for (const [key, value] of Object.entries(filterPatchProps(shape, changed, bound))) {
+      const filtered = filterPatchProps(shape, changed, bound);
+      const info = shapeLayout(shape.id);
+      const flowChild = !!info?.parentFlow;
+      // A resized flow child stays in flow; its position belongs to layout.
+      if (flowChild && (filtered.w !== undefined || filtered.h !== undefined)) {
+        delete filtered.x;
+        delete filtered.y;
+        if (shape.type === "text" && info?.inFlow) delete filtered.autoSize;
+      }
+      // Detaching drags write both coordinates, even when only one axis moved.
+      if (flowChild && (filtered.x !== undefined || filtered.y !== undefined)) {
+        if (filtered.x === undefined) filtered.x = after.x!;
+        if (filtered.y === undefined) filtered.y = after.y!;
+      }
+      // Remember the source keyword before a flow resize overwrites it with a number.
+      if (info && (filtered.w !== undefined || filtered.h !== undefined)) {
+        const map = sizeRestore.get(intent.key) ?? {};
+        for (const axis of ["w", "h"] as const) {
+          if (filtered[axis] === undefined) continue;
+          if (map[axis]) continue;
+          const decl = axis === "w" ? info.decl.w : info.decl.h;
+          if (decl.kind === "fixed") continue;
+          const beforeValue = before[axis];
+          if (typeof beforeValue !== "number") continue;
+          map[axis] = {
+            value: beforeValue,
+            replacement: decl.kind === "fill" ? "fill" : decl.explicit ? "hug" : REMOVE_PROP,
+          };
+        }
+        if (Object.keys(map).length > 0) sizeRestore.set(intent.key, map);
+      }
+      for (const [key, value] of Object.entries(filtered)) {
         intent.props[key] = { value, seq };
       }
     }
@@ -605,6 +681,25 @@ export function wireCanvasToCode(editor: Editor, entryFile: string | null) {
       if (!intent.source) continue;
       const live = liveShapeForSource(intent.source);
       if (live) rebaseFromScene(live);
+      if (live) {
+        const info = shapeLayout(live.id);
+        const map = sizeRestore.get(intent.key);
+        if (info && map && reason !== "layout") {
+          for (const axis of ["w", "h"] as const) {
+            const restore = map[axis];
+            if (!restore || intent.props[axis]) continue;
+            const decl = axis === "w" ? info.decl.w : info.decl.h;
+            const restored =
+              restore.replacement === "fill"
+                ? decl.kind === "fill"
+                : restore.replacement === "hug"
+                  ? decl.kind === "hug" && decl.explicit
+                  : decl.kind === "hug" && !decl.explicit;
+            if (restored) delete map[axis];
+          }
+          if (!map.w && !map.h) sizeRestore.delete(intent.key);
+        }
+      }
     }
     if (reason === "mount" || reason === "fallback") {
       orderBefore.clear();
@@ -967,7 +1062,10 @@ export function wireCanvasToCode(editor: Editor, entryFile: string | null) {
     const canonical = found?.id !== provId ? found : undefined;
     if (canonical) {
       const canonicalShape = editor.getShape(canonical.id);
-      const isContainer = canonicalShape?.type === "frame" || canonicalShape?.type === "group";
+      const isContainer =
+        canonicalShape?.type === "frame" ||
+        canonicalShape?.type === "group" ||
+        canonicalShape?.type === "solidraw-stack";
       const replacement: ParentRef = isContainer
         ? { kind: "intent", key: intent.key }
         : canonicalShape?.parentId
@@ -1050,6 +1148,7 @@ export function wireCanvasToCode(editor: Editor, entryFile: string | null) {
 
   function removeIntent(intent: ShapeIntent) {
     intents.delete(intent.key);
+    sizeRestore.delete(intent.key);
     for (const [id, key] of byShape) if (key === intent.key) byShape.delete(id);
     for (const [locator, key] of bySource) if (key === intent.key) bySource.delete(locator);
   }
@@ -1088,7 +1187,7 @@ export function wireCanvasToCode(editor: Editor, entryFile: string | null) {
         if (intent.shape) ids.add(intent.shape.id);
         for (const id of ids) fromSource.set(id, new Set([...(fromSource.get(id) ?? []), ...keys]));
       }
-      intents.clear(); byShape.clear(); bySource.clear(); orders.clear(); orderBefore.clear();
+      intents.clear(); byShape.clear(); bySource.clear(); orders.clear(); orderBefore.clear(); sizeRestore.clear();
       groupWraps.clear(); pendingUnwrap.clear(); dissolvingGroups.clear();
       if (timer) { clearTimeout(timer); timer = null; }
       withoutCanvasSync(() => {
@@ -1241,8 +1340,35 @@ export function wireCanvasToCode(editor: Editor, entryFile: string | null) {
           ackExistence(intent);
           continue;
         }
-        const filtered = Object.fromEntries(Object.entries(intent.props).map(([key, change]) => [key, change.value]));
+        const filtered: Record<string, string | number | boolean> = Object.fromEntries(
+          Object.entries(intent.props).map(([key, change]) => [key, change.value]),
+        );
         if (reparentedThisFlush.has(intent.key)) { delete filtered.x; delete filtered.y; delete filtered.rotation; }
+        const live = liveShapeForIntent(intent);
+        const info = live ? shapeLayout(live.id) : intent.shape ? shapeLayout(intent.shape.id) : undefined;
+        const restore = sizeRestore.get(intent.key);
+        if (info && restore) {
+          for (const axis of ["w", "h"] as const) {
+            const value = filtered[axis];
+            const r = restore[axis];
+            if (r && typeof value === "number" && Math.abs(value - r.value) <= 0.5) {
+              filtered[axis] = r.replacement;
+            }
+          }
+        }
+        if (info?.parentFlow && (filtered.x !== undefined || filtered.y !== undefined)) {
+          const slot = info.slot;
+          const cur = live ?? intent.shape;
+          const px = typeof filtered.x === "number" ? filtered.x : cur?.x;
+          const py = typeof filtered.y === "number" ? filtered.y : cur?.y;
+          if (
+            slot && typeof px === "number" && typeof py === "number" &&
+            Math.abs(px - slot.x) <= 0.5 && Math.abs(py - slot.y) <= 0.5
+          ) {
+            filtered.x = REMOVE_PROP;
+            filtered.y = REMOVE_PROP;
+          }
+        }
         if (!Object.keys(filtered).length && !intent.existence) continue;
         batch.operation(intent.source.file, { method: "patchJsxProps", target: batch.source(intent.key, intent.source), props: filtered });
         ackProps(intent, filtered, intent.props);

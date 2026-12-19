@@ -1,5 +1,6 @@
 import { test } from "vitest";
 import { patchJsxAttribute } from "../src/server/patch-jsx.ts";
+import { REMOVE_PROP } from "../src/shared/source-batch.ts";
 
 const sample = `export default function App() {
   return (
@@ -15,6 +16,35 @@ test("patchJsxAttribute updates numeric prop", () => {
   const result = patchJsxAttribute(sample, 4, 6, "x", 120);
   if (!result.ok) throw new Error(result.error);
   if (!result.content.includes("x={120}")) throw new Error("expected x={120}");
+});
+
+test("patchJsxAttribute removes detached x/y and writes layout size keywords", () => {
+  const src = `export default function App() {
+  return (
+    <stack id="board" direction="column">
+      <rect id="a" x={5} y={10} w="hug" h={40} />
+    </stack>
+  );
+}
+`;
+  const noX = patchJsxAttribute(src, 0, 0, "x", REMOVE_PROP, "0.0");
+  if (!noX.ok) throw new Error(noX.error);
+  if (noX.content.includes("x={5}")) throw new Error(noX.content);
+  if (!noX.content.includes("y={10}")) throw new Error(noX.content);
+  const noY = patchJsxAttribute(noX.content, 0, 0, "y", REMOVE_PROP, "0.0");
+  if (!noY.ok) throw new Error(noY.error);
+  if (noY.content.includes("y={10}")) throw new Error(noY.content);
+  const fill = patchJsxAttribute(noY.content, 0, 0, "w", "fill", "0.0");
+  if (!fill.ok) throw new Error(fill.error);
+  if (!fill.content.includes('w="fill"')) throw new Error(fill.content);
+  const removedW = patchJsxAttribute(fill.content, 0, 0, "w", REMOVE_PROP, "0.0");
+  if (!removedW.ok) throw new Error(removedW.error);
+  if (removedW.content.includes('w="fill"')) throw new Error(removedW.content);
+  // Removing a non-removable or computed prop is still refused.
+  const refused = patchJsxAttribute(src, 0, 0, "color", REMOVE_PROP, "0.0");
+  if (refused.ok || !refused.locked) throw new Error("expected color removal refusal");
+  const computed = patchJsxAttribute(`<rect x={pos.x} />`, 1, 0, "x", REMOVE_PROP);
+  if (computed.ok || !computed.locked) throw new Error("expected computed removal refusal");
 });
 
 test("patchJsxAttribute rejects computed props", () => {

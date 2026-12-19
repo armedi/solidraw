@@ -1,0 +1,341 @@
+import { expect, test } from "@playwright/test";
+import path from "node:path";
+import { registerExampleIsolation } from "./example-isolation.ts";
+import {
+  createExportProject,
+  exportPageUrl,
+  removeExportProject,
+  startExportServer,
+} from "./export-harness.ts";
+import {
+  dragOnCanvas,
+  expectEditorSyncIdle,
+  expectParses,
+  focusTldrawApplication,
+  openEditor,
+  read,
+  save,
+  shapes,
+} from "./helpers.ts";
+
+registerExampleIsolation();
+
+const FILE = path.resolve("examples/basic/pages/diagrams.tsx");
+const K = (id: string) => `pages/diagrams.tsx#${id}`;
+const scene = (jsx: string) =>
+  `/** @solidraw-page-id solidraw-e2e000000000004 */\nexport const name = "Diagrams";\nexport default function Page() { return (<>${jsx}</>); }\n`;
+const tag = (id: string) => {
+  const src = read(FILE);
+  const m = src.match(new RegExp(`<[^>]*id="${id}"[^>]*>`));
+  return m?.[0] ?? "";
+};
+
+test("loading a flow page writes nothing, creates no undo entries, and lays out cleanly", async ({ page }) => {
+  const source = scene(`
+    <frame id="board" direction="column" w={500} padding={20} gap={10} h="hug">
+      <text id="title" w="fill" size="l"><b>Header</b></text>
+      <stack id="cards" direction="row" gap={10} w="fill" h="hug">
+        <rect id="a" w="fill" h={60} color="blue" fill="semi" dash="solid" />
+        <rect id="b" w="fill" h={60} color="green" fill="semi" dash="solid" />
+      </stack>
+    </frame>
+  `);
+  save(FILE, source);
+  await page.goto("/?page=diagrams");
+  await page.waitForFunction(() => {
+    const ed = (window as any).__solidrawEditor;
+    return ed && ed.getCurrentPage().name === "Diagrams" && ed.getCurrentPageShapes().some((s: any) => s.meta?.solidrawKey);
+  }, { timeout: 45_000 });
+  await expectEditorSyncIdle(page, { ms: 500 });
+  expect(read(FILE)).toBe(source);
+  expect(await page.evaluate(() => (window as any).__solidrawEditor.canUndo())).toBe(false);
+  const all = await shapes(page);
+  // Local x/y are parent-relative: cards stack at frame padding 20, each card
+  // fills (460 - 10) / 2 = 225, the second card starts at 225 + 10 = 235.
+  expect(all[K("0.1")]?.x).toBeCloseTo(20, 1);
+  expect(all[K("0.1")]?.w).toBeCloseTo(460, 0);
+  expect(all[K("0.1.0")]?.x).toBeCloseTo(0, 1);
+  expect(all[K("0.1.0")]?.w).toBeCloseTo(225, 0);
+  expect(all[K("0.1.1")]?.x).toBeCloseTo(235, 1);
+  expect(all[K("0.1")]?.y).toBeGreaterThan(20);
+});
+
+test("dragging a flow child detaches with x/y, closes the gap, and undo restores flow", async ({ page }) => {
+  const source = scene(`
+    <frame id="board" direction="column" w={500} padding={20} gap={10} h="hug">
+      <rect id="a" w="fill" h={60} color="blue" fill="semi" dash="solid" />
+      <rect id="b" w="fill" h={60} color="green" fill="semi" dash="solid" />
+      <rect id="c" w="fill" h={60} color="red" fill="semi" dash="solid" />
+    </frame>
+  `);
+  save(FILE, source);
+  await openEditor(page, { pageName: "Diagrams" });
+  await expectEditorSyncIdle(page, { ms: 400 });
+  const before = await shapes(page);
+  expect(before[K("0.1")]?.y).toBeCloseTo(90, 1);
+  expect(before[K("0.2")]?.y).toBeCloseTo(160, 1);
+  await page.evaluate(() => { (window as any).__solidrawEditor.clearHistory(); });
+  await expect.poll(() => shapes(page)).toBeTruthy();
+
+  const from = await page.evaluate((key) => {
+    const ed = (window as any).__solidrawEditor;
+    const s = ed.getCurrentPageShapes().find((x: any) => x.meta?.solidrawKey === key);
+    const b = ed.getShapePageBounds(s.id);
+    return ed.pageToScreen({ x: b.x + b.w / 2, y: b.y + b.h / 2 });
+  }, K("0.1"));
+  await dragOnCanvas(page, from, { x: from.x + 20, y: from.y + 70 });
+  await expect.poll(() => tag("b")).toMatch(/\bx=\{/);
+  await expect.poll(() => tag("b")).toMatch(/\by=\{/);
+  await expectEditorSyncIdle(page);
+  expectParses(FILE);
+  const detached = await shapes(page);
+  expect(detached[K("0.2")]?.y).toBeCloseTo(90, 1);
+
+  await focusTldrawApplication(page, undefined, { escape: false });
+  await page.keyboard.press("ControlOrMeta+z");
+  await expect.poll(() => tag("b")).not.toMatch(/\bx=\{/);
+  await expect.poll(() => tag("b")).not.toMatch(/\by=\{/);
+  await expectEditorSyncIdle(page);
+  const restored = await shapes(page);
+  expect(restored[K("0.1")]?.y).toBeCloseTo(90, 1);
+  expect(restored[K("0.2")]?.y).toBeCloseTo(160, 1);
+});
+
+test("resizing a flow child writes literal w and reflows siblings; undo restores fill", async ({ page }) => {
+  const source = scene(`
+    <frame id="board" direction="row" w={600} padding={10} gap={10} h={100}>
+      <rect id="a" w="fill" h="fill" color="blue" fill="semi" dash="solid" />
+      <rect id="b" w="fill" h="fill" color="green" fill="semi" dash="solid" />
+      <rect id="c" w="fill" h="fill" color="red" fill="semi" dash="solid" />
+    </frame>
+  `);
+  save(FILE, source);
+  await openEditor(page, { pageName: "Diagrams" });
+  await expectEditorSyncIdle(page, { ms: 400 });
+  await page.evaluate(() => { (window as any).__solidrawEditor.clearHistory(); });
+  const id = (await shapes(page))[K("0.0")]!.id;
+  await page.evaluate((shapeId) => {
+    const ed = (window as any).__solidrawEditor;
+    ed.updateShape({ id: shapeId, type: "geo", props: { w: 120 } });
+  }, id);
+  await expect.poll(() => tag("a")).toMatch(/\bw=\{120\}/);
+  await expectEditorSyncIdle(page);
+  expectParses(FILE);
+  const after = await shapes(page);
+  expect(after[K("0.0")]?.w).toBeCloseTo(120, 1);
+  expect(after[K("0.1")]?.w).toBeCloseTo(220, 1);
+  expect(after[K("0.2")]?.x).toBeCloseTo(370, 1);
+
+  await focusTldrawApplication(page, undefined, { escape: false });
+  await page.keyboard.press("ControlOrMeta+z");
+  await expect.poll(() => tag("a")).toMatch(/\bw="fill"/);
+  await expectEditorSyncIdle(page);
+  const undone = await shapes(page);
+  expect(undone[K("0.0")]?.w).toBeCloseTo(186.67, 1);
+});
+
+test("restore to auto layout action removes x/y and reopens the gap", async ({ page }) => {
+  const source = scene(`
+    <frame id="board" direction="column" w={500} padding={20} gap={10} h="hug">
+      <rect id="a" w="fill" h={60} color="blue" fill="semi" dash="solid" />
+      <rect id="b" x={5} y={300} w="fill" h={60} color="green" fill="semi" dash="solid" />
+      <rect id="c" w="fill" h={60} color="red" fill="semi" dash="solid" />
+    </frame>
+  `);
+  save(FILE, source);
+  await openEditor(page, { pageName: "Diagrams" });
+  await expectEditorSyncIdle(page, { ms: 400 });
+  const id = (await shapes(page))[K("0.1")]!.id;
+  await page.evaluate((shapeId) => {
+    const ed = (window as any).__solidrawEditor;
+    ed.select(shapeId);
+  }, id);
+  await expect(page.getByTestId("auto-layout-restore-toolbar")).toBeVisible();
+  await page.getByTestId("auto-layout-restore-toolbar").click();
+  await expect.poll(() => tag("b")).not.toMatch(/\bx=\{/);
+  await expect.poll(() => tag("b")).not.toMatch(/\by=\{/);
+  await expectEditorSyncIdle(page);
+  const after = await shapes(page);
+  expect(after[K("0.1")]?.y).toBeCloseTo(90, 1);
+  expect(after[K("0.2")]?.y).toBeCloseTo(160, 1);
+});
+
+test("stack with a single child persists, paints its style, and drags as a unit", async ({ page }) => {
+  const source = scene(`
+    <stack id="box" direction="column" padding={16} w={320} color="blue" fill="semi" dash="solid">
+      <rect id="one" w="fill" h={60} color="yellow" fill="semi" dash="solid" />
+    </stack>
+  `);
+  save(FILE, source);
+  await openEditor(page, { pageName: "Diagrams" });
+  await expectEditorSyncIdle(page, { ms: 400 });
+  const initial = await shapes(page);
+  expect(initial[K("0")]?.type).toBe("solidraw-stack");
+  const shapeId = initial[K("0")]!.id;
+  const stackProps = await page.evaluate((id) => (window as any).__solidrawEditor.getShape(id)?.props, shapeId);
+  expect(stackProps).toMatchObject({ w: 320, h: 92, color: "blue", fill: "semi", dash: "solid", outline: true });
+  expect(initial[K("0.0")]?.x).toBeCloseTo(16, 1);
+  expect(initial[K("0.0")]?.y).toBeCloseTo(16, 1);
+  expect(initial[K("0.0")]?.w).toBeCloseTo(288, 1);
+  await page.evaluate((id) => {
+    const ed = (window as any).__solidrawEditor;
+    ed.clearHistory();
+    ed.select(id);
+  }, shapeId);
+  const from = await page.evaluate((id) => {
+    const ed = (window as any).__solidrawEditor;
+    const s = ed.getShape(id)!;
+    return ed.pageToScreen({ x: s.x + 8, y: s.y + 8 });
+  }, shapeId);
+  await dragOnCanvas(page, from, { x: from.x + 60, y: from.y + 40 });
+  await expect.poll(() => tag("box")).toMatch(/\bx=\{/);
+  await expect.poll(() => tag("box")).toMatch(/\by=\{/);
+  await expectEditorSyncIdle(page);
+  const moved = await shapes(page);
+  expect(moved[K("0")]?.type).toBe("solidraw-stack");
+  expect(moved[K("0")]?.x).not.toBeCloseTo(0, 1);
+  expect(moved[K("0.0")]?.x).toBeCloseTo(16, 1);
+  expect(moved[K("0.0")]?.y).toBeCloseTo(16, 1);
+});
+
+test("dragging a flow child out of a stack reparents it to the page and closes the gap", async ({ page }) => {
+  const source = scene(`
+    <stack id="box" direction="column" gap={10} padding={16} w={300} color="blue" fill="semi" dash="solid">
+      <rect id="a" w="fill" h={40} color="green" fill="semi" dash="solid" />
+      <rect id="b" w="fill" h={40} color="red" fill="semi" dash="solid" />
+    </stack>
+  `);
+  save(FILE, source);
+  await page.goto("/?page=diagrams");
+  await page.waitForFunction(() => {
+    const ed = (window as any).__solidrawEditor;
+    return ed && ed.getCurrentPage().name === "Diagrams" && ed.getCurrentPageShapes().some((s: any) => s.meta?.solidrawKey);
+  }, { timeout: 45_000 });
+  await expectEditorSyncIdle(page, { ms: 500 });
+  const snapshot = await shapes(page);
+  const stackId = snapshot[K("0")]!.id;
+  const childId = snapshot[K("0.1")]!.id;
+  const canvas = await page.getByTestId("canvas").boundingBox();
+  const { from, to } = await page.evaluate(({ stackId, childId, right, bottom }) => {
+    const ed = (window as any).__solidrawEditor;
+    const b = ed.getShapePageBounds(childId);
+    return {
+      from: ed.pageToScreen({ x: b.x + b.w / 2, y: b.y + b.h / 2 }),
+      to: { x: right, y: bottom },
+    };
+  }, { stackId, childId, right: canvas!.x + canvas!.width - 80, bottom: canvas!.y + canvas!.height - 80 });
+  await dragOnCanvas(page, from, to);
+  await expect.poll(() => {
+    const src = read(FILE);
+    const bAt = src.indexOf('id="b"');
+    const stackEnd = src.indexOf("</stack>");
+    return bAt > stackEnd && stackEnd >= 0;
+  }, { timeout: 15_000 }).toBe(true);
+  await expectEditorSyncIdle(page);
+  expectParses(FILE);
+  // The stack's hug height shrinks to its remaining one child.
+  const after = await page.evaluate((id) => (window as any).__solidrawEditor.getShape(id)?.props, stackId);
+  expect(after.h).toBeCloseTo(16 + 40 + 16, 1);
+});
+
+test("resizing a stack writes literal w/h, reflows children, and undo restores hug", async ({ page }) => {
+  const source = scene(`
+    <stack id="box" direction="column" padding={16} gap={10} w={300} color="blue" fill="semi" dash="solid">
+      <rect id="a" w="fill" h={40} color="green" fill="semi" dash="solid" />
+      <rect id="b" w="fill" h={40} color="red" fill="semi" dash="solid" />
+    </stack>
+  `);
+  save(FILE, source);
+  await openEditor(page, { pageName: "Diagrams" });
+  await expectEditorSyncIdle(page, { ms: 400 });
+  await page.evaluate(() => { (window as any).__solidrawEditor.clearHistory(); });
+  const before = await shapes(page);
+  expect(before[K("0")]?.h).toBeCloseTo(122, 1);
+  expect(before[K("0.0")]?.w).toBeCloseTo(268, 1);
+  const id = before[K("0")]!.id;
+  await page.evaluate((shapeId) => {
+    const ed = (window as any).__solidrawEditor;
+    ed.updateShape({ id: shapeId, type: "solidraw-stack", props: { w: 420, h: 160 } });
+  }, id);
+  await expect.poll(() => tag("box")).toMatch(/\bw=\{420\}/);
+  await expect.poll(() => tag("box")).toMatch(/\bh=\{160\}/);
+  await expectEditorSyncIdle(page);
+  const resized = await shapes(page);
+  expect(resized[K("0.0")]?.w).toBeCloseTo(388, 1);
+  await focusTldrawApplication(page, undefined, { escape: false });
+  await page.keyboard.press("ControlOrMeta+z");
+  await expect.poll(() => tag("box")).not.toMatch(/\bh=\{/);
+  await expectEditorSyncIdle(page);
+  const undone = await shapes(page);
+  expect(undone[K("0")]?.w).toBeCloseTo(300, 1);
+  expect(undone[K("0")]?.h).toBeCloseTo(122, 1);
+});
+
+test("headless export waits for flow layout after async mermaid, text and table measurement", async ({ page }) => {
+  const originalTmp = process.env.TMPDIR;
+  if (originalTmp?.startsWith("/var/")) process.env.TMPDIR = `/private${originalTmp}`;
+  const project = createExportProject({
+    extraPages: {
+      "flow-export.tsx": `/** @solidraw-page-id solidraw-flow-export-1 */
+export const name = "Flow export";
+export default function FlowExportPage() {
+  return (
+    <frame id="board" direction="column" w={700} padding={20} gap={16} name="Flow export">
+      <mermaid id="diagram">{\`flowchart LR
+  A[Link] --> B[Cookie] --> C[Signup]\`}</mermaid>
+      <stack id="note" direction="column" gap={8} padding={12} w="fill" color="light-blue" fill="semi" dash="solid">
+        <text w="fill" size="s" font="sans"><b>Browser capture</b>: stores attribution JSON in the session cookie.</text>
+        <text w="fill" size="s" font="sans"><b>Transfer</b>: POSTs to /onboarding/attribution with credentials.</text>
+      </stack>
+      <table id="grid" w="fill" size="s" labelColor="black" color="blue">
+        <thead><tr><th>Step</th><th>Outcome</th></tr></thead>
+        <tr><td>Ref</td><td>Trimmed and lowercased</td></tr>
+        <tr><td>Source</td><td>Final answer wins</td></tr>
+      </table>
+    </frame>
+  );
+}
+`,
+    },
+  });
+  process.env.TMPDIR = originalTmp;
+  const server = await startExportServer(project);
+  try {
+    await page.goto(exportPageUrl(server, "pages/flow-export.tsx"));
+    await page.waitForFunction(() => Boolean((window as any).__solidrawExport));
+    const inventory = await page.evaluate(async () => (window as any).__solidrawExport.ready());
+    expect(inventory.elements.map((e: { type: string }) => e.type)).toEqual([
+      "frame",
+      "solidraw-mermaid",
+      "solidraw-stack",
+      "text",
+      "text",
+      "solidraw-table",
+    ]);
+    const key = inventory.elements[0].key;
+    const first = await page.evaluate(async (k) => (window as any).__solidrawExport.exportImage([k], {
+      format: "png", background: true, darkMode: false, padding: 0, scale: 1,
+    }), key);
+    const second = await page.evaluate(async (k) => (window as any).__solidrawExport.exportImage([k], {
+      format: "png", background: true, darkMode: false, padding: 0, scale: 1,
+    }), key);
+    // Fixed frame width; hug height includes the async Mermaid picture, both
+    // wrapped note texts and the measured table, and is stable across calls.
+    expect(first.width).toBe(700);
+    expect(first.height).toBeGreaterThan(240);
+    expect(second.height).toBe(first.height);
+
+    const svg = await page.evaluate(async (k) => {
+      const out = await (window as any).__solidrawExport.exportImage([k], {
+        format: "svg", background: true, darkMode: false, padding: 0, scale: 1,
+      });
+      return atob(out.base64);
+    }, key);
+    expect(svg).toContain("<svg");
+    expect(svg).toContain("<foreignObject");
+    expect((svg.match(/<rect\b/g) ?? []).length).toBeGreaterThan(2);
+  } finally {
+    await server.close();
+    removeExportProject(project);
+  }
+});

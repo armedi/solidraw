@@ -36,6 +36,8 @@ function isLockedAttribute(attr) {
   return false;
 }
 
+const REMOVABLE_PROPS = new Set(["crop", "x", "y", "w", "h"]);
+
 export function patchJsxAttribute(
   source: string,
   line: number,
@@ -64,7 +66,7 @@ export function patchJsxAttribute(
   // crop, when the canvas removes it). Only that optional object prop is
   // removable; every other value is written literally.
   if (value === REMOVE_PROP) {
-    if (propName !== "crop") {
+    if (!REMOVABLE_PROPS.has(propName)) {
       return { ok: false, error: `Property "${propName}" cannot be removed`, locked: true };
     }
     const attr = attrs.find((a) => t.isJSXAttribute(a) && t.isJSXIdentifier(a.name) && a.name.name === propName);
@@ -104,6 +106,7 @@ export function patchJsxAttribute(
 }
 
 export function literalText(prop: string, value: unknown, preferQuoted: boolean): string {
+  if ((prop === "w" || prop === "h") && (value === "fill" || value === "hug")) return `"${value}"`;
   if (value != null && typeof value === "object") return `{${JSON.stringify(value)}}`;
   if (typeof value === "boolean") return `{${value}}`;
   if (typeof value === "number" || NUMERIC_PROPS.has(prop) || FULL_PRECISION_NUMERIC.has(prop)) {

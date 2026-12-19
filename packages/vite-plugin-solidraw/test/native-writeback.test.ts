@@ -69,6 +69,28 @@ test("arrow labels cleared on the canvas write empty rich text to source", () =>
   expect(plainText(parseRich(patch.richText))).toBe("");
 });
 
+test("stack props map styles/outline and resolved sizes back to JSX", () => {
+  const styled: PlanEntry = {
+    key: "a.tsx#0", file: "a.tsx", sourceId: "0", parentKey: null, siblingIndex: 0,
+    node: { type: "stack", parent: null, children: [], props: { w: "hug", h: "fill", color: "red", fill: "semi", dash: "dashed", size: "l" } },
+  };
+  const prev = { type: "solidraw-stack", props: { w: 300, h: 180 } } as unknown as TLShape;
+  const record = shapeRecord(styled, "page:1", prev);
+  expect(record.type).toBe("solidraw-stack");
+  expect(record.props).toMatchObject({ w: 300, h: 180, color: "red", fill: "semi", dash: "dashed", size: "l", outline: true });
+  expect(Object.keys(record.props).sort()).toEqual(["color", "dash", "fill", "h", "outline", "size", "w"]);
+  const patch = shapeToPatchProps({ ...record, type: "solidraw-stack" } as unknown as TLShape);
+  expect(patch).toMatchObject({ w: 300, h: 180, color: "red", fill: "semi", dash: "dashed", size: "l" });
+  expect(patch.outline).toBeUndefined();
+
+  const plain: PlanEntry = {
+    ...styled,
+    node: { type: "stack", parent: null, children: [], props: {} },
+  };
+  const fresh = shapeRecord(plain, "page:1");
+  expect(fresh.props).toMatchObject({ w: 0, h: 0, color: "blue", fill: "none", dash: "draw", size: "m", outline: false });
+});
+
 test("every fill style tldraw 5's panel offers survives canvas → source → canvas", () => {
   // The expected set comes from tldraw itself, not from our own constant: a
   // value the mapping does not accept is silently replaced by the fallback on

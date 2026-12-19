@@ -1,9 +1,10 @@
 # SoliDraw manual
 
 SoliDraw renders SolidJS JSX onto a **tldraw 2D canvas**: each tag becomes one
-tldraw shape. Layout is absolute `x` / `y` / `w` / `h` in canvas pixels (page
-space at top level; parent-relative inside `<frame>` or `<group>`) — there is
-no DOM, HTML, or CSS layout.
+tldraw shape. Shapes can be placed absolutely with `x` / `y` / `w` / `h` in
+canvas pixels (page space at top level; parent-relative inside `<frame>` or
+`<group>`), or flowed inside a `<stack>` or a flow-enabled `<frame>` (see Auto
+Layout below) — there is no DOM, HTML, or CSS layout.
 
 Run `npx solidraw --help`, `npx solidraw <command> --help`, or
 `npm create solidraw@latest -- --help` for flags and directory resolution.
@@ -26,7 +27,11 @@ npm create solidraw@latest <dir> -- --no-interactive --no-immediate
   `npm create solidraw@latest -- --scratch --no-interactive --no-immediate`).
   Add `pages/<slug>.tsx`, leave other pages untouched even if broken (ignore
   their type errors), and pass `--scratch --page <slug>` to `export` and
-  `open`.
+  `open`. Do **not** inspect other scratchpad pages for style; they are
+  unrelated user work.
+- **Scratchpad export:** `npx solidraw export --scratch --page <slug>` prints
+  the exported temporary PNG path by default. You do not need `-o` or
+  `--help`; open the printed path to inspect.
 
 ### 2. Typecheck
 
@@ -67,13 +72,28 @@ export const name = "Architecture";
 export default function ArchitecturePage() {
   return (
     <frame id="overview" name="Architecture" w={960} h={520}>
-      <mermaid id="flow" x={40} y={60}>{`flowchart LR
+      <stack direction="column" gap={16} padding={24} w="fill" h="hug">
+        <mermaid id="flow">{`flowchart LR
   UI --> API[API Gateway]
   API --> DB[(Postgres)]`}</mermaid>
-      <note x={40} y={300} color="yellow">Auth terminates at API Gateway</note>
+        <stack w="fill" padding={12} color="yellow" fill="semi" dash="solid">
+          <text w="fill">Auth terminates at API Gateway</text>
+        </stack>
+      </stack>
     </frame>
   );
 }
+```
+
+For freeform layouts, keep using explicit `x` / `y`:
+
+```tsx
+<frame id="overview" name="Architecture" w={960} h={520}>
+  <mermaid id="flow" x={40} y={60}>{`flowchart LR
+  UI --> API[API Gateway]
+  API --> DB[(Postgres)]`}</mermaid>
+  <note x={40} y={300} color="yellow">Auth terminates at API Gateway</note>
+</frame>
 ```
 
 - **Pages:** `pages/<slug>.tsx` or `pages/<slug>/index.tsx`, default-exporting
@@ -148,7 +168,7 @@ cannot express.
 | `text`, `note` | Labels, rich text, sticky notes |
 | `arrow` | `start` / `end` take a point, a `ref`, or `{ to: ref, …binding props }` |
 | `line` | Polyline via `points` |
-| `frame`, `group` | Containers (`frame` takes `name`) |
+| `frame`, `group`, `stack` | Containers (`frame` takes `name`; `frame` flows only with `direction`; `stack` always flows) |
 | `image`, `video` | Media via `src` |
 | `bookmark`, `embed` | External URL via `url` |
 | `table` | Atomic grid (`thead`, `tbody`, `tr`, `th`, `td`); see below |
@@ -161,10 +181,54 @@ cannot express.
 - **Rich text:** inside `<text>`, `<note>`, and geo labels, use
   `<b>`/`<strong>`, `<i>`/`<em>`, `<u>`, `<s>`/`<strike>`, `<a href>`,
   `<code>`, and `<br>`.
-- **Text wrapping:** `<text>` auto-sizes by default and ignores `w` alone; wrap
-  at a fixed width with `<text autoSize={false} w={280}>`.
+- **Text wrapping:** `<text>` hugs its content by default (`w="hug"` or omitted).
+  `w="fill"` automatically sets `autoSize={false}` and wraps at the computed
+  flow width; a numeric `w` in a flow container also fixes the width and wraps.
+  Outside flow, legacy `<text autoSize={false} w={280}>` still wraps explicitly.
 - **Bound arrows:** assign `ref={a}` / `ref={b}` on shapes and pass
   `start={a} end={b}` on `<arrow>` so the arrow stays bound when shapes move.
+
+### Auto Layout (`<stack>` and flow `<frame>`)
+
+Use `<stack>` (or `<frame direction="column" | "row">`) instead of manual
+pixel arithmetic when composing cards, rows, and mixed content. Figma-style
+props are shared by both:
+
+```tsx
+<frame direction="column" gap={16} padding={24} align="start" justify="start">
+  <text w="fill" size="xl"><b>Header</b></text>
+  <stack direction="row" gap={12} w="fill" h="hug">
+    <stack w="fill" h="fill" padding={16} color="light-red" fill="semi" dash="solid">
+      <text w="fill"><b>Problem</b></text>
+      <text w="fill" size="s">Body text wraps to the card width.</text>
+    </stack>
+    <stack w="fill" h="fill" padding={16} color="light-green" fill="semi" dash="solid">
+      <text w="fill"><b>Fix</b></text>
+    </stack>
+  </stack>
+</frame>
+```
+
+- `direction`: `"column"` (default on `<stack>`) or `"row"`. A `<frame>` is
+  freeform unless `direction` is set. `gap` defaults to `0`; `align` is
+  `"start" | "middle" | "end"` (default `"start"`); `justify` is
+  `"start" | "middle" | "end" | "space-between"` (default `"start"`).
+- `padding`: `number`, `[vertical, horizontal]`, or `[top, right, bottom, left]`.
+- `w` / `h`: a number (fixed), `"hug"` (fit content; default when omitted), or
+  `"fill"`. On the cross axis `"fill"` fills the container's inner size; on the
+  main axis `"fill"` siblings split the remaining space equally. In a `"hug"`
+  parent a `"fill"` child fills up to the widest/tallest intrinsic sibling (or
+  hugs itself if every child is `"fill"`).
+- `<stack>` is transparent unless styled; `color`, `fill`, `dash`, `size`
+  paint a card background/border exactly like `<rect>`.
+- `<arrow>` children (and any child with explicit `x` or `y`) are excluded from
+  flow: arrows overlay connectors, and explicit `x`/`y` means "ignore auto
+  layout" (absolute inside the container, siblings close the gap). On the
+  canvas, dragging a flow child writes literal `x`/`y` (detaching it);
+  resizing writes literal `w`/`h` (keeping it in flow); select a detached
+  child and click **Restore to auto layout** in the toolbar/context menu to
+  delete its `x`/`y` and return it to flow. Layout geometry is derived; no
+  manual `x`/`y`/`h` or `autoSize={false}` is needed for flow content.
 
 ### Tables
 

@@ -133,6 +133,12 @@ export function shapeToPatchProps(shape: TLShape, editor?: Editor): PatchProps {
     props.h = round2(Number(p.h));
     if (typeof p.name === "string") props.name = p.name;
     if (typeof p.color === "string") props.color = p.color;
+  } else if (type === "solidraw-stack") {
+    props.w = round2(Number(p.w));
+    props.h = round2(Number(p.h));
+    for (const k of ["color", "fill", "dash", "size"]) {
+      if (typeof p[k] === "string") props[k] = p[k] as string;
+    }
   } else if (type === "group") {
     // position only
   } else if (type === "text") {
