@@ -35,6 +35,42 @@ fn bundled_jsx_dts_declares_every_intrinsic_and_prop() {
 }
 
 #[test]
+fn interface_props_cover_layout_features() {
+    fn interface_block(name: &str) -> &str {
+        let type_header = format!("export type {name} =");
+        let interface_header = format!("export interface {name}");
+        let start = JSX_DTS
+            .find(&type_header)
+            .or_else(|| JSX_DTS.find(&interface_header))
+            .unwrap_or_else(|| panic!("missing declaration `{name}`"));
+        let end = JSX_DTS[start..]
+            .find("\n\n")
+            .map(|offset| start + offset)
+            .unwrap_or(JSX_DTS.len());
+        &JSX_DTS[start..end]
+    }
+
+    for (interface, props) in [
+        ("BoxProps", &["gap", "pad", "align", "justify"][..]),
+        ("NoteProps", &["gap", "pad", "align", "justify", "wrap"][..]),
+        ("TextProps", &["align"][..]),
+        ("TableProps", &["pad"][..]),
+    ] {
+        let block = interface_block(interface);
+        for prop in props {
+            assert!(
+                block.contains(&format!("{prop}?: ")),
+                "{interface} is missing `{prop}`:\n{block}"
+            );
+        }
+    }
+    assert!(
+        interface_block("LayoutCommon").contains("\"data-overlay\"?: "),
+        "LayoutCommon is missing data-overlay"
+    );
+}
+
+#[test]
 fn jsx_dts_unions_match_rust_semantic_enums() {
     fn assert_union(name: &str, values: &[&str]) {
         let line = JSX_DTS

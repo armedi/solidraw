@@ -1,0 +1,16 @@
+{
+  "name": "solidraw-examples",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "solid-js": "^2.0.3",
+    "@solidjs/universal": "^2.0.3"
+  },
+  "devDependencies": {
+    "typescript": "^5.9.3"
+  }
+}

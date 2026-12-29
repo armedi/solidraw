@@ -1,0 +1,18 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "jsx": "preserve",
+    "jsxImportSource": "solidraw",
+    "strict": true,
+    "noEmit": true,
+    "skipLibCheck": true,
+    "types": [],
+    "paths": {
+      "solidraw": ["./solidraw-jsx.d.ts"],
+      "solidraw/jsx-runtime": ["./solidraw-jsx.d.ts"]
+    }
+  },
+  "include": ["*.tsx", "solidraw-jsx.d.ts"]
+}

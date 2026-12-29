@@ -22,10 +22,9 @@ SOFTWARE.
 
 ---
 
-Third-party software
+Bundled fonts
 
-SoliDraw depends on tldraw (https://github.com/tldraw/tldraw), which is NOT
-covered by this license. tldraw is copyright tldraw, Inc. and is distributed
-under the tldraw license: https://github.com/tldraw/tldraw/blob/main/LICENSE.md
-The MIT license above applies only to SoliDraw's own source code and grants no
-rights to tldraw. Your use of tldraw remains subject to its own license.
+SoliDraw embeds Liberation Sans and Liberation Mono font files under
+crates/solidraw-layout/fonts/. Those fonts are licensed under the SIL Open Font
+License, Version 1.1. See crates/solidraw-layout/fonts/OFL.txt for the full
+license and copyright notice.
