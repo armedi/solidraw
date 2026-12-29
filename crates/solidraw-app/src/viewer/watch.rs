@@ -22,8 +22,8 @@ pub const DEBOUNCE_MS: u64 = 20;
 pub struct ReloadSignals {
     seq: AtomicU64,
     last_event: Mutex<Instant>,
-    pending_path: Mutex<Option<PathBuf>>,
-    ready_path: Mutex<Option<PathBuf>>,
+    pending_paths: Mutex<BTreeSet<PathBuf>>,
+    ready_paths: Mutex<BTreeSet<PathBuf>>,
     scheduled: AtomicBool,
     waker: Waker,
 }
@@ -33,8 +33,8 @@ impl ReloadSignals {
         Self {
             seq: AtomicU64::new(0),
             last_event: Mutex::new(Instant::now()),
-            pending_path: Mutex::new(None),
-            ready_path: Mutex::new(None),
+            pending_paths: Mutex::new(BTreeSet::new()),
+            ready_paths: Mutex::new(BTreeSet::new()),
             scheduled: AtomicBool::new(false),
             waker,
         }
@@ -47,10 +47,10 @@ impl ReloadSignals {
             .last_event
             .lock()
             .unwrap_or_else(|error| error.into_inner()) = Instant::now();
-        *self
-            .pending_path
+        self.pending_paths
             .lock()
-            .unwrap_or_else(|error| error.into_inner()) = Some(path);
+            .unwrap_or_else(|error| error.into_inner())
+            .insert(path);
         Self::schedule(self.clone());
     }
 
@@ -74,15 +74,20 @@ impl ReloadSignals {
                 if signals.seq.load(Ordering::Acquire) != seq {
                     continue;
                 }
-                let path = signals
-                    .pending_path
-                    .lock()
-                    .unwrap_or_else(|error| error.into_inner())
-                    .clone();
-                *signals
-                    .ready_path
-                    .lock()
-                    .unwrap_or_else(|error| error.into_inner()) = path;
+                let paths = {
+                    let mut pending = signals
+                        .pending_paths
+                        .lock()
+                        .unwrap_or_else(|error| error.into_inner());
+                    std::mem::take(&mut *pending)
+                };
+                {
+                    let mut ready = signals
+                        .ready_paths
+                        .lock()
+                        .unwrap_or_else(|error| error.into_inner());
+                    ready.extend(paths);
+                }
                 if signals.seq.load(Ordering::Acquire) != seq {
                     continue;
                 }
@@ -96,12 +101,12 @@ impl ReloadSignals {
         });
     }
 
-    /// Take the debounced path once quiet, if any.
+    /// Take one debounced path once quiet, if any.
     pub fn take_ready(&self) -> Option<PathBuf> {
-        self.ready_path
+        self.ready_paths
             .lock()
             .unwrap_or_else(|error| error.into_inner())
-            .take()
+            .pop_first()
     }
 }
 
@@ -416,5 +421,29 @@ export default function Scene() { return <row><Card /></row>; }
             "fallback should watch broken local imports: {files:?}"
         );
         assert!(files.contains(&normalize_path(&card)));
+    }
+
+    #[test]
+    fn debounce_collects_multiple_changed_paths() {
+        let project = TempProject::new("multi");
+        let one = project.write("one.tsx", "old");
+        let two = project.write("two.tsx", "old");
+        let woken = Arc::new(AtomicBool::new(false));
+        let flag = woken.clone();
+        let waker: Waker = Arc::new(move || flag.store(true, Ordering::Release));
+        let watch = FileWatch::start(&[one.clone(), two.clone()], waker);
+        fs::write(&one, "new-one").unwrap();
+        fs::write(&two, "new-two").unwrap();
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let mut ready = BTreeSet::new();
+        while Instant::now() < deadline && ready.len() < 2 {
+            if let Some(path) = watch.take_ready() {
+                ready.insert(normalize_path(&path));
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(ready.contains(&normalize_path(&one)), "missing {one:?} from {ready:?}");
+        assert!(ready.contains(&normalize_path(&two)), "missing {two:?} from {ready:?}");
+        assert!(woken.load(Ordering::Acquire));
     }
 }

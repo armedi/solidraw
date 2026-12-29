@@ -10,7 +10,8 @@ use std::{
 };
 
 use rune::{
-    Color, El, Key, KeyEvent, Mods, TextStyle, TextEdit, Tx, el, text_input,
+    Anim, AnimExt, Color, Curve, Easing, El, Key, KeyEvent, Mods, TextStyle, TextEdit, Tx, el,
+    text_input,
 };
 use solidraw_core::{
     CubicBezier, ElementKind, NodeId, Path as ScenePath, PathSegment, Point, PropName, PropValue,
@@ -23,10 +24,14 @@ use super::{ViewerState, rune_color};
 pub(super) const HANDLE_SCREEN_PX: f64 = 9.0;
 const HANDLE_HIT_PX: f64 = 9.0;
 const DRAG_SLOP_PX: f32 = 3.0;
+const TOAST_SECONDS: f32 = 2.0;
 
 pub(super) struct InlineEditState {
     pub node: NodeId,
     pub loc: SourceLoc,
+    pub public_id: Option<String>,
+    /// Prop the text was loaded from (`label`/`title`); `None` means literal children.
+    pub prop: Option<String>,
     pub text_edit: TextEdit,
 }
 
@@ -56,6 +61,11 @@ impl EditHistory {
 
     fn can_redo(&self) -> bool {
         self.cursor < self.entries.len()
+    }
+
+    fn invalidate(&mut self) {
+        self.entries.clear();
+        self.cursor = 0;
     }
 }
 
@@ -148,6 +158,22 @@ const ALL_RESIZE_HANDLES: [ResizeDir; 8] = [
     ResizeDir::W,
 ];
 
+fn resize_handles_for(rect: Rect, scale: f32) -> Vec<ResizeDir> {
+    let min_px = HANDLE_HIT_PX * 2.0;
+    let w_px = rect.w * f64::from(scale);
+    let h_px = rect.h * f64::from(scale);
+    let can_w = w_px > min_px;
+    let can_h = h_px > min_px;
+    ALL_RESIZE_HANDLES
+        .into_iter()
+        .filter(|dir| {
+            let needs_w = dir.affects_width();
+            let needs_h = dir.affects_height();
+            (!needs_w || can_w) && (!needs_h || can_h)
+        })
+        .collect()
+}
+
 pub(super) enum EditHandle {
     Resize {
         node: NodeId,
@@ -182,17 +208,28 @@ pub(super) struct ResizeDragState {
     pub node: NodeId,
     pub loc: SourceLoc,
     pub dir: ResizeDir,
+    start_screen: [f32; 2],
+    moved: bool,
     start_world: Point,
     start_w: f64,
     start_h: f64,
     current_w: f64,
     current_h: f64,
+    canvas_child: bool,
+    start_x: f64,
+    start_y: f64,
+    orig_x: Option<f64>,
+    orig_y: Option<f64>,
+    current_x: Option<f64>,
+    current_y: Option<f64>,
 }
 
 pub(super) struct GapDragState {
     pub container: NodeId,
     pub loc: SourceLoc,
     horizontal: bool,
+    start_screen: [f32; 2],
+    moved: bool,
     start_world: Point,
     start_gap: f64,
     current_gap: f64,
@@ -202,9 +239,14 @@ pub(super) struct ArrowDragState {
     pub arrow: NodeId,
     pub loc: SourceLoc,
     pub which: ArrowHandleKind,
+    start_screen: [f32; 2],
+    moved: bool,
     pub target_box: Option<NodeId>,
     pub target_point: Option<(f64, f64)>,
+    pub missing_id: bool,
     pub bent: bool,
+    pub waypoint_mode: bool,
+    pub waypoint_local: Option<(f64, f64)>,
     orig_prop: Option<PropValue>,
 }
 
@@ -226,6 +268,12 @@ pub(super) struct NodeDragEdit {
     from_index: Option<usize>,
     pub mode: NodeDragMode,
     alt_held: bool,
+}
+
+impl NodeDragEdit {
+    pub(super) fn update_live_mods(&mut self, mods: Mods) {
+        self.alt_held = self.alt_held || mods.alt || mods.cmd || mods.ctrl;
+    }
 }
 
 #[derive(Clone)]
@@ -317,6 +365,35 @@ fn patch_error_message(error: &PatchError) -> String {
 
 fn point_distance(a: Point, b: Point) -> f64 {
     ((a.x - b.x).powi(2) + (a.y - b.y).powi(2)).sqrt()
+}
+
+fn target_index_for_boundary(
+    remaining_all: &[&SiblingInfo],
+    ordered_rects: &[&SiblingInfo],
+    pos: usize,
+) -> Option<usize> {
+    if ordered_rects.is_empty() {
+        return None;
+    }
+    if pos == 0 {
+        let first = ordered_rects[0].node;
+        Some(
+            remaining_all
+                .iter()
+                .position(|sibling| sibling.node == first)
+                .unwrap_or(0),
+        )
+    } else if pos >= ordered_rects.len() {
+        Some(remaining_all.len())
+    } else {
+        let next = ordered_rects[pos].node;
+        Some(
+            remaining_all
+                .iter()
+                .position(|sibling| sibling.node == next)
+                .unwrap_or(pos),
+        )
+    }
 }
 
 fn path_end(path: &ScenePath) -> Option<Point> {
@@ -500,6 +577,41 @@ impl ViewerState {
 
     pub(super) fn show_toast(&mut self, message: impl Into<String>) {
         self.toast = Some(message.into());
+        let next = self.toast_seq.get().wrapping_add(1).max(1);
+        self.toast_seq.set(next);
+    }
+
+    pub(super) fn reconcile_inline_edit(&mut self) {
+        let Some(editor) = self.inline_edit.as_ref() else {
+            return;
+        };
+        let public_id = editor.public_id.clone();
+        let loc = editor.loc.clone();
+        let found = public_id
+            .and_then(|id| {
+                let node_id = self.scene.node_by_id(&id)?;
+                let node = self.scene.node(node_id)?;
+                Some((node_id, node.source()?.loc.clone()))
+            })
+            .or_else(|| {
+                self.scene.nodes().find_map(|node| {
+                    let source = node.source()?;
+                    (source.loc == loc).then(|| (node.id(), source.loc.clone()))
+                })
+            });
+        match found {
+            Some((node_id, new_loc)) => {
+                if let Some(editor) = self.inline_edit.as_mut() {
+                    editor.node = node_id;
+                    editor.loc = new_loc;
+                }
+            }
+            None => self.inline_edit = None,
+        }
+    }
+
+    pub(super) fn clear_inline_edit(&mut self) {
+        self.inline_edit = None;
     }
 
     fn reload_after_write(&mut self, selection: &SelectionSnapshot) {
@@ -536,7 +648,7 @@ impl ViewerState {
         let Some(path) = self.source_path_for(loc) else {
             self.restore_after_failed_edit();
             self.show_toast("Edit not written: source file not found");
-            tx.instant();
+            tx.animated();
             return false;
         };
         let source = match fs::read_to_string(&path) {
@@ -544,7 +656,7 @@ impl ViewerState {
             Err(error) => {
                 self.restore_after_failed_edit();
                 self.show_toast(format!("Edit not written: {error}"));
-                tx.instant();
+                tx.animated();
                 return false;
             }
         };
@@ -553,7 +665,7 @@ impl ViewerState {
             Err(error) => {
                 self.restore_after_failed_edit();
                 self.show_toast(patch_error_message(&error));
-                tx.instant();
+                tx.animated();
                 return false;
             }
         };
@@ -566,7 +678,7 @@ impl ViewerState {
         if let Err(error) = fs::write(&path, &output) {
             self.restore_after_failed_edit();
             self.show_toast(format!("Edit not written: {error}"));
-            tx.instant();
+            tx.animated();
             return false;
         }
         self.note_self_write(&path, output.as_bytes());
@@ -594,10 +706,25 @@ impl ViewerState {
         }
         let index = self.history.cursor - 1;
         let entry = self.history.entries[index].clone();
+        let current = match fs::read_to_string(&entry.path) {
+            Ok(current) => current,
+            Err(error) => {
+                self.show_toast(format!("Undo refused: cannot read file ({error})"));
+                self.history.invalidate();
+                tx.animated();
+                return false;
+            }
+        };
+        if current != entry.after {
+            self.show_toast("Undo refused: the file changed on disk");
+            self.history.invalidate();
+            tx.animated();
+            return false;
+        }
         let snapshot = self.selection_snapshot();
         if let Err(error) = fs::write(&entry.path, &entry.before) {
             self.show_toast(format!("Undo failed: {error}"));
-            tx.instant();
+            tx.animated();
             return false;
         }
         self.history.cursor = index;
@@ -614,10 +741,25 @@ impl ViewerState {
         }
         let index = self.history.cursor;
         let entry = self.history.entries[index].clone();
+        let current = match fs::read_to_string(&entry.path) {
+            Ok(current) => current,
+            Err(error) => {
+                self.show_toast(format!("Redo refused: cannot read file ({error})"));
+                self.history.invalidate();
+                tx.animated();
+                return false;
+            }
+        };
+        if current != entry.before {
+            self.show_toast("Redo refused: the file changed on disk");
+            self.history.invalidate();
+            tx.animated();
+            return false;
+        }
         let snapshot = self.selection_snapshot();
         if let Err(error) = fs::write(&entry.path, &entry.after) {
             self.show_toast(format!("Redo failed: {error}"));
-            tx.instant();
+            tx.animated();
             return false;
         }
         self.history.cursor = index + 1;
@@ -742,6 +884,17 @@ impl ViewerState {
         Some((start, end, mid))
     }
 
+    fn is_descendant_of(&self, node: NodeId, ancestor: NodeId) -> bool {
+        let mut cursor = Some(node);
+        while let Some(current) = cursor {
+            if current == ancestor {
+                return true;
+            }
+            cursor = self.scene.parent(current);
+        }
+        false
+    }
+
     pub(super) fn hit_edit_handle(&self, at_screen: [f32; 2]) -> Option<EditHandle> {
         let world = self.camera.point_at_screen(at_screen);
         let tol = self.handle_tol();
@@ -767,7 +920,7 @@ impl ViewerState {
             if is_resizable_kind(node.kind())
                 && let Some(entry) = self.layout.get(selected)
             {
-                for dir in ALL_RESIZE_HANDLES {
+                for dir in resize_handles_for(entry.rect, self.camera.scale()) {
                     let point = dir.point(entry.rect);
                     let dist = point_distance(point, world);
                     if dist <= tol && best.as_ref().is_none_or(|(current, _)| dist < *current) {
@@ -800,6 +953,7 @@ impl ViewerState {
         if let Some(EditHandle::Gap { container, .. }) = &result
             && let Some(hit) = self.hit_test_screen(at_screen)
             && hit != *container
+            && self.is_descendant_of(hit, *container)
         {
             return None;
         }
@@ -815,19 +969,41 @@ impl ViewerState {
         let node_ref = self.scene.node(node)?;
         let loc = node_ref.source()?.loc.clone();
         let rect = self.layout.get(node)?.rect;
+        let canvas_child = self
+            .scene
+            .parent(node)
+            .and_then(|parent| self.scene.node(parent))
+            .is_some_and(|parent| parent.kind() == ElementKind::Canvas);
         Some(ResizeDragState {
             node,
             loc,
             dir,
+            start_screen: at_screen,
+            moved: false,
             start_world: self.camera.point_at_screen(at_screen),
             start_w: rect.w,
             start_h: rect.h,
             current_w: rect.w,
             current_h: rect.h,
+            canvas_child,
+            start_x: rect.x,
+            start_y: rect.y,
+            orig_x: prop_number(node_ref, &PropName::X),
+            orig_y: prop_number(node_ref, &PropName::Y),
+            current_x: None,
+            current_y: None,
         })
     }
 
     pub(super) fn update_resize(&mut self, state: &mut ResizeDragState, at_screen: [f32; 2]) -> bool {
+        if !state.moved {
+            let dx = at_screen[0] - state.start_screen[0];
+            let dy = at_screen[1] - state.start_screen[1];
+            if dx * dx + dy * dy <= DRAG_SLOP_PX * DRAG_SLOP_PX {
+                return false;
+            }
+            state.moved = true;
+        }
         let world = self.camera.point_at_screen(at_screen);
         let dx = world.x - state.start_world.x;
         let dy = world.y - state.start_world.y;
@@ -841,7 +1017,15 @@ impl ViewerState {
         }
         let w = round_tenth(w);
         let h = round_tenth(h);
-        if (w - state.current_w).abs() < 1e-6 && (h - state.current_h).abs() < 1e-6 {
+        let next_x = (state.canvas_child && state.dir.sign_x() < 0.0)
+            .then(|| round_tenth(state.orig_x.unwrap_or(0.0) + dx));
+        let next_y = (state.canvas_child && state.dir.sign_y() < 0.0)
+            .then(|| round_tenth(state.orig_y.unwrap_or(0.0) + dy));
+        let unchanged = (w - state.current_w).abs() < 1e-6
+            && (h - state.current_h).abs() < 1e-6
+            && (next_x.is_none() || (next_x.unwrap() - state.current_x.unwrap_or(f64::NAN)).abs() < 1e-6)
+            && (next_y.is_none() || (next_y.unwrap() - state.current_y.unwrap_or(f64::NAN)).abs() < 1e-6);
+        if unchanged {
             return false;
         }
         state.current_w = w;
@@ -852,11 +1036,23 @@ impl ViewerState {
         if state.dir.affects_height() {
             let _ = self.scene.set_prop(state.node, PropName::H, PropValue::Number(h));
         }
+        if let Some(x) = next_x {
+            state.current_x = Some(x);
+            let _ = self.scene.set_prop(state.node, PropName::X, PropValue::Number(x));
+        }
+        if let Some(y) = next_y {
+            state.current_y = Some(y);
+            let _ = self.scene.set_prop(state.node, PropName::Y, PropValue::Number(y));
+        }
         self.reflow_preview();
         true
     }
 
     pub(super) fn finish_resize(&mut self, state: ResizeDragState, tx: &mut Tx) {
+        if !state.moved {
+            self.restore_after_failed_edit();
+            return;
+        }
         let mut ops = Vec::new();
         if state.dir.affects_width() && (state.current_w - state.start_w).abs() > 1e-6 {
             ops.push(PatchOp::SetLiteralProp {
@@ -871,6 +1067,28 @@ impl ViewerState {
                 name: "h".to_owned(),
                 value: PropPatchValue::Number(state.current_h),
             });
+        }
+        if state.canvas_child {
+            if let Some(x) = state.current_x {
+                let original = state.orig_x.unwrap_or(state.start_x);
+                if (x - original).abs() > 1e-6 {
+                    ops.push(PatchOp::SetLiteralProp {
+                        target: state.loc.clone(),
+                        name: "x".to_owned(),
+                        value: PropPatchValue::Number(x),
+                    });
+                }
+            }
+            if let Some(y) = state.current_y {
+                let original = state.orig_y.unwrap_or(state.start_y);
+                if (y - original).abs() > 1e-6 {
+                    ops.push(PatchOp::SetLiteralProp {
+                        target: state.loc.clone(),
+                        name: "y".to_owned(),
+                        value: PropPatchValue::Number(y),
+                    });
+                }
+            }
         }
         if ops.is_empty() {
             self.restore_after_failed_edit();
@@ -898,6 +1116,8 @@ impl ViewerState {
             container,
             loc,
             horizontal,
+            start_screen: at_screen,
+            moved: false,
             start_world: self.camera.point_at_screen(at_screen),
             start_gap,
             current_gap: start_gap,
@@ -905,6 +1125,14 @@ impl ViewerState {
     }
 
     pub(super) fn update_gap(&mut self, state: &mut GapDragState, at_screen: [f32; 2]) -> bool {
+        if !state.moved {
+            let dx = at_screen[0] - state.start_screen[0];
+            let dy = at_screen[1] - state.start_screen[1];
+            if dx * dx + dy * dy <= DRAG_SLOP_PX * DRAG_SLOP_PX {
+                return false;
+            }
+            state.moved = true;
+        }
         let world = self.camera.point_at_screen(at_screen);
         let delta = if state.horizontal {
             world.x - state.start_world.x
@@ -926,7 +1154,7 @@ impl ViewerState {
     }
 
     pub(super) fn finish_gap(&mut self, state: GapDragState, tx: &mut Tx) {
-        if (state.current_gap - state.start_gap).abs() <= 1e-6 {
+        if !state.moved || (state.current_gap - state.start_gap).abs() <= 1e-6 {
             self.restore_after_failed_edit();
             return;
         }
@@ -944,7 +1172,7 @@ impl ViewerState {
         &mut self,
         arrow: NodeId,
         which: ArrowHandleKind,
-        _at_screen: [f32; 2],
+        at_screen: [f32; 2],
     ) -> Option<ArrowDragState> {
         let node = self.scene.node(arrow)?;
         let loc = node.source()?.loc.clone();
@@ -953,13 +1181,22 @@ impl ViewerState {
             ArrowHandleKind::To => PropName::To,
             ArrowHandleKind::Bend => PropName::Bend,
         };
+        let route = node.prop(&PropName::Route).and_then(PropValue::as_str);
+        let has_waypoints = node.prop(&PropName::Waypoints).is_some();
+        let waypoint_mode =
+            which == ArrowHandleKind::Bend && !(route == Some("curve") && !has_waypoints);
         Some(ArrowDragState {
             arrow,
             loc,
             which,
+            start_screen: at_screen,
+            moved: false,
             target_box: None,
             target_point: None,
+            missing_id: false,
             bent: false,
+            waypoint_mode,
+            waypoint_local: None,
             orig_prop: node.prop(&prop).cloned(),
         })
     }
@@ -984,20 +1221,26 @@ impl ViewerState {
             ) {
                 continue;
             }
-            let Some(public_id) = node.public_id() else {
-                continue;
-            };
             let Some(rect) = self.layout.get(id).map(|entry| entry.rect) else {
                 continue;
             };
             if rect.contains(world) {
-                return Some((id, public_id.to_owned(), rect));
+                let public_id = node.public_id().unwrap_or_default().to_owned();
+                return Some((id, public_id, rect));
             }
         }
         None
     }
 
     pub(super) fn update_arrow_drag(&mut self, state: &mut ArrowDragState, at_screen: [f32; 2]) -> bool {
+        if !state.moved {
+            let dx = at_screen[0] - state.start_screen[0];
+            let dy = at_screen[1] - state.start_screen[1];
+            if dx * dx + dy * dy <= DRAG_SLOP_PX * DRAG_SLOP_PX {
+                return false;
+            }
+            state.moved = true;
+        }
         let world = self.camera.point_at_screen(at_screen);
         match state.which {
             ArrowHandleKind::From | ArrowHandleKind::To => {
@@ -1006,53 +1249,132 @@ impl ViewerState {
                 } else {
                     PropName::To
                 };
-                let hit = self.box_at_world(world);
-                if let Some((target_id, public_id, rect)) = hit {
-                    let changed = state.target_box != Some(target_id);
-                    state.target_box = Some(target_id);
-                    state.target_point = None;
-                    if changed || self.scene.node_by_id(&public_id) != Some(target_id) {
-                        let _ = self.scene.set_prop(
-                            state.arrow,
-                            prop_name,
-                            PropValue::String(public_id),
-                        );
+                match self.box_at_world(world) {
+                    Some((target_id, public_id, rect)) if !public_id.is_empty() => {
+                        state.missing_id = false;
+                        let changed = state.target_box != Some(target_id);
+                        state.target_box = Some(target_id);
+                        state.target_point = None;
+                        if changed || self.scene.node_by_id(&public_id) != Some(target_id) {
+                            let _ = self.scene.set_prop(
+                                state.arrow,
+                                prop_name,
+                                PropValue::String(public_id),
+                            );
+                            self.reflow_preview();
+                        }
+                        self.drag_overlay = Some(DragOverlay::ArrowSnap { rect });
+                        changed
+                    }
+                    Some((_id, _empty, _rect)) => {
+                        state.missing_id = true;
+                        state.target_box = None;
+                        state.target_point = None;
+                        match &state.orig_prop {
+                            Some(orig) => {
+                                let _ = self.scene.set_prop(state.arrow, prop_name, orig.clone());
+                            }
+                            None => {
+                                let _ = self.scene.remove_prop(state.arrow, prop_name);
+                            }
+                        }
                         self.reflow_preview();
+                        self.drag_overlay = None;
+                        true
                     }
-                    self.drag_overlay = Some(DragOverlay::ArrowSnap { rect });
-                    changed
-                } else {
-                    let changed = state.target_box.is_some()
-                        || state.target_point.is_some()
-                        || self.drag_overlay.is_some();
-                    state.target_box = None;
-                    state.target_point = Some((world.x, world.y));
-                    if let Some(orig) = &state.orig_prop {
-                        let _ = self.scene.set_prop(state.arrow, prop_name, orig.clone());
+                    None => {
+                        state.missing_id = false;
+                        let changed = state.target_box.is_some()
+                            || state.target_point.is_some()
+                            || self.drag_overlay.is_some();
+                        state.target_box = None;
+                        state.target_point = Some((world.x, world.y));
+                        match &state.orig_prop {
+                            Some(orig) => {
+                                let _ = self.scene.set_prop(state.arrow, prop_name, orig.clone());
+                            }
+                            None => {
+                                let _ = self.scene.remove_prop(state.arrow, prop_name);
+                            }
+                        }
+                        self.reflow_preview();
+                        self.drag_overlay = None;
+                        changed
                     }
-                    self.reflow_preview();
-                    self.drag_overlay = None;
-                    changed
                 }
             }
             ArrowHandleKind::Bend => {
-                let Some((start, end, _mid)) = self.arrow_handle_points(state.arrow) else {
-                    return false;
-                };
-                let bend = round_tenth(bend_from_pointer(start, end, world));
-                state.bent = true;
-                let _ = self.scene.set_prop(
-                    state.arrow,
-                    PropName::Bend,
-                    PropValue::Number(bend),
-                );
-                self.reflow_preview();
-                true
+                if state.waypoint_mode {
+                    let parent = self.scene.parent(state.arrow);
+                    let origin = parent
+                        .and_then(|parent| self.layout.get(parent))
+                        .map(|entry| entry.content_rect)
+                        .unwrap_or(Rect::new(0.0, 0.0, 0.0, 0.0));
+                    let lx = round_tenth(world.x - origin.x);
+                    let ly = round_tenth(world.y - origin.y);
+                    state.waypoint_local = Some((lx, ly));
+                    state.bent = true;
+                    let mut map = BTreeMap::new();
+                    map.insert("x".to_owned(), PropValue::Number(lx));
+                    map.insert("y".to_owned(), PropValue::Number(ly));
+                    let _ = self.scene.set_prop(
+                        state.arrow,
+                        PropName::Waypoints,
+                        PropValue::Array(vec![PropValue::Object(map)]),
+                    );
+                    self.reflow_preview();
+                    true
+                } else {
+                    let Some((start, end, _mid)) = self.arrow_handle_points(state.arrow) else {
+                        return false;
+                    };
+                    let bend = round_tenth(bend_from_pointer(start, end, world));
+                    state.bent = true;
+                    let _ = self.scene.set_prop(
+                        state.arrow,
+                        PropName::Bend,
+                        PropValue::Number(bend),
+                    );
+                    self.reflow_preview();
+                    true
+                }
             }
         }
     }
 
     pub(super) fn finish_arrow_drag(&mut self, state: ArrowDragState, tx: &mut Tx) {
+        if !state.moved {
+            self.restore_after_failed_edit();
+            return;
+        }
+        if state.which == ArrowHandleKind::Bend && state.waypoint_mode {
+            if !state.bent {
+                self.restore_after_failed_edit();
+                return;
+            }
+            let Some((x, y)) = state.waypoint_local else {
+                self.restore_after_failed_edit();
+                return;
+            };
+            let mut map = BTreeMap::new();
+            map.insert("x".to_owned(), PropPatchValue::Number(x));
+            map.insert("y".to_owned(), PropPatchValue::Number(y));
+            self.apply_ops(
+                vec![PatchOp::SetLiteralProp {
+                    target: state.loc,
+                    name: "waypoints".to_owned(),
+                    value: PropPatchValue::Array(vec![PropPatchValue::Object(map)]),
+                }],
+                tx,
+            );
+            return;
+        }
+        if state.missing_id {
+            self.show_toast("Arrow endpoint target needs an id");
+            self.restore_after_failed_edit();
+            tx.animated();
+            return;
+        }
         let prop_name = match state.which {
             ArrowHandleKind::From => "from",
             ArrowHandleKind::To => "to",
@@ -1260,15 +1582,20 @@ impl ViewerState {
         world: Point,
     ) -> Option<(usize, Rect, bool)> {
         let parent_kind = edit.parent_kind?;
-        let horizontal = match parent_kind {
-            ElementKind::Row => true,
-            ElementKind::Col => false,
-            ElementKind::Grid => {
-                // Decide by whether the sibling row is horizontal around the pointer.
-                true
-            }
-            _ => return None,
-        };
+        match parent_kind {
+            ElementKind::Row => self.reorder_target_1d(edit, world, true),
+            ElementKind::Col => self.reorder_target_1d(edit, world, false),
+            ElementKind::Grid => self.reorder_target_grid(edit, world),
+            _ => None,
+        }
+    }
+
+    fn reorder_target_1d(
+        &self,
+        edit: &NodeDragEdit,
+        world: Point,
+        horizontal: bool,
+    ) -> Option<(usize, Rect, bool)> {
         let remaining_all: Vec<&SiblingInfo> = edit
             .siblings
             .iter()
@@ -1277,47 +1604,46 @@ impl ViewerState {
         if remaining_all.is_empty() {
             return None;
         }
-        let remaining: Vec<&SiblingInfo> = remaining_all
+        let ordered: Vec<&SiblingInfo> = remaining_all
             .iter()
             .copied()
             .filter(|sibling| sibling.rect.is_some())
             .collect();
-        if remaining.is_empty() {
+        if ordered.is_empty() {
             return None;
         }
         let from_index = edit.from_index.unwrap_or(0);
         let mut pos = 0usize;
-        for sibling in &remaining_all {
-            if let Some(rect) = sibling.rect {
-                let mid = if horizontal {
-                    rect.x + rect.w * 0.5
-                } else {
-                    rect.y + rect.h * 0.5
-                };
-                let pointer = if horizontal { world.x } else { world.y };
-                let passed = pointer > mid
-                    || (pointer == mid && from_index < sibling.element_index);
-                if passed {
-                    pos += 1;
-                }
+        for sibling in &ordered {
+            let rect = sibling.rect.unwrap();
+            let mid = if horizontal {
+                rect.x + rect.w * 0.5
+            } else {
+                rect.y + rect.h * 0.5
+            };
+            let pointer = if horizontal { world.x } else { world.y };
+            let passed = pointer > mid
+                || (pointer == mid && from_index < sibling.element_index);
+            if passed {
+                pos += 1;
             }
         }
-        let target_index = pos;
+        let target_index = target_index_for_boundary(&remaining_all, &ordered, pos)?;
         let parent_rect = edit.parent_rect.unwrap_or(edit.start_rect);
         let thickness = (4.0 / f64::from(self.camera.scale().max(0.15))).max(2.0);
         let slot_rect = if horizontal {
             let x = if pos == 0 {
-                remaining[0].rect.unwrap().x - thickness
-            } else if pos >= remaining.len() {
-                remaining[pos - 1].rect.unwrap().right()
+                ordered[0].rect.unwrap().x - thickness
+            } else if pos >= ordered.len() {
+                ordered[pos - 1].rect.unwrap().right()
             } else {
-                (remaining[pos - 1].rect.unwrap().right() + remaining[pos].rect.unwrap().x) * 0.5
+                (ordered[pos - 1].rect.unwrap().right() + ordered[pos].rect.unwrap().x) * 0.5
             };
-            let min_y = remaining
+            let min_y = ordered
                 .iter()
                 .filter_map(|s| s.rect.map(|r| r.y))
                 .fold(f64::INFINITY, f64::min);
-            let max_y = remaining
+            let max_y = ordered
                 .iter()
                 .filter_map(|s| s.rect.map(|r| r.bottom()))
                 .fold(f64::NEG_INFINITY, f64::max);
@@ -1326,17 +1652,17 @@ impl ViewerState {
             Rect::new(x, y, thickness, h)
         } else {
             let y = if pos == 0 {
-                remaining[0].rect.unwrap().y - thickness
-            } else if pos >= remaining.len() {
-                remaining[pos - 1].rect.unwrap().bottom()
+                ordered[0].rect.unwrap().y - thickness
+            } else if pos >= ordered.len() {
+                ordered[pos - 1].rect.unwrap().bottom()
             } else {
-                (remaining[pos - 1].rect.unwrap().bottom() + remaining[pos].rect.unwrap().y) * 0.5
+                (ordered[pos - 1].rect.unwrap().bottom() + ordered[pos].rect.unwrap().y) * 0.5
             };
-            let min_x = remaining
+            let min_x = ordered
                 .iter()
                 .filter_map(|s| s.rect.map(|r| r.x))
                 .fold(f64::INFINITY, f64::min);
-            let max_x = remaining
+            let max_x = ordered
                 .iter()
                 .filter_map(|s| s.rect.map(|r| r.right()))
                 .fold(f64::NEG_INFINITY, f64::max);
@@ -1345,6 +1671,108 @@ impl ViewerState {
             Rect::new(x, y, w, thickness)
         };
         Some((target_index, slot_rect, horizontal))
+    }
+
+    fn reorder_target_grid(
+        &self,
+        edit: &NodeDragEdit,
+        world: Point,
+    ) -> Option<(usize, Rect, bool)> {
+        // Small movements inside the dragged cell stay a relative dx/dy nudge.
+        if edit.start_rect.contains(world) {
+            return None;
+        }
+        let remaining_all: Vec<&SiblingInfo> = edit
+            .siblings
+            .iter()
+            .filter(|sibling| sibling.node != edit.node)
+            .collect();
+        let mut rect_siblings: Vec<&SiblingInfo> = remaining_all
+            .iter()
+            .copied()
+            .filter(|sibling| sibling.rect.is_some())
+            .collect();
+        if rect_siblings.is_empty() {
+            return None;
+        }
+        let center_y = |sibling: &SiblingInfo| {
+            let r = sibling.rect.unwrap();
+            r.y + r.h * 0.5
+        };
+        rect_siblings.sort_by(|a, b| {
+            center_y(a)
+                .total_cmp(&center_y(b))
+                .then_with(|| a.rect.unwrap().x.total_cmp(&b.rect.unwrap().x))
+        });
+        let min_h = rect_siblings
+            .iter()
+            .map(|s| s.rect.unwrap().h)
+            .fold(f64::INFINITY, f64::min);
+        let row_tol = (min_h * 0.4).max(4.0);
+        let mut rows: Vec<Vec<&SiblingInfo>> = Vec::new();
+        for sibling in rect_siblings {
+            let cy = center_y(sibling);
+            if let Some(row) = rows.last_mut()
+                && (cy - center_y(row[0])).abs() <= row_tol
+            {
+                row.push(sibling);
+            } else {
+                rows.push(vec![sibling]);
+            }
+        }
+        for row in &mut rows {
+            row.sort_by(|a, b| a.rect.unwrap().x.total_cmp(&b.rect.unwrap().x));
+        }
+        let ordered: Vec<&SiblingInfo> = rows.iter().flatten().copied().collect();
+        let mut target_row = rows.len() - 1;
+        let mut best_dist = f64::INFINITY;
+        for (index, row) in rows.iter().enumerate() {
+            let top = row
+                .iter()
+                .map(|s| s.rect.unwrap().y)
+                .fold(f64::INFINITY, f64::min);
+            let bottom = row
+                .iter()
+                .map(|s| s.rect.unwrap().bottom())
+                .fold(f64::NEG_INFINITY, f64::max);
+            if world.y >= top && world.y <= bottom {
+                target_row = index;
+                break;
+            }
+            let center = (top + bottom) * 0.5;
+            let dist = (world.y - center).abs();
+            if dist < best_dist {
+                best_dist = dist;
+                target_row = index;
+            }
+        }
+        let from_index = edit.from_index.unwrap_or(0);
+        let passed_before: usize = rows[..target_row].iter().map(Vec::len).sum();
+        let mut pos_in_row = 0usize;
+        for sibling in &rows[target_row] {
+            let rect = sibling.rect.unwrap();
+            let mid = rect.x + rect.w * 0.5;
+            if world.x > mid || (world.x == mid && from_index < sibling.element_index) {
+                pos_in_row += 1;
+            }
+        }
+        let pos = (passed_before + pos_in_row).min(ordered.len());
+        let target_index = target_index_for_boundary(&remaining_all, &ordered, pos)?;
+        let thickness = (4.0 / f64::from(self.camera.scale().max(0.15))).max(2.0);
+        let slot_rect = if pos < ordered.len() {
+            let rect = ordered[pos].rect.unwrap();
+            let same_row = pos > 0
+                && (center_y(ordered[pos - 1]) - center_y(ordered[pos])).abs() <= row_tol;
+            if same_row {
+                Rect::new(rect.x - thickness, rect.y, thickness, rect.h)
+            } else {
+                Rect::new(rect.x, rect.y - thickness, rect.w, thickness)
+            }
+        } else {
+            let rect = ordered.last()?.rect?;
+            Rect::new(rect.right(), rect.y, thickness, rect.h)
+        };
+        Some((target_index, slot_rect, true))
     }
 
     pub(super) fn update_node_drag(&mut self, edit: &mut NodeDragEdit, at_screen: [f32; 2]) -> bool {
@@ -1571,12 +1999,15 @@ impl ViewerState {
         if self.inline_edit.is_some() {
             self.commit_inline_edit(tx);
         }
+        let mut prop = None;
         let mut text = self.scene.text_content(node);
         if text.is_empty() {
             if let Some(label) = node_ref.prop(&PropName::Label).and_then(PropValue::as_str) {
                 text = label.to_owned();
+                prop = Some("label".to_owned());
             } else if let Some(title) = node_ref.prop(&PropName::Title).and_then(PropValue::as_str) {
                 text = title.to_owned();
+                prop = Some("title".to_owned());
             }
         }
         let mut text_edit = TextEdit::new(text);
@@ -1585,6 +2016,8 @@ impl ViewerState {
         self.inline_edit = Some(InlineEditState {
             node,
             loc,
+            public_id: node_ref.public_id().map(str::to_owned),
+            prop,
             text_edit,
         });
         tx.focus_when_shown("inline-text-input", true);
@@ -1597,13 +2030,18 @@ impl ViewerState {
             return;
         };
         let text = editor.text_edit.text.clone();
-        self.apply_ops(
-            vec![PatchOp::SetTextContent {
+        let op = match editor.prop {
+            Some(name) => PatchOp::SetLiteralProp {
+                target: editor.loc,
+                name,
+                value: PropPatchValue::String(text),
+            },
+            None => PatchOp::SetTextContent {
                 target: editor.loc,
                 text,
-            }],
-            tx,
-        );
+            },
+        };
+        self.apply_ops(vec![op], tx);
         tx.focus("canvas-viewport", false);
         tx.instant();
     }
@@ -1617,7 +2055,7 @@ impl ViewerState {
 
     pub(super) fn reset_selected_offsets(&mut self, tx: &mut Tx) -> bool {
         let nodes = self.selected_nodes();
-        let mut ops = Vec::new();
+        let mut grouped: BTreeMap<String, Vec<SourceLoc>> = BTreeMap::new();
         for node in nodes {
             let Some(loc) = self
                 .scene
@@ -1626,19 +2064,27 @@ impl ViewerState {
             else {
                 continue;
             };
-            ops.push(PatchOp::RemoveProp {
-                target: loc.clone(),
-                name: "dx".to_owned(),
-            });
-            ops.push(PatchOp::RemoveProp {
-                target: loc,
-                name: "dy".to_owned(),
-            });
+            grouped.entry(loc.file.clone()).or_default().push(loc);
         }
-        if ops.is_empty() {
+        if grouped.is_empty() {
             return false;
         }
-        self.apply_ops(ops, tx)
+        let mut changed = false;
+        for (_, locs) in grouped {
+            let mut ops = Vec::new();
+            for loc in locs {
+                ops.push(PatchOp::RemoveProp {
+                    target: loc.clone(),
+                    name: "dx".to_owned(),
+                });
+                ops.push(PatchOp::RemoveProp {
+                    target: loc,
+                    name: "dy".to_owned(),
+                });
+            }
+            changed |= self.apply_ops(ops, tx);
+        }
+        changed
     }
 
     pub(super) fn delete_selected(&mut self, tx: &mut Tx) -> bool {
@@ -1695,62 +2141,58 @@ impl ViewerState {
         None
     }
 
+    fn arrow_bind_candidate(node: &solidraw_core::Node) -> Option<String> {
+        if matches!(
+            node.kind(),
+            ElementKind::Arrow
+                | ElementKind::Root
+                | ElementKind::TextNode
+                | ElementKind::Row
+                | ElementKind::Col
+                | ElementKind::Grid
+                | ElementKind::Flow
+                | ElementKind::Canvas
+                | ElementKind::Frame
+                | ElementKind::Table
+        ) {
+            return None;
+        }
+        node.public_id().map(str::to_owned)
+    }
+
     fn arrow_bind_endpoints(&self) -> Option<(String, String)> {
-        let mut candidates: Vec<String> = Vec::new();
-        for id in self.selected_nodes() {
-            let Some(node) = self.scene.node(id) else {
-                continue;
-            };
-            if !matches!(
-                node.kind(),
-                ElementKind::Arrow
-                    | ElementKind::Root
-                    | ElementKind::TextNode
-                    | ElementKind::Row
-                    | ElementKind::Col
-                    | ElementKind::Grid
-                    | ElementKind::Flow
-                    | ElementKind::Canvas
-                    | ElementKind::Frame
-                    | ElementKind::Table
-            ) && let Some(public_id) = node.public_id()
-            {
-                candidates.push(public_id.to_owned());
-            }
+        let all_candidates: Vec<String> = self
+            .scene
+            .descendants(NodeId::ROOT)
+            .filter_map(|id| self.scene.node(id))
+            .filter_map(Self::arrow_bind_candidate)
+            .collect();
+        let selected_candidates: Vec<String> = self
+            .selected_nodes()
+            .into_iter()
+            .filter_map(|id| self.scene.node(id))
+            .filter_map(Self::arrow_bind_candidate)
+            .collect();
+        if let Some(first) = selected_candidates.first() {
+            let second = selected_candidates
+                .get(1)
+                .cloned()
+                .or_else(|| all_candidates.iter().find(|id| *id != first).cloned())
+                .unwrap_or_else(|| first.clone());
+            return Some((first.clone(), second));
         }
-        if candidates.len() < 2 {
-            candidates.clear();
-            for id in self.scene.descendants(NodeId::ROOT) {
-                let Some(node) = self.scene.node(id) else {
-                    continue;
-                };
-                if !matches!(
-                    node.kind(),
-                    ElementKind::Arrow
-                        | ElementKind::Root
-                        | ElementKind::TextNode
-                        | ElementKind::Row
-                        | ElementKind::Col
-                        | ElementKind::Grid
-                        | ElementKind::Flow
-                        | ElementKind::Canvas
-                        | ElementKind::Frame
-                        | ElementKind::Table
-                ) && let Some(public_id) = node.public_id()
-                {
-                    candidates.push(public_id.to_owned());
-                }
-            }
-        }
-        let first = candidates.first()?.clone();
-        let second = candidates.get(1).cloned().unwrap_or_else(|| first.clone());
+        let first = all_candidates.first()?.clone();
+        let second = all_candidates
+            .get(1)
+            .cloned()
+            .unwrap_or_else(|| first.clone());
         Some((first, second))
     }
 
     pub(super) fn insert_toolbar_node(&mut self, kind: ElementKind, tx: &mut Tx) -> bool {
         let Some(parent_loc) = self.insert_parent() else {
             self.show_toast("Add node failed: no layout container in the scene");
-            tx.instant();
+            tx.animated();
             return false;
         };
         let jsx = match kind {
@@ -1760,7 +2202,7 @@ impl ViewerState {
             ElementKind::Arrow => {
                 let Some((from, to)) = self.arrow_bind_endpoints() else {
                     self.show_toast("Add arrow failed: no nodes to bind");
-                    tx.instant();
+                    tx.animated();
                     return false;
                 };
                 let source = self
@@ -1847,7 +2289,7 @@ pub(super) fn render_world_overlays(
         } else if is_resizable_kind(node.kind())
             && let Some(entry) = s.layout.get(selected)
         {
-            for dir in ALL_RESIZE_HANDLES {
+            for dir in resize_handles_for(entry.rect, s.camera.scale()) {
                 out.push(overlay_handle_el(
                     format!("resize-handle-{}-{}", dir.as_str(), selected.raw()),
                     dir.point(entry.rect),
@@ -1943,6 +2385,33 @@ pub(super) fn render_world_overlays(
 
     let _ = border;
     out
+}
+
+pub(super) fn render_toast_timer(s: &ViewerState) -> El {
+    let seq = s.toast_seq.get();
+    let active = s.toast.is_some();
+    let opacity = if active {
+        if seq % 2 == 0 { 0.05 } else { 0.1 }
+    } else {
+        0.02
+    };
+    let motion = if active {
+        Curve::tween(TOAST_SECONDS, Easing::LINEAR).completion(seq)
+    } else {
+        Anim::INSTANT
+    };
+    el()
+        .key("toast-timer")
+        .absolute(0.0, 0.0)
+        .size(0.5, 0.5)
+        .opacity(opacity)
+        .opacity_motion(motion)
+        .on_anim_complete(|s: &mut ViewerState, token, finished, tx: &mut Tx| {
+            if finished && token == s.toast_seq.get() && s.toast.is_some() {
+                s.toast = None;
+                tx.instant();
+            }
+        })
 }
 
 pub(super) fn render_toast(s: &ViewerState, tokens: &'static ThemeTokens) -> Option<El> {

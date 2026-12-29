@@ -562,3 +562,377 @@ fn detach_child_onto_canvas_sets_explicit_xy() {
     assert!(a_line.contains("y={"), "detach should write y: {a_line}");
     assert!(!a_line.contains("dx="), "detach should drop dx: {a_line}");
 }
+
+fn double_click(rt: &mut Runtime<ViewerState>, at: [f32; 2]) {
+    rt.pointer_move(at[0], at[1]);
+    for _ in 0..2 {
+        rt.pointer_down(at[0], at[1]);
+        rt.pointer_up(at[0], at[1]);
+        settle(rt, 1);
+    }
+    settle(rt, 2);
+}
+
+#[test]
+fn gap_handle_drag_works_inside_an_unstyled_row_in_canvas() {
+    let source = r#"export default function Scene() {
+  return (
+    <canvas id="cv" w={500} h={300}>
+      <row id="r" x={20} y={20} gap={40}>
+        <box id="a" w={80} h={40} />
+        <box id="b" w={80} h={40} />
+      </row>
+    </canvas>
+  );
+}
+"#;
+    let fixture = Fixture::new("gap-canvas");
+    let mut rt = setup(&fixture, source);
+    let a = node_rect(&rt, "a");
+    let b = node_rect(&rt, "b");
+    let start = screen_of(
+        &rt,
+        Point::new((a.right() + b.x) * 0.5, a.y + a.h * 0.5),
+    );
+    drag(&mut rt, start, [start[0] + 20.0, start[1]]);
+    let edited = fixture.read();
+    assert!(edited.contains("gap={60}"), "gap inside canvas should edit:\n{edited}");
+}
+
+#[test]
+fn grid_small_drag_nudges_and_cross_cell_drag_reorders() {
+    let source = r#"export default function Scene() {
+  return (
+    <grid id="g" cols={2} gap={12}>
+      <box id="a" w={80} h={40} />
+      <box id="b" w={80} h={40} />
+      <box id="c" w={80} h={40} />
+      <box id="d" w={80} h={40} />
+    </grid>
+  );
+}
+"#;
+    let fixture = Fixture::new("grid");
+    let mut rt = setup(&fixture, source);
+    let d = screen_of(&rt, center(node_rect(&rt, "d")));
+    drag(&mut rt, d, [d[0] - 5.0, d[1]]);
+    let nudged = fixture.read();
+    assert!(nudged.contains("dx={-5}"), "small grid drag should nudge:\n{nudged}");
+    assert!(
+        !nudged.contains("id=\"b\"" ) || nudged.find("id=\"a\"").unwrap() < nudged.find("id=\"d\"").unwrap(),
+        "small grid drag must not reorder:\n{nudged}"
+    );
+
+    // Dragging d onto c's cell reorders them.
+    let fixture = Fixture::new("grid-reorder");
+    let mut rt = setup(&fixture, source);
+    let d_rect = node_rect(&rt, "d");
+    let c = screen_of(&rt, center(node_rect(&rt, "c")));
+    let d_start = screen_of(&rt, center(d_rect));
+    drag(&mut rt, d_start, c);
+    let reordered = fixture.read();
+    let pos_c = reordered.find("id=\"c\"").unwrap();
+    let pos_d = reordered.find("id=\"d\"").unwrap();
+    assert!(pos_d < pos_c, "cross-cell drag should reorder d before c:\n{reordered}");
+}
+
+#[test]
+fn arrow_between_siblings_does_not_break_relative_nudge() {
+    let source = r#"export default function Scene() {
+  return (
+    <row id="r" gap={12} pad={12}>
+      <box id="a" w={80} h={40} />
+      <arrow id="e" from="a" to="b" />
+      <box id="b" w={80} h={40} />
+    </row>
+  );
+}
+"#;
+    let fixture = Fixture::new("arrow-between");
+    let mut rt = setup(&fixture, source);
+    let b = screen_of(&rt, center(node_rect(&rt, "b")));
+    drag(&mut rt, b, [b[0] + 5.0, b[1]]);
+    let edited = fixture.read();
+    assert!(edited.contains("id=\"b\" w={80} h={40} dx={5}"), "expected nudge on b:\n{edited}");
+    assert!(edited.find("id=\"a\"").unwrap() < edited.find("id=\"e\"").unwrap());
+}
+
+#[test]
+fn undo_refuses_to_overwrite_external_disk_edit() {
+    let fixture = Fixture::new("undo-external");
+    let mut rt = setup(&fixture, ROW_SCENE);
+    let a = screen_of(&rt, center(node_rect(&rt, "a")));
+    drag(&mut rt, a, [a[0] + 10.0, a[1] + 10.0]);
+    let external = fixture.read().replace(
+        "</row>",
+        "  <box id=\"external\" w={10} h={10} />\n    </row>",
+    );
+    fixture.write(&external);
+    rt.state.reload_from_disk();
+    assert!(!rt.state.undo(), "undo must refuse after an external edit");
+    let after = fixture.read();
+    assert!(after.contains("id=\"external\""), "external edit must survive:\n{after}");
+    assert!(rt.state.toast().is_some(), "refusal should show a toast");
+}
+
+#[test]
+fn bend_handle_writes_bend_for_curve_and_waypoints_for_straight_or_ortho() {
+    for route in ["straight", "ortho", "curve"] {
+        let source = format!(
+            r#"export default function Scene() {{
+  return (
+    <canvas id="cv" w={{500}} h={{300}}>
+      <box id="a" x={{20}} y={{100}} w={{80}} h={{40}} />
+      <box id="b" x={{300}} y={{100}} w={{80}} h={{40}} />
+      <arrow id="e" from="a" to="b" route="{route}" />
+    </canvas>
+  );
+}}
+"#
+        );
+        let fixture = Fixture::new(&format!("bend-{route}"));
+        let mut rt = setup(&fixture, &source);
+        let a = node_rect(&rt, "a");
+        let b = node_rect(&rt, "b");
+        let mid = screen_of(&rt, Point::new((a.right() + b.x) * 0.5, a.y + a.h * 0.5));
+        let e = rt.state.node_by_public_id("e").unwrap();
+        let before = format!("{:?}", rt.state.layout().arrow(e).unwrap().path);
+        double_click(&mut rt, mid);
+        rt.pointer_move(mid[0], mid[1]);
+        rt.pointer_down(mid[0], mid[1]);
+        rt.pointer_up(mid[0], mid[1]);
+        settle(&mut rt, 2);
+        // The handle drag should be recognised from the selected arrow's midpoint.
+        rt.pointer_move(mid[0], mid[1]);
+        rt.pointer_down(mid[0], mid[1]);
+        settle(&mut rt, 1);
+        for step in 1..=4 {
+            rt.pointer_move(mid[0], mid[1] + 50.0 * (step as f32 / 4.0));
+            settle(&mut rt, 1);
+        }
+        rt.pointer_up(mid[0], mid[1] + 50.0);
+        settle(&mut rt, 3);
+        let edited = fixture.read();
+        let after = format!(
+            "{:?}",
+            rt.state.layout().arrow(rt.state.node_by_public_id("e").unwrap()).unwrap().path
+        );
+        assert_ne!(before, after, "route {route} path should change:\n{edited}");
+        if route == "curve" {
+            assert!(edited.contains("bend={"), "curve should write bend:\n{edited}");
+        } else {
+            assert!(edited.contains("waypoints={["), "route {route} should write waypoints:\n{edited}");
+        }
+    }
+}
+
+#[test]
+fn refusal_toast_is_brief_and_expires_after_frames() {
+    let source = r#"export default function Scene() {
+  const items = [1];
+  return (
+    <row id="row" pad={12}>
+      {items.map((item) => <box id="item" w={80} h={40} />)}
+    </row>
+  );
+}
+"#;
+    let fixture = Fixture::new("toast-expire");
+    let mut rt = setup(&fixture, source);
+    let start = screen_of(&rt, center(node_rect(&rt, "item")));
+    drag(&mut rt, start, [start[0], start[1] + 20.0]);
+    assert!(rt.state.toast().is_some());
+    settle(&mut rt, 400);
+    assert!(rt.state.toast().is_none(), "toast should expire after a brief time");
+    assert!(!rt.elements().iter().any(|element| element.key.as_deref() == Some("toast")));
+}
+
+#[test]
+fn small_node_double_click_works_when_zoomed_out_and_jitter_does_not_write() {
+    let source = r#"export default function Scene() {
+  return (
+    <row id="r" pad={12}>
+      <text id="t">Alpha label</text>
+    </row>
+  );
+}
+"#;
+    let fixture = Fixture::new("small-zoom");
+    let mut rt = setup(&fixture, source);
+    rt.state.set_camera(0.5, [40.0, 120.0]);
+    settle(&mut rt, 2);
+    let p = screen_of(&rt, center(node_rect(&rt, "t")));
+    double_click(&mut rt, p);
+    assert!(
+        rt.elements()
+            .iter()
+            .any(|element| element.key.as_deref() == Some("inline-text-input")),
+        "double-click at 50% zoom should open inline editor"
+    );
+    rt.key(KeyEvent {
+        key: Key::Escape,
+        mods: Mods::default(),
+    });
+    settle(&mut rt, 2);
+
+    let jitter_source = r#"export default function Scene() {
+  return (
+    <canvas id="cv" w={500} h={300}>
+      <box id="a" x={20} y={100} w={80} h={40} />
+      <box id="b" x={300} y={100} w={80} h={40} />
+      <arrow id="e" from="a" to="b" />
+    </canvas>
+  );
+}
+"#;
+    let fixture = Fixture::new("jitter");
+    let mut rt = setup(&fixture, jitter_source);
+    let a = node_rect(&rt, "a");
+    let b = node_rect(&rt, "b");
+    let mid = screen_of(&rt, Point::new((a.right() + b.x) * 0.5, a.y + a.h * 0.5));
+    rt.pointer_move(mid[0], mid[1]);
+    rt.pointer_down(mid[0], mid[1]);
+    rt.pointer_up(mid[0], mid[1]);
+    settle(&mut rt, 2);
+    let e = rt.state.node_by_public_id("e").unwrap();
+    let end = match *rt.state.layout().arrow(e).unwrap().path.segments.last().unwrap() {
+        PathSegment::Line { to } | PathSegment::Cubic { to, .. } => to,
+    };
+    let end_screen = screen_of(&rt, end);
+    rt.pointer_move(end_screen[0], end_screen[1]);
+    rt.pointer_down(end_screen[0], end_screen[1]);
+    settle(&mut rt, 1);
+    rt.pointer_move(end_screen[0] - 1.0, end_screen[1]);
+    settle(&mut rt, 1);
+    rt.pointer_up(end_screen[0] - 1.0, end_screen[1]);
+    settle(&mut rt, 2);
+    assert_eq!(fixture.read(), jitter_source, "1px jitter must not rewrite arrow");
+}
+
+#[test]
+fn inline_editing_a_labelled_box_updates_its_label_without_adding_children() {
+    let source = r#"export default function Scene() {
+  return (
+    <row id="r" pad={12}>
+      <box id="a" label="Old" w={120} h={80} />
+    </row>
+  );
+}
+"#;
+    let fixture = Fixture::new("label-edit");
+    let mut rt = setup(&fixture, source);
+    let p = screen_of(&rt, center(node_rect(&rt, "a")));
+    double_click(&mut rt, p);
+    rt.key(KeyEvent {
+        key: Key::Text("New".into()),
+        mods: Mods::default(),
+    });
+    settle(&mut rt, 1);
+    rt.key(KeyEvent {
+        key: Key::Enter,
+        mods: Mods::default(),
+    });
+    settle(&mut rt, 3);
+    let edited = fixture.read();
+    assert!(edited.contains("label=\"New\""), "label should update:\n{edited}");
+    assert!(!edited.contains(">New<"), "editing label must not add child text:\n{edited}");
+    let a = rt.state.node_by_public_id("a").unwrap();
+    let lines: Vec<String> = rt
+        .state
+        .layout()
+        .get(a)
+        .unwrap()
+        .text_lines
+        .iter()
+        .map(|line| line.text.clone())
+        .collect();
+    assert_eq!(lines, vec!["New".to_owned()]);
+}
+
+#[test]
+fn toolbar_arrow_binds_the_selected_node_first() {
+    let fixture = Fixture::new("arrow-selection");
+    let mut rt = setup(&fixture, ROW_SCENE);
+    let c = screen_of(&rt, center(node_rect(&rt, "c")));
+    rt.pointer_move(c[0], c[1]);
+    rt.pointer_down(c[0], c[1]);
+    rt.pointer_up(c[0], c[1]);
+    settle(&mut rt, 2);
+    rt.try_click("toolbar-arrow").unwrap();
+    settle(&mut rt, 3);
+    let edited = fixture.read();
+    let arrow_line = edited
+        .lines()
+        .find(|line| line.contains("<arrow"))
+        .expect("created arrow");
+    assert!(arrow_line.contains("from=\"c\""), "arrow should bind selected c: {arrow_line}");
+}
+
+#[test]
+fn west_resize_on_canvas_child_adjusts_x_and_w() {
+    let source = r#"export default function Scene() {
+  return (
+    <canvas id="cv" w={500} h={300}>
+      <box id="a" x={20} y={100} w={80} h={40} />
+    </canvas>
+  );
+}
+"#;
+    let fixture = Fixture::new("west-resize");
+    let mut rt = setup(&fixture, source);
+    let a = node_rect(&rt, "a");
+    let center_screen = screen_of(&rt, center(a));
+    rt.pointer_move(center_screen[0], center_screen[1]);
+    rt.pointer_down(center_screen[0], center_screen[1]);
+    rt.pointer_up(center_screen[0], center_screen[1]);
+    settle(&mut rt, 2);
+    let west = Point::new(a.x, a.y + a.h * 0.5);
+    let start = screen_of(&rt, west);
+    drag(&mut rt, start, [start[0] - 20.0, start[1]]);
+    let edited = fixture.read();
+    assert!(edited.contains("x={0}"), "west resize should update x:\n{edited}");
+    assert!(edited.contains("w={100}"), "west resize should update w:\n{edited}");
+}
+
+#[test]
+fn open_inline_editor_reconciles_after_external_reload() {
+    let source = r#"export default function Scene() {
+  return (
+    <row id="r" pad={12}>
+      <text id="t">Alpha</text>
+    </row>
+  );
+}
+"#;
+    let fixture = Fixture::new("inline-reload");
+    let mut rt = setup(&fixture, source);
+    let p = screen_of(&rt, center(node_rect(&rt, "t")));
+    double_click(&mut rt, p);
+    rt.key(KeyEvent {
+        key: Key::Text("Edited".into()),
+        mods: Mods::default(),
+    });
+    settle(&mut rt, 1);
+    // External edit shifts the source spans while the editor is open.
+    fixture.write(&source.replace("Alpha", "External longer text"));
+    rt.state.reload_from_disk();
+    rt.invalidate();
+    settle(&mut rt, 3);
+    assert!(
+        rt.elements()
+            .iter()
+            .any(|element| element.key.as_deref() == Some("inline-text-input")),
+        "inline editor should survive a reload of its still-present node"
+    );
+    rt.key(KeyEvent {
+        key: Key::Enter,
+        mods: Mods::default(),
+    });
+    settle(&mut rt, 3);
+    let edited = fixture.read();
+    assert!(
+        edited.contains(">Edited<"),
+        "commit should target the reconciled source span:\n{edited}"
+    );
+    assert!(!edited.contains("External longer text"));
+}

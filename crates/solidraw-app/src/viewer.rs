@@ -7,7 +7,7 @@ mod render;
 mod watch;
 
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     collections::{BTreeSet, HashMap},
     path::Path,
 };
@@ -61,6 +61,7 @@ pub struct ViewerState {
     history: edit::EditHistory,
     self_writes: HashMap<std::path::PathBuf, u64>,
     toast: Option<String>,
+    toast_seq: Cell<u64>,
     drag_overlay: Option<edit::DragOverlay>,
 }
 
@@ -129,10 +130,21 @@ fn setup(s: &mut ViewerState, waker: Waker) {
 }
 
 fn poll(s: &mut ViewerState, _time: f64, tx: &mut Tx) -> bool {
-    let Some(path) = s.watch.as_ref().and_then(FileWatch::take_ready) else {
+    let mut paths = Vec::new();
+    while let Some(path) = s.watch.as_ref().and_then(FileWatch::take_ready) {
+        paths.push(path);
+    }
+    if paths.is_empty() {
         return false;
-    };
-    if s.is_self_write_echo(&path) {
+    }
+    let mut should_reload = false;
+    for path in paths {
+        if !s.is_self_write_echo(&path) {
+            should_reload = true;
+            break;
+        }
+    }
+    if !should_reload {
         return false;
     }
     let changed = s.reload_from_disk();
@@ -172,6 +184,7 @@ impl ViewerState {
             history: edit::EditHistory::default(),
             self_writes: HashMap::new(),
             toast: None,
+            toast_seq: Cell::new(0),
             drag_overlay: None,
         };
         state.active_page = page_index.min(state.pages.len().saturating_sub(1));
@@ -315,6 +328,7 @@ impl ViewerState {
             Ok(_ops) => {
                 if self.refresh_scene_and_layout() {
                     self.error = None;
+                    self.reconcile_inline_edit();
                     self.refresh_diagnostics();
                     self.assets.borrow_mut().clear();
                 }
@@ -343,6 +357,7 @@ impl ViewerState {
                     self.active_page = index;
                     self.error = None;
                     self.selection.clear();
+                    self.clear_inline_edit();
                     self.refresh_diagnostics();
                     self.assets.borrow_mut().clear();
                 }
@@ -524,6 +539,7 @@ pub fn view(s: &ViewerState, cx: &mut Cx<ViewerState>) -> El {
         .child(viewport)
         .child(build_hud(s, tokens));
 
+    root = root.child(edit::render_toast_timer(s));
     if let Some(toast) = edit::render_toast(s, tokens) {
         root = root.child(toast);
     }
@@ -963,10 +979,12 @@ fn canvas_drag(s: &mut ViewerState, drag: &mut Drag, tx: &mut Tx) {
                     if changed {
                         tx.instant();
                     }
-                    if let Some(edit_state) = edit
-                        && s.update_node_drag(edit_state, at)
-                    {
-                        tx.instant();
+                    let live_mods = tx.mods();
+                    if let Some(edit_state) = edit {
+                        edit_state.update_live_mods(live_mods);
+                        if s.update_node_drag(edit_state, at) {
+                            tx.instant();
+                        }
                     }
                 }
                 Interaction::Resize(state) => {
