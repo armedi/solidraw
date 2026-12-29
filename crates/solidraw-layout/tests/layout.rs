@@ -806,6 +806,369 @@ fn table_explicit_text_cell_owns_its_lines() {
 }
 
 #[test]
+fn table_auto_respects_constrained_container_width() {
+    let mut graph = SceneGraph::new();
+    let row = elem(
+        &mut graph,
+        NodeId::ROOT,
+        ElementKind::Row,
+        &[("w", PropValue::from(120.0))],
+    );
+    let table = elem(&mut graph, row, ElementKind::Table, &[]);
+    let tr = elem(&mut graph, table, ElementKind::Tr, &[]);
+    let cell = elem(&mut graph, tr, ElementKind::Td, &[]);
+    raw_text(&mut graph, cell, &"overflowing table cell text ".repeat(10));
+    let result = layout(&graph);
+    let row_layout = node(&result, row);
+    let table_layout = node(&result, table);
+    assert!(table_layout.rect.w <= row_layout.rect.w + 0.01);
+    assert!(node(&result, tr).rect.w <= table_layout.rect.w + 0.01);
+    assert!(node(&result, cell).rect.right() <= table_layout.rect.right() + 0.01);
+}
+
+#[test]
+fn wrapped_frame_and_note_titles_reserve_all_lines() {
+    for kind in [ElementKind::Frame, ElementKind::Note] {
+        let mut graph = SceneGraph::new();
+        let container = elem(
+            &mut graph,
+            NodeId::ROOT,
+            kind,
+            &[
+                ("w", PropValue::from(80.0)),
+                (
+                    "title",
+                    PropValue::from("A long wrapped title that needs several lines"),
+                ),
+            ],
+        );
+        let child = box_label(
+            &mut graph,
+            container,
+            "body",
+            &[("w", PropValue::from(20.0)), ("h", PropValue::from(20.0))],
+        );
+        let result = layout(&graph);
+        let container_layout = node(&result, container);
+        assert!(container_layout.text_lines.len() > 1);
+        let title_bottom = container_layout
+            .text_lines
+            .iter()
+            .map(|line| line.rect.bottom())
+            .fold(f64::NEG_INFINITY, f64::max);
+        assert!(node(&result, child).rect.y >= title_bottom + 2.0);
+        assert!(container_layout.content_rect.y > title_bottom);
+    }
+}
+
+#[test]
+fn colspan_cap_is_per_column() {
+    let mut graph = SceneGraph::new();
+    let table = elem(&mut graph, NodeId::ROOT, ElementKind::Table, &[]);
+    let row1 = elem(&mut graph, table, ElementKind::Tr, &[]);
+    let span = elem(
+        &mut graph,
+        row1,
+        ElementKind::Td,
+        &[("colSpan", PropValue::from(2.0))],
+    );
+    raw_text(&mut graph, span, &"wide ".repeat(120));
+    let row2 = elem(&mut graph, table, ElementKind::Tr, &[]);
+    let a = elem(&mut graph, row2, ElementKind::Td, &[]);
+    raw_text(&mut graph, a, "a");
+    let b = elem(&mut graph, row2, ElementKind::Td, &[]);
+    raw_text(&mut graph, b, "b");
+    let result = layout(&graph);
+    let span_layout = node(&result, span);
+    let a_layout = node(&result, a);
+    let b_layout = node(&result, b);
+    assert!(a_layout.rect.w <= TABLE_MAX_COLUMN_WIDTH + 0.01);
+    assert!(b_layout.rect.w <= TABLE_MAX_COLUMN_WIDTH + 0.01);
+    assert_close(span_layout.rect.w, a_layout.rect.w + b_layout.rect.w);
+    assert!(node(&result, table).rect.w <= 2.0 * TABLE_MAX_COLUMN_WIDTH + 0.01);
+
+    // A spanning cell alone still respects the per-column cap.
+    let mut graph2 = SceneGraph::new();
+    let table2 = elem(&mut graph2, NodeId::ROOT, ElementKind::Table, &[]);
+    let r = elem(&mut graph2, table2, ElementKind::Tr, &[]);
+    let s = elem(
+        &mut graph2,
+        r,
+        ElementKind::Td,
+        &[("colSpan", PropValue::from(2.0))],
+    );
+    raw_text(&mut graph2, s, &"long ".repeat(160));
+    let result2 = layout(&graph2);
+    assert!(node(&result2, table2).rect.w <= 2.0 * TABLE_MAX_COLUMN_WIDTH + 0.01);
+}
+
+#[test]
+fn baseline_alignment_aligns_text_baselines() {
+    let mut graph = SceneGraph::new();
+    let row = elem(
+        &mut graph,
+        NodeId::ROOT,
+        ElementKind::Row,
+        &[
+            ("align", PropValue::from("baseline")),
+            ("gap", PropValue::from(12.0)),
+        ],
+    );
+    let small = text_elem(&mut graph, row, "small", &[("size", PropValue::from(12.0))]);
+    let large = text_elem(&mut graph, row, "Large", &[("size", PropValue::from(36.0))]);
+    let result = layout(&graph);
+    let small_baseline = node(&result, small).text_lines[0].baseline;
+    let large_baseline = node(&result, large).text_lines[0].baseline;
+    assert_close(small_baseline, large_baseline);
+}
+
+#[test]
+fn synthetic_box_text_measurement_matches_emitted_lines() {
+    let mut graph = SceneGraph::new();
+    let box_id = box_label(
+        &mut graph,
+        NodeId::ROOT,
+        "hello world",
+        &[("w", PropValue::from(49.0))],
+    );
+    let result = layout(&graph);
+    let layout = node(&result, box_id);
+    let line_height = layout
+        .text_lines
+        .first()
+        .map_or(14.0 * 1.4, |line| line.line_height);
+    assert!(
+        (layout.rect.h - (layout.text_lines.len() as f64 * line_height + 16.0)).abs() < 0.05,
+        "box height {} does not match {} lines (line height {})",
+        layout.rect.h,
+        layout.text_lines.len(),
+        line_height
+    );
+}
+
+#[test]
+fn table_title_geometry_is_consistent() {
+    // A wide title on an auto-width table expands the column allocation too.
+    let mut graph = SceneGraph::new();
+    let table = elem(
+        &mut graph,
+        NodeId::ROOT,
+        ElementKind::Table,
+        &[(
+            "title",
+            PropValue::from("A very long table title on an otherwise tiny row"),
+        )],
+    );
+    let row = elem(&mut graph, table, ElementKind::Tr, &[]);
+    let cell = elem(&mut graph, row, ElementKind::Td, &[]);
+    raw_text(&mut graph, cell, "OK");
+    let result = layout(&graph);
+    let table_layout = node(&result, table);
+    let cell_layout = node(&result, cell);
+    assert_close(cell_layout.rect.w, table_layout.rect.w);
+    assert!(be_close(
+        cell_layout.rect.right(),
+        table_layout.content_rect.right()
+    ));
+
+    // A title-only table pinned to a narrow width wraps inside that width.
+    let mut graph2 = SceneGraph::new();
+    let narrow = elem(
+        &mut graph2,
+        NodeId::ROOT,
+        ElementKind::Table,
+        &[
+            ("w", PropValue::from(80.0)),
+            (
+                "title",
+                PropValue::from("A long title that must wrap inside eighty pixels"),
+            ),
+        ],
+    );
+    let result2 = layout(&graph2);
+    let narrow_layout = node(&result2, narrow);
+    assert_close(narrow_layout.rect.w, 80.0);
+    assert!(narrow_layout.content_rect.w <= 80.01);
+    assert!(narrow_layout.text_lines.len() > 1);
+    assert!(!narrow_layout.clipped_text);
+    assert!(
+        narrow_layout
+            .text_lines
+            .iter()
+            .all(|line| line.rect.right() <= narrow_layout.rect.right() + 0.5)
+    );
+}
+
+fn be_close(a: f64, b: f64) -> bool {
+    (a - b).abs() < 0.05
+}
+
+#[test]
+fn stretched_canvas_resolves_percent_children_and_raw_text_measures() {
+    let mut graph = SceneGraph::new();
+    let grid = elem(
+        &mut graph,
+        NodeId::ROOT,
+        ElementKind::Grid,
+        &[
+            ("w", PropValue::from(300.0)),
+            ("cols", PropValue::from(1.0)),
+        ],
+    );
+    let canvas = elem(&mut graph, grid, ElementKind::Canvas, &[]);
+    let child = box_label(
+        &mut graph,
+        canvas,
+        "half",
+        &[
+            ("w", PropValue::from("50%")),
+            ("h", PropValue::from(20.0)),
+            ("x", PropValue::from(0.0)),
+            ("y", PropValue::from(0.0)),
+        ],
+    );
+    let result = layout(&graph);
+    let canvas_layout = node(&result, canvas);
+    assert_close(canvas_layout.rect.w, 300.0);
+    assert_close(node(&result, child).rect.w, 150.0);
+
+    // An auto canvas containing raw text includes that text in its hug size.
+    let mut graph2 = SceneGraph::new();
+    let canvas2 = elem(&mut graph2, NodeId::ROOT, ElementKind::Canvas, &[]);
+    raw_text(&mut graph2, canvas2, "Yo!");
+    let result2 = layout(&graph2);
+    let canvas2_layout = node(&result2, canvas2);
+    assert!(canvas2_layout.rect.w > 0.0);
+    assert!(canvas2_layout.rect.h > 0.0);
+    assert_eq!(canvas2_layout.text_lines.len(), 1);
+    assert_eq!(canvas2_layout.text_lines[0].text, "Yo!");
+
+    // A genuinely hugging canvas treats percent children as hug too.
+    let mut graph3 = SceneGraph::new();
+    let row = elem(
+        &mut graph3,
+        NodeId::ROOT,
+        ElementKind::Row,
+        &[
+            ("w", PropValue::from(300.0)),
+            ("align", PropValue::from("start")),
+        ],
+    );
+    let canvas3 = elem(&mut graph3, row, ElementKind::Canvas, &[]);
+    let child3 = box_label(
+        &mut graph3,
+        canvas3,
+        "hug",
+        &[("w", PropValue::from("50%")), ("h", PropValue::from(20.0))],
+    );
+    let result3 = layout(&graph3);
+    let canvas3_layout = node(&result3, canvas3);
+    assert!(canvas3_layout.rect.w < 150.0);
+    assert_close(node(&result3, child3).rect.w, canvas3_layout.content_rect.w);
+}
+
+#[test]
+fn deeply_nested_islands_do_not_explode() {
+    // 14 alternating canvas/ellipse-box layers would be 2^14 solves without caching.
+    let mut graph = SceneGraph::new();
+    let mut parent = NodeId::ROOT;
+    let mut ids = Vec::new();
+    for level in 0..14 {
+        let kind = if level % 2 == 0 {
+            ElementKind::Canvas
+        } else {
+            ElementKind::Box
+        };
+        let props = if kind == ElementKind::Box {
+            vec![
+                ("shape", PropValue::from("ellipse")),
+                ("label", PropValue::from("x")),
+            ]
+        } else {
+            Vec::new()
+        };
+        let id = elem(&mut graph, parent, kind, &props);
+        ids.push(id);
+        parent = id;
+    }
+    let leaf = box_label(
+        &mut graph,
+        parent,
+        "leaf",
+        &[("w", PropValue::from(20.0)), ("h", PropValue::from(20.0))],
+    );
+    let result = layout(&graph);
+    for id in ids {
+        assert!(result.contains(id));
+    }
+    assert!(result.contains(leaf));
+    assert!(result.bounds.w > 0.0 && result.bounds.h > 0.0);
+}
+
+#[test]
+fn multiple_explicit_cell_text_children_and_excluded_flow_leak() {
+    let mut graph = SceneGraph::new();
+    let table = elem(&mut graph, NodeId::ROOT, ElementKind::Table, &[]);
+    let row = elem(&mut graph, table, ElementKind::Tr, &[]);
+    let cell = elem(&mut graph, row, ElementKind::Td, &[]);
+    let first = text_elem(&mut graph, cell, "first", &[]);
+    let second = text_elem(
+        &mut graph,
+        cell,
+        "second",
+        &[("weight", PropValue::from("bold"))],
+    );
+    let result = layout(&graph);
+    assert!(node(&result, cell).text_lines.is_empty());
+    let first_layout = node(&result, first);
+    let second_layout = node(&result, second);
+    assert_eq!(first_layout.text_lines.len(), 1);
+    assert_eq!(first_layout.text_lines[0].text, "first");
+    assert_eq!(second_layout.text_lines.len(), 1);
+    assert_eq!(second_layout.text_lines[0].text, "second");
+    assert!(second_layout.rect.y > first_layout.rect.y);
+
+    // Raw text under an excluded flow subtree must not inherit the enclosing box.
+    let mut graph2 = SceneGraph::new();
+    let enclosing = elem(
+        &mut graph2,
+        NodeId::ROOT,
+        ElementKind::Box,
+        &[("label", PropValue::from("outer"))],
+    );
+    let flow = elem(&mut graph2, enclosing, ElementKind::Flow, &[]);
+    let hidden_text = raw_text(&mut graph2, flow, "should not appear");
+    let result2 = layout(&graph2);
+    assert!(result2.contains(enclosing));
+    assert!(!result2.contains(flow));
+    assert!(!result2.contains(hidden_text));
+}
+
+#[test]
+fn table_fixed_width_uses_proportional_column_allocation() {
+    let mut graph = SceneGraph::new();
+    let table = elem(
+        &mut graph,
+        NodeId::ROOT,
+        ElementKind::Table,
+        &[("w", PropValue::from(300.0))],
+    );
+    let row = elem(&mut graph, table, ElementKind::Tr, &[]);
+    let long = elem(&mut graph, row, ElementKind::Td, &[]);
+    raw_text(&mut graph, long, "a much longer cell value here");
+    let short = elem(&mut graph, row, ElementKind::Td, &[]);
+    raw_text(&mut graph, short, "ok");
+    let result = layout(&graph);
+    let long_w = node(&result, long).rect.w;
+    let short_w = node(&result, short).rect.w;
+    assert_close(long_w + short_w, 300.0);
+    assert!(
+        long_w > short_w * 1.5,
+        "expected proportional widths, got {long_w} and {short_w}"
+    );
+}
+
+#[test]
 fn note_svg_and_image_are_laid_out() {
     let mut graph = SceneGraph::new();
     let note = elem(

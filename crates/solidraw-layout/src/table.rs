@@ -6,7 +6,7 @@
 //! [`TABLE_MIN_COLUMN_WIDTH`], cell text wraps at its column width, and rows
 //! grow to the tallest wrapped cell.
 
-use solidraw_core::{Align, ElementKind, NodeId, PropName, Props, SceneGraph};
+use solidraw_core::{Align, ElementKind, NodeId, PropName, Props, Rect, SceneGraph};
 
 use crate::style::{
     HEADER_VERTICAL_PADDING, TABLE_CELL_PADDING_X, TABLE_CELL_PADDING_Y, TABLE_MAX_COLUMN_WIDTH,
@@ -15,13 +15,19 @@ use crate::style::{
 use crate::text::{ShapedLine, ShapedText, TextSystem, WrapMode};
 
 #[derive(Clone, Debug)]
+pub(crate) struct CellTextRun {
+    pub text: String,
+    pub style: TextStyle,
+    pub explicit_text: Option<NodeId>,
+}
+
+#[derive(Clone, Debug)]
 pub(crate) struct CellModel {
     pub cell_id: NodeId,
     pub span: usize,
-    pub text: String,
     pub style: TextStyle,
     pub align: Align,
-    pub explicit_text: Option<NodeId>,
+    pub runs: Vec<CellTextRun>,
 }
 
 #[derive(Clone, Debug)]
@@ -51,6 +57,15 @@ pub(crate) struct PlannedRow {
     pub cells: Vec<PlannedCell>,
 }
 
+/// One shaped run inside a planned cell, relative to the table's content box.
+#[derive(Clone, Debug)]
+pub(crate) struct ShapedCellRun {
+    pub explicit_text: Option<NodeId>,
+    pub style: TextStyle,
+    pub rect: Rect,
+    pub lines: Vec<ShapedLine>,
+}
+
 /// Complete table geometry relative to the table's content box origin.
 #[derive(Clone, Debug)]
 pub(crate) struct TablePlan {
@@ -62,71 +77,77 @@ pub(crate) struct TablePlan {
 }
 
 impl TablePlan {
-    /// Generate shaped lines for a cell at its planned position.
-    pub(crate) fn cell_lines(
+    /// Shape every text run in a cell for its final column width.
+    ///
+    /// Coordinates are relative to the table's content box origin.
+    pub(crate) fn shape_cell_runs(
         &self,
         text_system: &mut TextSystem,
         cell: &PlannedCell,
-    ) -> ShapedText {
-        let content_width = (cell.width - TABLE_CELL_PADDING_X).max(0.0);
-        let mut shaped = text_system.shape(
-            &cell.cell.text,
-            &cell.cell.style,
-            Some(content_width),
-            WrapMode::WordOrGlyph,
-        );
-        let align_offset = match cell.cell.align {
-            Align::Center => ((content_width - shaped.width).max(0.0)) / 2.0,
-            Align::End => (content_width - shaped.width).max(0.0),
-            Align::Start | Align::Stretch | Align::Baseline => 0.0,
-        };
+    ) -> Vec<ShapedCellRun> {
+        let content_width = (cell.width - TABLE_CELL_PADDING_X).max(1.0);
         let origin_x = cell.x + TABLE_CELL_PADDING_X / 2.0;
-        let origin_y = cell.y + TABLE_CELL_PADDING_Y / 2.0;
-        offset_shaped(&mut shaped, origin_x, origin_y);
-        if align_offset != 0.0 {
-            shift_shaped_x(&mut shaped, align_offset);
+        let mut cursor_y = cell.y + TABLE_CELL_PADDING_Y / 2.0;
+        let mut output = Vec::new();
+
+        if cell.cell.runs.is_empty() {
+            let shaped = text_system.shape(
+                "",
+                &cell.cell.style,
+                Some(content_width),
+                WrapMode::WordOrGlyph,
+            );
+            let align_offset = align_offset(cell.cell.align, content_width, shaped.width);
+            let rect = Rect::new(origin_x, cursor_y, content_width, shaped.height);
+            output.push(ShapedCellRun {
+                explicit_text: None,
+                style: cell.cell.style,
+                rect,
+                lines: offset_lines(&shaped.lines, origin_x + align_offset, cursor_y),
+            });
+            return output;
         }
-        shaped
+
+        for run in &cell.cell.runs {
+            let shaped = text_system.shape(
+                &run.text,
+                &run.style,
+                Some(content_width),
+                WrapMode::WordOrGlyph,
+            );
+            let align_offset = align_offset(cell.cell.align, content_width, shaped.width);
+            let rect = Rect::new(origin_x, cursor_y, content_width, shaped.height);
+            output.push(ShapedCellRun {
+                explicit_text: run.explicit_text,
+                style: run.style,
+                rect,
+                lines: offset_lines(&shaped.lines, origin_x + align_offset, cursor_y),
+            });
+            cursor_y += shaped.height;
+        }
+        output
     }
 }
 
-fn offset_shaped(shaped: &mut ShapedText, dx: f64, dy: f64) {
-    for line in &mut shaped.lines {
-        line.x += dx;
-        line.y += dy;
-        line.baseline += dy;
+fn align_offset(align: Align, content_width: f64, shaped_width: f64) -> f64 {
+    match align {
+        Align::Center => (content_width - shaped_width).max(0.0) / 2.0,
+        Align::End => (content_width - shaped_width).max(0.0),
+        Align::Start | Align::Stretch | Align::Baseline => 0.0,
     }
 }
 
-fn shift_shaped_x(shaped: &mut ShapedText, dx: f64) {
-    for line in &mut shaped.lines {
-        line.x += dx;
-    }
-}
-
-/// Convert shaped lines to output lines with a role and absolute origin.
-pub(crate) fn to_output_lines(
-    lines: &[ShapedLine],
-    style: &TextStyle,
-    role: crate::LineRole,
-) -> Vec<crate::LaidOutLine> {
+fn offset_lines(lines: &[ShapedLine], dx: f64, dy: f64) -> Vec<ShapedLine> {
     lines
         .iter()
-        .map(|line| crate::LaidOutLine {
-            text: line.text.clone(),
-            rect: solidraw_core::Rect::new(line.x, line.y, line.width, line.height),
-            baseline: line.baseline,
-            font_size: style.font_size,
-            line_height: style.line_height,
-            weight: style.weight,
-            family: style.family,
-            role,
+        .map(|line| {
+            let mut line = line.clone();
+            line.x += dx;
+            line.y += dy;
+            line.baseline += dy;
+            line
         })
         .collect()
-}
-
-pub(crate) fn round2(value: f64) -> f64 {
-    (value * 100.0).round() / 100.0
 }
 
 fn cell_model(
@@ -137,43 +158,83 @@ fn cell_model(
 ) -> CellModel {
     let cell = graph.node(cell_id).expect("cell exists");
     let cell_props = cell.props();
-    let text = graph.text_content(cell_id);
-    let explicit_text = cell.children().iter().copied().find(|child| {
-        graph
-            .node(*child)
-            .is_some_and(|node| node.kind() == ElementKind::Text)
-    });
     let is_header = row_is_header || cell.kind() == ElementKind::Th;
 
-    let mut style = TextStyle::default().with_props(table_node.props());
-    style.apply_props(cell_props);
+    let mut base_style = TextStyle::default().with_props(table_node.props());
+    base_style.apply_props(cell_props);
     let cell_weight_set = cell_props.get(&PropName::Weight).is_some();
-    let mut text_weight_set = false;
-    if let Some(text_id) = explicit_text
-        && let Some(text_node) = graph.node(text_id)
-    {
-        style.apply_props(text_node.props());
-        text_weight_set = text_node.props().get(&PropName::Weight).is_some();
-    }
-    if is_header && !cell_weight_set && !text_weight_set {
-        style.weight = 700;
+    if is_header && !cell_weight_set {
+        base_style.weight = 700;
     }
 
     let mut align = parse_align(cell_props, Align::Start);
-    if !cell_props.contains_key(&PropName::Align)
-        && let Some(text_id) = explicit_text
-        && let Some(text_node) = graph.node(text_id)
-    {
-        align = parse_align(text_node.props(), Align::Start);
+    if !cell_props.contains_key(&PropName::Align) {
+        for child_id in cell.children().iter().copied() {
+            if let Some(child) = graph.node(child_id)
+                && child.kind() == ElementKind::Text
+                && child.props().get(&PropName::Align).is_some()
+            {
+                align = parse_align(child.props(), Align::Start);
+                break;
+            }
+        }
+    }
+
+    let mut runs = Vec::new();
+    let children: Vec<NodeId> = cell.children().to_vec();
+    let mut index = 0usize;
+    while index < children.len() {
+        let child_id = children[index];
+        let Some(child) = graph.node(child_id) else {
+            index += 1;
+            continue;
+        };
+        match child.kind() {
+            ElementKind::TextNode => {
+                let mut text = String::new();
+                while index < children.len() {
+                    let candidate_id = children[index];
+                    let Some(candidate) = graph.node(candidate_id) else {
+                        break;
+                    };
+                    if candidate.kind() != ElementKind::TextNode {
+                        break;
+                    }
+                    if let Some(value) = candidate.text() {
+                        text.push_str(value);
+                    }
+                    index += 1;
+                }
+                if !text.is_empty() {
+                    runs.push(CellTextRun {
+                        text,
+                        style: base_style,
+                        explicit_text: None,
+                    });
+                }
+            }
+            ElementKind::Text => {
+                let mut style = base_style;
+                style.apply_props(child.props());
+                runs.push(CellTextRun {
+                    text: graph.text_content(child_id),
+                    style,
+                    explicit_text: Some(child_id),
+                });
+                index += 1;
+            }
+            _ => {
+                index += 1;
+            }
+        }
     }
 
     CellModel {
         cell_id,
         span: parse_col_span(cell_props),
-        text,
-        style,
+        style: base_style,
         align,
-        explicit_text,
+        runs,
     }
 }
 
@@ -236,21 +297,75 @@ pub(crate) fn collect_table_rows(graph: &SceneGraph, table_id: NodeId) -> Vec<Ro
     rows
 }
 
+/// Measure a cell at either its natural unconstrained width or a wrapped
+/// content width. Returns `(max line width, total stacked height)`.
 fn measure_cell(
     text_system: &mut TextSystem,
     cell: &CellModel,
     max_width: Option<f64>,
-) -> ShapedText {
+) -> (f64, f64) {
     let wrap = if max_width.is_some() {
         WrapMode::WordOrGlyph
     } else {
         WrapMode::None
     };
-    text_system.shape(&cell.text, &cell.style, max_width, wrap)
+    if cell.runs.is_empty() {
+        let shaped = text_system.shape("", &cell.style, max_width, wrap);
+        return (shaped.width, shaped.height);
+    }
+    let mut width = 0.0_f64;
+    let mut height = 0.0_f64;
+    for run in &cell.runs {
+        let shaped = text_system.shape(&run.text, &run.style, max_width, wrap);
+        width = width.max(shaped.width);
+        height += shaped.height;
+    }
+    (width, height)
 }
 
-/// Plan a table for a target content width (`None` or non-positive means auto
-/// natural sizing).
+fn distribute_columns(natural: &[f64], minimums: &[f64], target: f64) -> Vec<f64> {
+    let natural_total: f64 = natural.iter().sum();
+    if natural_total <= 0.0 {
+        return natural.to_vec();
+    }
+    let mut columns: Vec<f64> = natural
+        .iter()
+        .enumerate()
+        .map(|(index, width)| minimums[index].max((width / natural_total) * target))
+        .collect();
+    for _ in 0..4 {
+        let total: f64 = columns.iter().sum();
+        let deficit = target - total;
+        if deficit.abs() < 0.01 {
+            break;
+        }
+        if deficit > 0.0 {
+            let pool: f64 = columns.iter().sum();
+            if pool <= 0.0 {
+                break;
+            }
+            for col in &mut columns {
+                *col += (*col / pool) * deficit;
+            }
+        } else {
+            let room: f64 = columns
+                .iter()
+                .enumerate()
+                .map(|(index, width)| (width - minimums[index]).max(0.0))
+                .sum();
+            if room < 0.01 {
+                break;
+            }
+            for (index, width) in columns.iter_mut().enumerate() {
+                let excess = (*width - minimums[index]).max(0.0);
+                *width -= excess * (-deficit / room);
+            }
+        }
+    }
+    columns
+}
+
+/// Plan a table for a target content width (`None` means auto natural sizing).
 pub(crate) fn plan_table(
     graph: &SceneGraph,
     text_system: &mut TextSystem,
@@ -267,99 +382,95 @@ pub(crate) fn plan_table(
         .max()
         .unwrap_or(0);
 
+    let (title_value, title_style) = table_title_style(table_node.props());
+    let title_natural_width = match (&title_value, &title_style) {
+        (Some(title), Some(style)) => text_system.shape(title, style, None, WrapMode::None).width,
+        _ => 0.0,
+    };
+    let explicit_target = target_content_width.filter(|width| *width > 0.0);
+
     if column_count == 0 {
-        return title_only_plan(graph, text_system, table_id);
+        return title_only_plan(
+            title_value,
+            title_style,
+            title_natural_width,
+            explicit_target,
+            text_system,
+        );
     }
 
-    let mut natural = vec![0.0_f64; column_count];
     let minimums = vec![TABLE_MIN_COLUMN_WIDTH; column_count];
+    let mut natural = vec![0.0_f64; column_count];
 
-    // Single-span cells define each column's natural and minimum width.
+    // Single-span cells define each column's natural width.
     for row in &rows_model {
         let mut col = 0usize;
         for cell in &row.cells {
             if cell.span == 1 && col < column_count {
-                let shaped = measure_cell(text_system, cell, None);
-                let needed = shaped.width + TABLE_CELL_PADDING_X;
+                let (width, _) = measure_cell(text_system, cell, None);
+                let needed = width + TABLE_CELL_PADDING_X;
                 natural[col] = natural[col].max(TABLE_MAX_COLUMN_WIDTH.min(needed));
-                natural[col] = natural[col].max(minimums[col]);
             }
             col += cell.span;
         }
     }
+    // Initialize every column to its minimum before distributing span deficits.
+    for (index, width) in natural.iter_mut().enumerate() {
+        *width = width.max(minimums[index]);
+    }
 
-    // Spanning cells grow the last covered column when they need more room.
+    // Spanning cells grow covered columns within the per-column soft cap.
     for row in &rows_model {
         let mut col = 0usize;
         for cell in &row.cells {
             if cell.span > 1 {
-                let shaped = measure_cell(text_system, cell, None);
-                let need = (shaped.width + TABLE_CELL_PADDING_X)
-                    .min(TABLE_MAX_COLUMN_WIDTH * cell.span as f64);
+                let (width, _) = measure_cell(text_system, cell, None);
+                let need =
+                    (width + TABLE_CELL_PADDING_X).min(TABLE_MAX_COLUMN_WIDTH * cell.span as f64);
                 let end = (col + cell.span).min(column_count);
-                let have: f64 = if col < end {
-                    natural[col..end].iter().sum()
-                } else {
-                    0.0
-                };
-                if have < need && end > col {
-                    natural[end - 1] += need - have;
+                if col < end {
+                    let have: f64 = natural[col..end].iter().sum();
+                    let mut deficit = (need - have).max(0.0);
+                    while deficit > 0.001 {
+                        let mut slots = 0usize;
+                        for width in &natural[col..end] {
+                            if *width < TABLE_MAX_COLUMN_WIDTH - 0.001 {
+                                slots += 1;
+                            }
+                        }
+                        if slots == 0 {
+                            break;
+                        }
+                        let share = deficit / slots as f64;
+                        for width in &mut natural[col..end] {
+                            if *width < TABLE_MAX_COLUMN_WIDTH - 0.001 {
+                                let add = share.min(TABLE_MAX_COLUMN_WIDTH - *width);
+                                *width += add;
+                                deficit -= add;
+                            }
+                        }
+                    }
                 }
             }
             col += cell.span;
         }
     }
-    for (col, width) in natural.iter_mut().enumerate() {
-        *width = width.max(minimums[col]).max(TABLE_MIN_COLUMN_WIDTH);
-    }
 
     let natural_total: f64 = natural.iter().sum();
-    let explicit_target = target_content_width.filter(|width| *width > 0.0);
-    let mut columns = match explicit_target {
-        Some(target) if natural_total > 0.0 => {
-            let mut cols: Vec<f64> = natural
-                .iter()
-                .enumerate()
-                .map(|(index, width)| minimums[index].max((width / natural_total) * target))
-                .collect();
-            for _ in 0..4 {
-                let total: f64 = cols.iter().sum();
-                let deficit = target - total;
-                if deficit.abs() < 0.01 {
-                    break;
-                }
-                if deficit > 0.0 {
-                    let pool: f64 = cols.iter().sum();
-                    if pool <= 0.0 {
-                        break;
-                    }
-                    for col in &mut cols {
-                        *col += (*col / pool) * deficit;
-                    }
-                } else {
-                    let room: f64 = cols
-                        .iter()
-                        .enumerate()
-                        .map(|(index, width)| (width - minimums[index]).max(0.0))
-                        .sum();
-                    if room < 0.01 {
-                        break;
-                    }
-                    for (index, width) in cols.iter_mut().enumerate() {
-                        let excess = (*width - minimums[index]).max(0.0);
-                        *width -= excess * (-deficit / room);
-                    }
-                }
-            }
-            cols
-        }
-        _ => natural,
+    let allocation_target = match explicit_target {
+        Some(target) => target,
+        None => natural_total.max(title_natural_width.ceil()),
+    };
+    let mut columns = if (allocation_target - natural_total).abs() < 0.001 {
+        natural.clone()
+    } else {
+        distribute_columns(&natural, &minimums, allocation_target)
     };
     for (index, col) in columns.iter_mut().enumerate() {
         *col = round2((*col).max(minimums[index]));
     }
+    let table_width = round2(columns.iter().sum());
 
-    let mut table_width: f64 = round2(columns.iter().sum());
     let mut column_offsets = Vec::with_capacity(column_count);
     let mut cursor_x = 0.0;
     for width in &columns {
@@ -379,22 +490,13 @@ pub(crate) fn plan_table(
                 columns.last().copied().unwrap_or(TABLE_MIN_COLUMN_WIDTH)
             };
             let wrapped_width = (cell_width - TABLE_CELL_PADDING_X).max(1.0);
-            let shaped = measure_cell(text_system, cell, Some(wrapped_width));
-            height = height.max(shaped.height + TABLE_CELL_PADDING_Y);
+            let (_, cell_height) = measure_cell(text_system, cell, Some(wrapped_width));
+            height = height.max(cell_height + TABLE_CELL_PADDING_Y);
             col += cell.span;
         }
         row_heights.push(round2(height.max(1.0)));
     }
 
-    let (title_value, title_style) = table_title_style(table_node.props());
-    let title_width = match (&title_value, &title_style) {
-        (Some(title), Some(style)) => text_system.shape(title, style, None, WrapMode::None).width,
-        _ => 0.0,
-    };
-    if explicit_target.is_none() {
-        table_width = table_width.max(title_width.ceil());
-        table_width = round2(table_width);
-    }
     let title = match (title_value, title_style) {
         (Some(title), Some(style)) => {
             let shaped =
@@ -462,29 +564,36 @@ fn table_title_style(props: &Props) -> (Option<String>, Option<TextStyle>) {
 }
 
 fn title_only_plan(
-    graph: &SceneGraph,
+    title_value: Option<String>,
+    title_style: Option<TextStyle>,
+    title_natural_width: f64,
+    target: Option<f64>,
     text_system: &mut TextSystem,
-    table_id: NodeId,
 ) -> TablePlan {
-    let Some(table_node) = graph.node(table_id) else {
-        return empty_plan();
-    };
-    let (title_value, title_style) = table_title_style(table_node.props());
+    let table_width = target.unwrap_or_else(|| title_natural_width.ceil());
     match (title_value, title_style) {
-        (Some(title), Some(style)) => {
-            let natural = text_system.shape(&title, &style, None, WrapMode::None);
-            let width = natural.width;
-            let shaped = text_system.shape(&title, &style, Some(width), WrapMode::WordOrGlyph);
+        (Some(title), Some(style)) if table_width > 0.0 => {
+            let shaped =
+                text_system.shape(&title, &style, Some(table_width), WrapMode::WordOrGlyph);
             let title_height = shaped.height + 2.0 * HEADER_VERTICAL_PADDING;
             TablePlan {
-                width,
+                width: table_width,
                 height: title_height,
                 title_height,
                 title: Some((title, style, shaped)),
                 rows: Vec::new(),
             }
         }
-        _ => empty_plan(),
+        _ => {
+            let width = target.unwrap_or(0.0);
+            TablePlan {
+                width,
+                height: 0.0,
+                title_height: 0.0,
+                title: None,
+                rows: Vec::new(),
+            }
+        }
     }
 }
 
@@ -507,4 +616,29 @@ pub(crate) fn table_min_content_width(graph: &SceneGraph, table_id: NodeId) -> f
         .max()
         .unwrap_or(0);
     column_count as f64 * TABLE_MIN_COLUMN_WIDTH
+}
+
+pub(crate) fn round2(value: f64) -> f64 {
+    (value * 100.0).round() / 100.0
+}
+
+/// Convert shaped lines to output lines with a role.
+pub(crate) fn to_output_lines(
+    lines: &[ShapedLine],
+    style: &TextStyle,
+    role: crate::LineRole,
+) -> Vec<crate::LaidOutLine> {
+    lines
+        .iter()
+        .map(|line| crate::LaidOutLine {
+            text: line.text.clone(),
+            rect: Rect::new(line.x, line.y, line.width, line.height),
+            baseline: line.baseline,
+            font_size: style.font_size,
+            line_height: style.line_height,
+            weight: style.weight,
+            family: style.family,
+            role,
+        })
+        .collect()
 }

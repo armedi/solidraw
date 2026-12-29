@@ -4,8 +4,8 @@ use std::collections::{BTreeMap, HashMap};
 
 use solidraw_core::{Align, ElementKind, Length, NodeId, PropName, Props, Rect, SceneGraph, Shape};
 use taffy::{
-    AlignContent, AlignSelf, AvailableSpace, Display, FlexDirection, FlexWrap, JustifySelf,
-    LayoutInput, LayoutOutput, Style, TaffyTree,
+    AlignContent, AlignSelf, AvailableSpace, Baselines, Display, FlexDirection, FlexWrap,
+    JustifySelf, LayoutInput, LayoutOutput, RunMode, Style, TaffyTree,
     geometry::Size as TSize,
     style::{
         Dimension, GridTemplateComponent, LengthPercentage, LengthPercentageAuto,
@@ -40,6 +40,8 @@ enum FlowParentExt {
 #[derive(Debug, Default)]
 pub struct LayoutEngine {
     text: TextSystem,
+    subtree_cache: HashMap<SolveKey, LayoutResult>,
+    box_size_cache: HashMap<BoxSizeKey, (f64, f64)>,
 }
 
 impl LayoutEngine {
@@ -47,11 +49,15 @@ impl LayoutEngine {
     pub fn new() -> Self {
         Self {
             text: TextSystem::new(),
+            subtree_cache: HashMap::new(),
+            box_size_cache: HashMap::new(),
         }
     }
 
     /// Solve the scene graph from the scene root.
     pub fn layout(&mut self, graph: &SceneGraph) -> Result<LayoutResult, LayoutError> {
+        self.subtree_cache.clear();
+        self.box_size_cache.clear();
         let mut result = LayoutResult::default();
         let root = graph.root();
         for child_id in root.children().iter().copied() {
@@ -100,6 +106,11 @@ impl LayoutEngine {
             }
             let mut cursor = graph.parent(id);
             while let Some(parent) = cursor {
+                if let Some(parent_node) = graph.node(parent)
+                    && matches!(parent_node.kind(), ElementKind::Flow | ElementKind::Arrow)
+                {
+                    break;
+                }
                 if parent != NodeId::ROOT
                     && let Some(parent_layout) = result.nodes.get(&parent)
                 {
@@ -124,6 +135,7 @@ impl LayoutEngine {
         let ids: Vec<NodeId> = result.nodes.keys().copied().collect();
         for id in &ids {
             if let Some(layout) = result.nodes.get_mut(id) {
+                finalize_header_content_rect(graph, *id, layout);
                 finalize_shape(graph, *id, layout);
                 finalize_clip(graph, *id, layout);
             }
@@ -188,6 +200,8 @@ enum MeasureKind {
     Canvas {
         node_id: NodeId,
         inherited: TextStyle,
+        stretched_w: bool,
+        stretched_h: bool,
     },
     BoxIsland {
         node_id: NodeId,
@@ -215,10 +229,84 @@ struct SyntheticSpec {
     style: TextStyle,
 }
 
+struct BuildContext {
+    parent_kind: Option<FlowParentExt>,
+    inherited: TextStyle,
+    stretch: (bool, bool),
+}
+
+struct CanvasConstraints {
+    available_w: Option<f64>,
+    available_h: Option<f64>,
+    known_w: Option<f64>,
+    known_h: Option<f64>,
+    stretched_w: bool,
+    stretched_h: bool,
+}
+
+enum MeasureRecord {
+    TextWidth(Option<f64>),
+    CanvasFlags(bool, bool),
+}
+
 struct BuiltFlow {
     taffy: TaffyTree<NodeCtx>,
     root: taffy::NodeId,
     meta: HashMap<taffy::NodeId, NodeMeta>,
+    text_constraints: HashMap<taffy::NodeId, Option<f64>>,
+    canvas_flags: HashMap<taffy::NodeId, (bool, bool)>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum AvailableKey {
+    Definite(u32),
+    MinContent,
+    MaxContent,
+}
+
+impl AvailableKey {
+    fn from_available(available: AvailableSpace) -> Self {
+        match available {
+            AvailableSpace::Definite(value) => Self::Definite(value.to_bits()),
+            AvailableSpace::MinContent => Self::MinContent,
+            AvailableSpace::MaxContent => Self::MaxContent,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+struct TextStyleKey {
+    font_size: u64,
+    weight: u16,
+    line_height: u64,
+    family: solidraw_core::FontFamily,
+}
+
+impl TextStyleKey {
+    fn from_style(style: TextStyle) -> Self {
+        Self {
+            font_size: style.font_size.to_bits(),
+            weight: style.weight,
+            line_height: style.line_height.to_bits(),
+            family: style.family,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+struct SolveKey {
+    node_id: NodeId,
+    width: AvailableKey,
+    height: AvailableKey,
+    inherited: TextStyleKey,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+struct BoxSizeKey {
+    box_id: NodeId,
+    width: Option<u64>,
+    height: Option<u64>,
+    inherited: TextStyleKey,
 }
 
 #[derive(Default)]
@@ -235,10 +323,20 @@ impl LayoutEngine {
         available: TSize<AvailableSpace>,
         inherited: TextStyle,
     ) -> Result<LayoutResult, LayoutError> {
+        let key = SolveKey {
+            node_id,
+            width: AvailableKey::from_available(available.width),
+            height: AvailableKey::from_available(available.height),
+            inherited: TextStyleKey::from_style(inherited),
+        };
+        if let Some(cached) = self.subtree_cache.get(&key) {
+            return Ok(cached.clone());
+        }
         let mut built = self.build_flow_tree(graph, node_id, None, inherited)?;
         self.compute_built(graph, &mut built, available)?;
         let mut out = ExtractOutput::default();
         self.extract_walk(graph, &built, built.root, (0.0, 0.0), true, &mut out)?;
+        self.subtree_cache.insert(key, out.result.clone());
         Ok(out.result)
     }
 
@@ -257,10 +355,19 @@ impl LayoutEngine {
             &mut taffy,
             &mut meta,
             node_id,
-            parent_kind,
-            inherited,
+            BuildContext {
+                parent_kind,
+                inherited,
+                stretch: (false, false),
+            },
         )?;
-        Ok(BuiltFlow { taffy, root, meta })
+        Ok(BuiltFlow {
+            taffy,
+            root,
+            meta,
+            text_constraints: HashMap::new(),
+            canvas_flags: HashMap::new(),
+        })
     }
 
     fn compute_built(
@@ -270,13 +377,33 @@ impl LayoutEngine {
         available: TSize<AvailableSpace>,
     ) -> Result<(), LayoutError> {
         let mut deferred_error: Option<LayoutError> = None;
-        let root = built.root;
-        let taffy = &mut built.taffy;
-        taffy.compute_layout_with_measure(root, available, |inputs, _id, ctx, style| {
+        let BuiltFlow {
+            taffy,
+            root,
+            text_constraints,
+            canvas_flags,
+            ..
+        } = built;
+        let root = *root;
+        taffy.compute_layout_with_measure(root, available, |inputs, id, ctx, style| {
             let measure = ctx
                 .map(|context| context.measure.clone())
                 .unwrap_or(MeasureKind::None);
-            self.measure_leaf(graph, inputs, &measure, style, &mut deferred_error)
+            let (output, record) =
+                self.measure_leaf(graph, inputs, &measure, style, &mut deferred_error);
+            if inputs.run_mode == RunMode::PerformLayout
+                && let Some(record) = record
+            {
+                match record {
+                    MeasureRecord::TextWidth(width) => {
+                        text_constraints.insert(id, width);
+                    }
+                    MeasureRecord::CanvasFlags(width, height) => {
+                        canvas_flags.insert(id, (width, height));
+                    }
+                }
+            }
+            output
         })?;
         if let Some(error) = deferred_error {
             return Err(error);
@@ -290,9 +417,13 @@ impl LayoutEngine {
         taffy: &mut TaffyTree<NodeCtx>,
         meta: &mut HashMap<taffy::NodeId, NodeMeta>,
         node_id: NodeId,
-        parent_kind: Option<FlowParentExt>,
-        inherited: TextStyle,
+        context: BuildContext,
     ) -> Result<taffy::NodeId, LayoutError> {
+        let BuildContext {
+            parent_kind,
+            inherited,
+            stretch: parent_stretch,
+        } = context;
         let Some(node) = graph.node(node_id) else {
             return Err(LayoutError::UnknownNode(node_id));
         };
@@ -327,6 +458,22 @@ impl LayoutEngine {
 
         if is_container {
             let mut children = Vec::new();
+            if matches!(kind, ElementKind::Frame | ElementKind::Note)
+                && let Some(title) = parse_title(props)
+            {
+                let taffy_id = self.push_synthetic_text(
+                    taffy,
+                    meta,
+                    SyntheticSpec {
+                        owner: node_id,
+                        role: LineRole::Title,
+                        text_nodes: Vec::new(),
+                        text: title,
+                        style: header_title_style(props),
+                    },
+                )?;
+                children.push(taffy_id);
+            }
             if kind == ElementKind::Box
                 && let Some(label) = props
                     .get(&PropName::Label)
@@ -347,6 +494,7 @@ impl LayoutEngine {
                 children.push(taffy_id);
             }
             let child_parent = container_child_parent(kind);
+            let child_stretch = container_child_stretch(kind, props);
             let node_children: Vec<NodeId> = node.children().to_vec();
             let mut index = 0usize;
             while index < node_children.len() {
@@ -397,8 +545,11 @@ impl LayoutEngine {
                             taffy,
                             meta,
                             child_id,
-                            Some(child_parent),
-                            effective,
+                            BuildContext {
+                                parent_kind: Some(child_parent),
+                                inherited: effective,
+                                stretch: child_stretch,
+                            },
                         )?;
                         children.push(child_taffy);
                         index += 1;
@@ -424,10 +575,24 @@ impl LayoutEngine {
                     table_id: node_id,
                     explicit_width: has_explicit_size(props, &PropName::W),
                 },
-                ElementKind::Canvas => MeasureKind::Canvas {
-                    node_id,
-                    inherited: effective,
-                },
+                ElementKind::Canvas => {
+                    let stretched_w = match style.justify_self {
+                        Some(JustifySelf::START) => false,
+                        Some(JustifySelf::STRETCH) => true,
+                        _ => parent_stretch.0,
+                    };
+                    let stretched_h = match style.align_self {
+                        Some(AlignSelf::START) => false,
+                        Some(AlignSelf::STRETCH) => true,
+                        _ => parent_stretch.1,
+                    };
+                    MeasureKind::Canvas {
+                        node_id,
+                        inherited: effective,
+                        stretched_w,
+                        stretched_h,
+                    }
+                }
                 ElementKind::Svg | ElementKind::Image => MeasureKind::Media,
                 ElementKind::Box if is_box_island => MeasureKind::BoxIsland {
                     node_id,
@@ -466,7 +631,11 @@ impl LayoutEngine {
             text,
             style,
         } = spec;
-        let leaf_style = Style::default();
+        let mut leaf_style = Style::default();
+        if role == LineRole::Title {
+            leaf_style.margin.bottom = LengthPercentageAuto::from_length(HEADER_VERTICAL_PADDING);
+            leaf_style.flex_shrink = 0.0;
+        }
         let measure = MeasureKind::Text { text, style };
         let taffy_id = taffy.new_leaf_with_context(
             leaf_style,
@@ -500,6 +669,10 @@ impl LayoutEngine {
         let Some(node) = graph.node(box_id) else {
             return Err(LayoutError::UnknownNode(box_id));
         };
+        let parent_stretch = (
+            parse_align(node.props(), Align::Center) == Align::Stretch,
+            false,
+        );
         if let Some(label) = node
             .props()
             .get(&PropName::Label)
@@ -569,8 +742,11 @@ impl LayoutEngine {
                         taffy,
                         meta,
                         child_id,
-                        Some(FlowParentExt::Col),
-                        effective,
+                        BuildContext {
+                            parent_kind: Some(FlowParentExt::Col),
+                            inherited: effective,
+                            stretch: parent_stretch,
+                        },
                     )?;
                     children.push(child_taffy);
                     index += 1;
@@ -746,20 +922,10 @@ impl LayoutEngine {
         if kind == ElementKind::Table {
             edges = parse_padding(props, 0.0);
         }
-        if matches!(kind, ElementKind::Frame | ElementKind::Note)
-            && let Some(title) = parse_title(props)
-        {
-            let title_style = header_title_style(props);
-            let header_height = title_style.line_height + 2.0 * HEADER_VERTICAL_PADDING;
-            edges.top += header_height;
-            if !has_explicit_size(props, &PropName::W) {
-                let title_width = self
-                    .text
-                    .shape(&title, &title_style, None, WrapMode::None)
-                    .width;
-                style.min_size.width =
-                    LengthPercentageAuto::from_length(title_width + edges.horizontal());
-            }
+        if matches!(kind, ElementKind::Frame | ElementKind::Note) && parse_title(props).is_some() {
+            // The synthetic title flex item supplies the rest of the header bar
+            // height; this top padding is the header's top inset.
+            edges.top += HEADER_VERTICAL_PADDING;
         }
         style.padding = padding_rect(edges);
 
@@ -787,15 +953,30 @@ impl LayoutEngine {
         measure: &MeasureKind,
         style: &Style,
         deferred_error: &mut Option<LayoutError>,
-    ) -> LayoutOutput {
+    ) -> (LayoutOutput, Option<MeasureRecord>) {
         let kind = measure.clone();
-        taffy::compute_leaf_layout(
+        let run_mode = inputs.run_mode;
+        let known_width = inputs.known_dimensions.width.map(f64::from);
+        let known_height = inputs.known_dimensions.height.map(f64::from);
+        let mut first_baseline: Option<f64> = None;
+        let mut text_width_record: Option<Option<f64>> = None;
+        let mut canvas_flags_record: Option<(bool, bool)> = None;
+
+        let mut output = taffy::compute_leaf_layout(
             inputs,
             style,
             |_, _| 0.0,
             |_known, available| match &kind {
                 MeasureKind::None => TSize::ZERO,
-                MeasureKind::Text { text, style } => self.measure_text(text, *style, available),
+                MeasureKind::Text { text, style } => {
+                    let (size, baseline, shaping_width) =
+                        self.measure_text_full(text, *style, available);
+                    first_baseline = Some(baseline);
+                    if run_mode == RunMode::PerformLayout {
+                        text_width_record = Some(shaping_width);
+                    }
+                    size
+                }
                 MeasureKind::Media => TSize {
                     width: DEFAULT_MEDIA_WIDTH as f32,
                     height: DEFAULT_MEDIA_HEIGHT as f32,
@@ -808,14 +989,29 @@ impl LayoutEngine {
                         AvailableSpace::Definite(value) => Some(f64::from(value.max(0.0))),
                         _ => None,
                     };
-                    let target = if *explicit_width { avail_w } else { None };
-                    let plan = plan_table(graph, &mut self.text, *table_id, target);
+                    let plan = if *explicit_width {
+                        plan_table(graph, &mut self.text, *table_id, avail_w)
+                    } else if let Some(max_width) = avail_w {
+                        let natural = plan_table(graph, &mut self.text, *table_id, None);
+                        if natural.width > max_width + 0.01 {
+                            plan_table(graph, &mut self.text, *table_id, Some(max_width))
+                        } else {
+                            natural
+                        }
+                    } else {
+                        plan_table(graph, &mut self.text, *table_id, None)
+                    };
                     TSize {
                         width: plan.width as f32,
                         height: plan.height as f32,
                     }
                 }
-                MeasureKind::Canvas { node_id, inherited } => {
+                MeasureKind::Canvas {
+                    node_id,
+                    inherited,
+                    stretched_w,
+                    stretched_h,
+                } => {
                     let avail_w = match available.width {
                         AvailableSpace::Definite(value) => Some(f64::from(value.max(0.0))),
                         _ => None,
@@ -824,8 +1020,25 @@ impl LayoutEngine {
                         AvailableSpace::Definite(value) => Some(f64::from(value.max(0.0))),
                         _ => None,
                     };
-                    match self.measure_canvas(graph, *node_id, *inherited, avail_w, avail_h) {
-                        Ok(size) => size,
+                    match self.measure_canvas(
+                        graph,
+                        *node_id,
+                        *inherited,
+                        CanvasConstraints {
+                            available_w: avail_w,
+                            available_h: avail_h,
+                            known_w: known_width,
+                            known_h: known_height,
+                            stretched_w: *stretched_w,
+                            stretched_h: *stretched_h,
+                        },
+                    ) {
+                        Ok((size, definite_w, definite_h)) => {
+                            if run_mode == RunMode::PerformLayout {
+                                canvas_flags_record = Some((definite_w, definite_h));
+                            }
+                            size
+                        }
                         Err(error) => {
                             if deferred_error.is_none() {
                                 *deferred_error = Some(error);
@@ -860,46 +1073,61 @@ impl LayoutEngine {
                     }
                 }
             },
-        )
+        );
+        if let Some(baseline) = first_baseline {
+            output.baselines = Baselines::from_first(Some(baseline as f32));
+        }
+        let record = if let Some(width) = text_width_record {
+            Some(MeasureRecord::TextWidth(width))
+        } else {
+            canvas_flags_record.map(|(width, height)| MeasureRecord::CanvasFlags(width, height))
+        };
+        (output, record)
     }
 
-    fn measure_text(
+    fn measure_text_full(
         &mut self,
         text: &str,
         style: TextStyle,
         available: TSize<AvailableSpace>,
-    ) -> TSize<f32> {
-        match available.width {
+    ) -> (TSize<f32>, f64, Option<f64>) {
+        let shaped_and_width = match available.width {
             AvailableSpace::Definite(width) => {
-                let shaped = self.text.shape(
-                    text,
-                    &style,
-                    Some(f64::from(width.max(0.0))),
-                    WrapMode::WordOrGlyph,
-                );
-                TSize {
-                    width: shaped.width as f32,
-                    height: shaped.height as f32,
-                }
+                let shaping_width = f64::from(width.max(0.0));
+                let shaped =
+                    self.text
+                        .shape(text, &style, Some(shaping_width), WrapMode::WordOrGlyph);
+                (shaped, Some(shaping_width))
             }
             AvailableSpace::MaxContent => {
-                let shaped = self.text.shape(text, &style, None, WrapMode::None);
-                TSize {
-                    width: shaped.width as f32,
-                    height: shaped.height as f32,
-                }
+                (self.text.shape(text, &style, None, WrapMode::None), None)
             }
             AvailableSpace::MinContent => {
                 let min_width = self.text.min_content_width(text, &style);
                 let shaped = self
                     .text
                     .shape(text, &style, Some(min_width), WrapMode::WordOrGlyph);
-                TSize {
-                    width: min_width.max(shaped.width) as f32,
-                    height: shaped.height as f32,
-                }
+                (shaped, Some(min_width))
             }
-        }
+        };
+        let (shaped, shaping_width) = shaped_and_width;
+        let baseline = shaped
+            .lines
+            .first()
+            .map_or(style.line_height * 0.8, |line| line.baseline);
+        let width = if matches!(available.width, AvailableSpace::MinContent) {
+            self.text.min_content_width(text, &style).max(shaped.width)
+        } else {
+            shaped.width
+        };
+        (
+            TSize {
+                width: width as f32,
+                height: shaped.height as f32,
+            },
+            baseline,
+            shaping_width,
+        )
     }
 
     fn measure_canvas(
@@ -907,50 +1135,94 @@ impl LayoutEngine {
         graph: &SceneGraph,
         node_id: NodeId,
         inherited: TextStyle,
-        available_w: Option<f64>,
-        available_h: Option<f64>,
-    ) -> Result<TSize<f32>, LayoutError> {
+        constraints: CanvasConstraints,
+    ) -> Result<(TSize<f32>, bool, bool), LayoutError> {
+        let CanvasConstraints {
+            available_w,
+            available_h,
+            known_w,
+            known_h,
+            stretched_w,
+            stretched_h,
+        } = constraints;
         let Some(node) = graph.node(node_id) else {
-            return Ok(TSize::ZERO);
+            return Ok((TSize::ZERO, false, false));
         };
         let props = node.props();
-        let content_w_def = if has_explicit_size(props, &PropName::W) {
-            available_w
+        let edges = parse_padding(props, DEFAULT_CANVAS_PADDING);
+        let known_content_w = known_w.map(|width| (width - edges.horizontal()).max(0.0));
+        let known_content_h = known_h.map(|height| (height - edges.vertical()).max(0.0));
+        let content_w_def = if has_explicit_size(props, &PropName::W) || stretched_w {
+            available_w.or(known_content_w)
         } else {
             None
         };
-        let content_h_def = if has_explicit_size(props, &PropName::H) {
-            available_h
+        let content_h_def = if has_explicit_size(props, &PropName::H) || stretched_h {
+            available_h.or(known_content_h)
         } else {
             None
         };
 
         let mut max_right = 0.0_f64;
         let mut max_bottom = 0.0_f64;
-        for child_id in node.children().iter().copied() {
+        let children: Vec<NodeId> = node.children().to_vec();
+        let mut index = 0usize;
+        while index < children.len() {
+            let child_id = children[index];
             let Some(child) = graph.node(child_id) else {
+                index += 1;
                 continue;
             };
-            if matches!(child.kind(), ElementKind::Flow | ElementKind::Arrow)
-                || child.kind() == ElementKind::TextNode
-            {
-                continue;
+            match child.kind() {
+                ElementKind::Flow | ElementKind::Arrow => {
+                    index += 1;
+                }
+                ElementKind::TextNode => {
+                    let mut text = String::new();
+                    while index < children.len() {
+                        let candidate_id = children[index];
+                        let Some(candidate) = graph.node(candidate_id) else {
+                            break;
+                        };
+                        if candidate.kind() != ElementKind::TextNode {
+                            break;
+                        }
+                        if let Some(value) = candidate.text() {
+                            text.push_str(value);
+                        }
+                        index += 1;
+                    }
+                    if !text.is_empty() {
+                        let shaped = self.text.shape(&text, &inherited, None, WrapMode::None);
+                        let x = parse_px_prop(child.props(), &PropName::X).unwrap_or(0.0);
+                        let y = parse_px_prop(child.props(), &PropName::Y).unwrap_or(0.0);
+                        max_right = max_right.max(x + shaped.width);
+                        max_bottom = max_bottom.max(y + shaped.height);
+                    }
+                }
+                _ => {
+                    let available =
+                        canvas_child_available(graph, child_id, content_w_def, content_h_def);
+                    let child_layout =
+                        self.solve_subtree_with_inherited(graph, child_id, available, inherited)?;
+                    if let Some(child_layout) = child_layout.nodes.get(&child_id) {
+                        let x = parse_px_prop(child.props(), &PropName::X).unwrap_or(0.0);
+                        let y = parse_px_prop(child.props(), &PropName::Y).unwrap_or(0.0);
+                        max_right = max_right.max(x + child_layout.rect.w);
+                        max_bottom = max_bottom.max(y + child_layout.rect.h);
+                    }
+                    index += 1;
+                }
             }
-            let available = canvas_child_available(graph, child_id, content_w_def, content_h_def);
-            let child_layout =
-                self.solve_subtree_with_inherited(graph, child_id, available, inherited)?;
-            let Some(child_layout) = child_layout.nodes.get(&child_id) else {
-                continue;
-            };
-            let x = parse_px_prop(child.props(), &PropName::X).unwrap_or(0.0);
-            let y = parse_px_prop(child.props(), &PropName::Y).unwrap_or(0.0);
-            max_right = max_right.max(x + child_layout.rect.w);
-            max_bottom = max_bottom.max(y + child_layout.rect.h);
         }
-        Ok(TSize {
-            width: max_right.max(0.0) as f32,
-            height: max_bottom.max(0.0) as f32,
-        })
+        Ok((
+            TSize {
+                width: max_right.max(0.0) as f32,
+                height: max_bottom.max(0.0) as f32,
+            },
+            content_w_def.is_some(),
+            content_h_def.is_some(),
+        ))
     }
 
     fn measure_box_island(
@@ -1017,6 +1289,15 @@ impl LayoutEngine {
         height: Option<f64>,
         effective: TextStyle,
     ) -> Result<(f64, f64), LayoutError> {
+        let key = BoxSizeKey {
+            box_id,
+            width: width.map(f64::to_bits),
+            height: height.map(f64::to_bits),
+            inherited: TextStyleKey::from_style(effective),
+        };
+        if let Some(cached) = self.box_size_cache.get(&key) {
+            return Ok(*cached);
+        }
         let mut built = self.build_box_block(graph, box_id, width, height, effective)?;
         let available = TSize {
             width: AvailableSpace::MaxContent,
@@ -1024,10 +1305,12 @@ impl LayoutEngine {
         };
         self.compute_built(graph, &mut built, available)?;
         let layout = *built.taffy.layout(built.root)?;
-        Ok((
+        let size = (
             f64::from(layout.size.width.max(0.0)),
             f64::from(layout.size.height.max(0.0)),
-        ))
+        );
+        self.box_size_cache.insert(key, size);
+        Ok(size)
     }
 
     fn build_box_block(
@@ -1088,7 +1371,13 @@ impl LayoutEngine {
                 measure: MeasureKind::None,
             },
         );
-        Ok(BuiltFlow { taffy, root, meta })
+        Ok(BuiltFlow {
+            taffy,
+            root,
+            meta,
+            text_constraints: HashMap::new(),
+            canvas_flags: HashMap::new(),
+        })
     }
 
     fn extract_walk(
@@ -1157,13 +1446,20 @@ impl LayoutEngine {
                 text_nodes,
             } => {
                 let lines = if let MeasureKind::Text { text, style } = &meta.measure {
-                    let shaped = self.text.shape(
-                        text,
-                        style,
-                        Some(rect.w.max(0.0) + 0.5),
-                        WrapMode::WordOrGlyph,
-                    );
-                    let mut lines = shaped.lines.clone();
+                    let shaped = match built.text_constraints.get(&taffy_id) {
+                        Some(Some(width)) => {
+                            self.text
+                                .shape(text, style, Some(*width), WrapMode::WordOrGlyph)
+                        }
+                        Some(None) => self.text.shape(text, style, None, WrapMode::None),
+                        None => self.text.shape(
+                            text,
+                            style,
+                            Some(rect.w.max(0.0)),
+                            WrapMode::WordOrGlyph,
+                        ),
+                    };
+                    let mut lines = shaped.lines;
                     for line in &mut lines {
                         line.x += rect.x;
                         line.y += rect.y;
@@ -1207,13 +1503,22 @@ impl LayoutEngine {
                 match node.kind() {
                     ElementKind::Text => {
                         if let MeasureKind::Text { text, style } = &meta.measure {
-                            let shaped = self.text.shape(
-                                text,
-                                style,
-                                Some(content_rect.w.max(0.0)),
-                                WrapMode::WordOrGlyph,
-                            );
-                            let mut lines = shaped.lines.clone();
+                            let shaped = match built.text_constraints.get(&taffy_id) {
+                                Some(Some(width)) => self.text.shape(
+                                    text,
+                                    style,
+                                    Some(*width),
+                                    WrapMode::WordOrGlyph,
+                                ),
+                                Some(None) => self.text.shape(text, style, None, WrapMode::None),
+                                None => self.text.shape(
+                                    text,
+                                    style,
+                                    Some(content_rect.w.max(0.0)),
+                                    WrapMode::WordOrGlyph,
+                                ),
+                            };
+                            let mut lines = shaped.lines;
                             for line in &mut lines {
                                 line.x += content_rect.x;
                                 line.y += content_rect.y;
@@ -1225,20 +1530,21 @@ impl LayoutEngine {
                             }
                         }
                     }
-                    ElementKind::Frame | ElementKind::Note => {
-                        self.append_header_title_lines(graph, node_id, &content_rect, out);
-                    }
                     ElementKind::Table => {
                         self.place_table_out(graph, node_id, &rect, &content_rect, out)?;
                     }
                     ElementKind::Canvas => {
                         if let MeasureKind::Canvas { inherited, .. } = &meta.measure {
+                            let flags = built.canvas_flags.get(&taffy_id).copied().unwrap_or((
+                                has_explicit_size(node.props(), &PropName::W),
+                                has_explicit_size(node.props(), &PropName::H),
+                            ));
                             self.place_canvas_out(
                                 graph,
                                 node_id,
-                                &rect,
                                 &content_rect,
                                 *inherited,
+                                flags,
                                 out,
                             )?;
                         }
@@ -1265,43 +1571,6 @@ impl LayoutEngine {
         Ok(())
     }
 
-    fn append_header_title_lines(
-        &mut self,
-        graph: &SceneGraph,
-        node_id: NodeId,
-        content_rect: &Rect,
-        out: &mut ExtractOutput,
-    ) {
-        let Some(node) = graph.node(node_id) else {
-            return;
-        };
-        let props = node.props();
-        let Some(title) = parse_title(props) else {
-            return;
-        };
-        let style = header_title_style(props);
-        let header_height = style.line_height + 2.0 * HEADER_VERTICAL_PADDING;
-        let title_y = content_rect.y - header_height + HEADER_VERTICAL_PADDING;
-        let shaped = self.text.shape(
-            &title,
-            &style,
-            Some(content_rect.w.max(0.0)),
-            WrapMode::WordOrGlyph,
-        );
-        let mut lines = shaped.lines.clone();
-        // `content_rect.x` is `rect.x + padding.left`, which is the header's x.
-        let origin_x = content_rect.x;
-        for line in &mut lines {
-            line.x += origin_x;
-            line.y += title_y;
-            line.baseline += title_y;
-        }
-        let output = to_output_lines(&lines, &style, LineRole::Title);
-        if let Some(layout) = out.result.nodes.get_mut(&node_id) {
-            layout.text_lines.extend(output);
-        }
-    }
-
     fn place_table_out(
         &mut self,
         graph: &SceneGraph,
@@ -1310,10 +1579,7 @@ impl LayoutEngine {
         outer_content_rect: &Rect,
         out: &mut ExtractOutput,
     ) -> Result<(), LayoutError> {
-        let explicit_width = graph
-            .node(table_id)
-            .is_some_and(|node| has_explicit_size(node.props(), &PropName::W));
-        let target = if explicit_width && outer_content_rect.w > 0.0 {
+        let target = if outer_content_rect.w > 0.0 {
             Some(outer_content_rect.w)
         } else {
             None
@@ -1373,40 +1639,45 @@ impl LayoutEngine {
                     (cell_rect.w - TABLE_CELL_PADDING_X).max(0.0),
                     (cell_rect.h - TABLE_CELL_PADDING_Y).max(0.0),
                 );
-                let mut shaped = plan.cell_lines(&mut self.text, cell);
-                for line in &mut shaped.lines {
-                    line.x += origin_x;
-                    line.y += origin_y;
-                    line.baseline += origin_y;
+                let shaped_runs = plan.shape_cell_runs(&mut self.text, cell);
+                let mut cell_lines = Vec::new();
+                let mut explicit_entries = Vec::new();
+                for run in shaped_runs {
+                    let mut lines = run.lines;
+                    for line in &mut lines {
+                        line.x += origin_x;
+                        line.y += origin_y;
+                        line.baseline += origin_y;
+                    }
+                    let output = to_output_lines(&lines, &run.style, LineRole::Body);
+                    if let Some(explicit_text) = run.explicit_text {
+                        let rect = Rect::new(
+                            origin_x + run.rect.x,
+                            origin_y + run.rect.y,
+                            run.rect.w,
+                            run.rect.h,
+                        );
+                        explicit_entries.push((explicit_text, rect, output));
+                    } else {
+                        cell_lines.extend(output);
+                    }
                 }
-                let lines = to_output_lines(&shaped.lines, &cell.cell.style, LineRole::Body);
-                if let Some(explicit_text) = cell.cell.explicit_text {
-                    out.result.nodes.insert(
-                        cell.cell.cell_id,
-                        ComputedLayout {
-                            rect: cell_rect,
-                            content_rect: cell_content,
-                            text_lines: Vec::new(),
-                            clipped_text: false,
-                            resolved_shape: None,
-                        },
-                    );
+                out.result.nodes.insert(
+                    cell.cell.cell_id,
+                    ComputedLayout {
+                        rect: cell_rect,
+                        content_rect: cell_content,
+                        text_lines: cell_lines,
+                        clipped_text: false,
+                        resolved_shape: None,
+                    },
+                );
+                for (explicit_text, rect, lines) in explicit_entries {
                     out.result.nodes.insert(
                         explicit_text,
                         ComputedLayout {
-                            rect: cell_content,
-                            content_rect: cell_content,
-                            text_lines: lines,
-                            clipped_text: false,
-                            resolved_shape: None,
-                        },
-                    );
-                } else {
-                    out.result.nodes.insert(
-                        cell.cell.cell_id,
-                        ComputedLayout {
-                            rect: cell_rect,
-                            content_rect: cell_content,
+                            rect,
+                            content_rect: rect,
                             text_lines: lines,
                             clipped_text: false,
                             resolved_shape: None,
@@ -1468,25 +1739,16 @@ impl LayoutEngine {
         &mut self,
         graph: &SceneGraph,
         node_id: NodeId,
-        _rect: &Rect,
         content_rect: &Rect,
         inherited: TextStyle,
+        flags: (bool, bool),
         out: &mut ExtractOutput,
     ) -> Result<(), LayoutError> {
         let Some(node) = graph.node(node_id) else {
             return Ok(());
         };
-        let props = node.props();
-        let content_w_def = if has_explicit_size(props, &PropName::W) {
-            Some(content_rect.w)
-        } else {
-            None
-        };
-        let content_h_def = if has_explicit_size(props, &PropName::H) {
-            Some(content_rect.h)
-        } else {
-            None
-        };
+        let content_w_def = if flags.0 { Some(content_rect.w) } else { None };
+        let content_h_def = if flags.1 { Some(content_rect.h) } else { None };
         let children: Vec<NodeId> = node.children().to_vec();
         let mut index = 0usize;
         while index < children.len() {
@@ -1657,6 +1919,28 @@ fn container_child_parent(kind: ElementKind) -> FlowParentExt {
     }
 }
 
+fn container_child_stretch(kind: ElementKind, props: &Props) -> (bool, bool) {
+    match kind {
+        ElementKind::Row => {
+            let align = parse_align(props, Align::Start);
+            (false, align == Align::Stretch)
+        }
+        ElementKind::Col | ElementKind::Frame | ElementKind::Note => {
+            let align = parse_align(props, Align::Start);
+            (align == Align::Stretch, false)
+        }
+        ElementKind::Box => {
+            let align = parse_align(props, Align::Center);
+            (align == Align::Stretch, false)
+        }
+        ElementKind::Grid => {
+            let align = parse_align(props, Align::Stretch);
+            (align == Align::Stretch, align == Align::Stretch)
+        }
+        _ => (false, false),
+    }
+}
+
 fn canvas_child_available(
     graph: &SceneGraph,
     child_id: NodeId,
@@ -1721,6 +2005,30 @@ fn append_owned_lines(out: &mut ExtractOutput, owner: NodeId, lines: Vec<LaidOut
     } else {
         out.extra_lines.entry(owner).or_default().extend(lines);
     }
+}
+
+fn finalize_header_content_rect(graph: &SceneGraph, node_id: NodeId, layout: &mut ComputedLayout) {
+    let Some(node) = graph.node(node_id) else {
+        return;
+    };
+    if !matches!(node.kind(), ElementKind::Frame | ElementKind::Note)
+        || parse_title(node.props()).is_none()
+    {
+        return;
+    }
+    let title_bottom = layout
+        .text_lines
+        .iter()
+        .filter(|line| line.role == LineRole::Title)
+        .map(|line| line.rect.bottom())
+        .fold(f64::NEG_INFINITY, f64::max);
+    if !title_bottom.is_finite() {
+        return;
+    }
+    let new_y = title_bottom + HEADER_VERTICAL_PADDING;
+    let old_bottom = layout.content_rect.bottom();
+    layout.content_rect.y = new_y;
+    layout.content_rect.h = (old_bottom - new_y).max(0.0);
 }
 
 fn finalize_shape(graph: &SceneGraph, node_id: NodeId, layout: &mut ComputedLayout) {
