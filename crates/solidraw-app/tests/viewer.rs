@@ -1,0 +1,687 @@
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    sync::atomic::{AtomicU64, Ordering},
+};
+
+use rune::render::cpu_boot::{CpuPainter, Scene, Target, attach_text};
+use rune::{Drag, Env, Runtime};
+use solidraw_app::viewer::{ViewerState, view};
+
+static NEXT_ID: AtomicU64 = AtomicU64::new(0);
+
+struct Fixture {
+    root: PathBuf,
+}
+
+impl Fixture {
+    fn new(name: &str) -> Self {
+        let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+        let root = std::env::temp_dir().join(format!(
+            "solidraw-viewer-{name}-{}-{id}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        fs::write(
+            root.join("package.json"),
+            r#"{"name":"viewer-fixture","private":true,"type":"module"}"#,
+        )
+        .unwrap();
+        let vendor = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../solidraw-js/tests/fixtures/vendor");
+        copy_dir(&vendor, &root.join("node_modules"));
+        Self { root }
+    }
+
+    fn path(&self) -> &Path {
+        &self.root
+    }
+
+    fn entry(&self) -> PathBuf {
+        self.root.join("scene.tsx")
+    }
+
+    fn write(&self, relative: &str, contents: &str) {
+        let path = self.root.join(relative);
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).unwrap();
+        }
+        fs::write(path, contents).unwrap();
+    }
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.root);
+    }
+}
+
+fn copy_dir(source: &Path, destination: &Path) {
+    fs::create_dir_all(destination).unwrap();
+    for entry in fs::read_dir(source).unwrap() {
+        let entry = entry.unwrap();
+        let target = destination.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copy_dir(&entry.path(), &target);
+        } else {
+            fs::copy(entry.path(), target).unwrap();
+        }
+    }
+}
+
+const SCENE: &str = r#"
+import { createSignal } from "solid-js";
+
+export default function Scene() {
+  const [label, setLabel] = createSignal("Before");
+  const [count, setCount] = createSignal(0);
+  const bump = () => {
+    setCount((value) => value + 1);
+    setLabel("After");
+  };
+  return (
+    <col id="page" gap={24} pad={24}>
+      <row id="top" gap={12}>
+        <text id="status">Status: {label()} {count()}</text>
+      </row>
+      <flow id="diagram" direction="LR" gap={40} rankGap={70} pad={16}>
+        <box id="a" w={120} h={64} label="Alpha" onClick={bump} />
+        <box id="b" w={120} h={64} label="Beta" />
+        <box id="c" w={120} h={64} label="Gamma" fill="blue" />
+        <arrow id="edge-a-b" from="a" to="b" route="curve" />
+        <arrow id="edge-b-c" from="b" to="c" route="curve" endHead="triangle" />
+      </flow>
+      <frame id="frame" title="Details" pad={12}>
+        <text id="frame-body">Frame body</text>
+      </frame>
+      <table id="table" title="Rows">
+        <tr><th>Name</th><th>Value</th></tr>
+        <tr><td>Alpha</td><td>1</td></tr>
+      </table>
+      <note id="note" title="Hint">Remember to save</note>
+    </col>
+  );
+}
+"#;
+
+fn setup_runtime(fixture: &Fixture) -> Runtime<ViewerState> {
+    fixture.write("scene.tsx", SCENE);
+    let state = ViewerState::from_path(&fixture.entry(), None).expect("open viewer state");
+    assert_eq!(state.error(), None, "fixture scene should load");
+    let mut rt = Runtime::new(state, view, (1024.0, 768.0), Env::new(false, 1.0));
+    attach_text(&mut rt.text.atlas);
+    rt.frame(0.0);
+    rt
+}
+
+fn settle(rt: &mut Runtime<ViewerState>, frames: usize) {
+    for _ in 0..frames {
+        rt.frame(1.0 / 60.0);
+    }
+}
+
+fn center_view_camera(rt: &mut Runtime<ViewerState>, zoom: f32) {
+    let bounds = rt.state.layout().bounds;
+    let (w, h) = (1024.0_f64, 768.0_f64);
+    let cx = bounds.x + bounds.w * 0.5;
+    let cy = bounds.y + bounds.h * 0.5;
+    let pan = [
+        (w * 0.5 - cx * f64::from(zoom)) as f32,
+        (h * 0.5 - cy * f64::from(zoom)) as f32,
+    ];
+    rt.state.set_camera(zoom, pan);
+    // Let live-scale text settle to exact-scale crisp rasterization (>0.1 s).
+    settle(rt, 14);
+}
+
+struct Captured {
+    png: Vec<u8>,
+    non_background: usize,
+    width: u32,
+    height: u32,
+}
+
+fn capture_png(
+    rt: &mut Runtime<ViewerState>,
+    painter: &mut CpuPainter,
+    width: u32,
+    height: u32,
+) -> Captured {
+    painter.forget();
+    painter.fill_masks(&mut rt.text.atlas);
+    let spatial_nodes: Vec<_> = rt.spatial_nodes().to_vec();
+    let mut scene = Scene::new(
+        &rt.instances,
+        &rt.text.atlas,
+        &rt.images,
+        (width, height),
+        rt.clear_color(),
+    )
+    .srgb_blend(rt.srgb_blend())
+    .dither(rt.dither())
+    .fade_stops(rt.fade_stops())
+    .backdrop_filters(rt.backdrop_filters())
+    .layer_render_effects(rt.layer_render_effects())
+    .font_smoothing(rt.font_smoothing());
+    if !spatial_nodes.is_empty() {
+        scene = scene.spatial_nodes(&spatial_nodes);
+    }
+    let mut bgra = vec![0u8; (width * height * 4) as usize];
+    {
+        let mut target = Target::new(&mut bgra, width, height);
+        painter
+            .paint(&scene, &mut target)
+            .expect("CpuPainter paints the viewer frame");
+    }
+    let rgba: Vec<u8> = bgra
+        .chunks_exact(4)
+        .flat_map(|pixel| [pixel[2], pixel[1], pixel[0], pixel[3]])
+        .collect();
+    let background = [rgba[0], rgba[1], rgba[2], rgba[3]];
+    let non_background = rgba
+        .chunks_exact(4)
+        .filter(|pixel| pixel[0..4] != background)
+        .count();
+    let png = encode_png(width, height, &rgba);
+    Captured {
+        png,
+        non_background,
+        width,
+        height,
+    }
+}
+
+fn encode_png(width: u32, height: u32, rgba: &[u8]) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    {
+        let mut encoder = png::Encoder::new(&mut bytes, width, height);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        let mut writer = encoder.write_header().unwrap();
+        writer.write_image_data(rgba).unwrap();
+    }
+    bytes
+}
+
+fn png_dimensions(bytes: &[u8]) -> (u32, u32) {
+    assert_eq!(&bytes[0..8], b"\x89PNG\r\n\x1a\n");
+    let width = u32::from_be_bytes([bytes[16], bytes[17], bytes[18], bytes[19]]);
+    let height = u32::from_be_bytes([bytes[20], bytes[21], bytes[22], bytes[23]]);
+    (width, height)
+}
+
+#[test]
+fn renders_real_solidjs_flow_and_row_at_three_zooms_with_cpu_painter() {
+    let fixture = Fixture::new("zoom-render");
+    let mut rt = setup_runtime(&fixture);
+    let mut painter = CpuPainter::new(2);
+
+    for (label, zoom) in [("0.25", 0.25_f32), ("1.0", 1.0_f32), ("4.0", 4.0_f32)] {
+        center_view_camera(&mut rt, zoom);
+        let captured = capture_png(&mut rt, &mut painter, 1024, 768);
+        let (w, h) = png_dimensions(&captured.png);
+        assert_eq!((w, h), (captured.width, captured.height), "{label}: PNG size");
+        assert!(
+            captured.non_background > 500,
+            "{label}: expected a non-blank PNG, got {} non-background pixels",
+            captured.non_background
+        );
+        assert!(
+            rt.state.camera().scale() == zoom,
+            "{label}: camera scale was {}",
+            rt.state.camera().scale()
+        );
+    }
+}
+
+#[test]
+fn hit_tests_boxes_and_bezier_arrows_at_transformed_coordinates() {
+    let fixture = Fixture::new("hit");
+    fixture.write("scene.tsx", SCENE);
+    let mut state = ViewerState::from_path(&fixture.entry(), None).unwrap();
+    let a = state.node_by_public_id("a").expect("box a");
+    let edge = state.node_by_public_id("edge-a-b").expect("arrow edge-a-b");
+    let box_rect = state.layout().get(a).expect("a layout").rect;
+    assert!(
+        state
+            .layout()
+            .arrow(edge)
+            .expect("arrow layout")
+            .path
+            .segments
+            .iter()
+            .any(|segment| matches!(segment, solidraw_core::PathSegment::Cubic { .. })),
+        "curve arrow should be routed as a cubic Bézier"
+    );
+
+    let arrow_point = {
+        let arrow = state.layout().arrow(edge).unwrap();
+        let first = arrow.path.segments.first().copied().unwrap();
+        match first {
+            solidraw_core::PathSegment::Line { to } => {
+                solidraw_core::Point::new(
+                    (arrow.path.start.x + to.x) * 0.5,
+                    (arrow.path.start.y + to.y) * 0.5,
+                )
+            }
+            solidraw_core::PathSegment::Cubic { c1, c2, to } => {
+                solidraw_core::CubicBezier::new(arrow.path.start, c1, c2, to).point_at(0.5)
+            }
+        }
+    };
+
+    for zoom in [0.25_f32, 1.0_f32, 4.0_f32] {
+        let pan = [-60.0_f32 * zoom, -30.0_f32 * zoom];
+        state.set_camera(zoom, pan);
+        let box_center = [
+            box_rect.x as f32 + box_rect.w as f32 * 0.5,
+            box_rect.y as f32 + box_rect.h as f32 * 0.5,
+        ];
+        let box_screen = state.camera().world_to_screen(box_center);
+        assert_eq!(
+            state.hit_test_screen(box_screen),
+            Some(a),
+            "box hit at zoom {zoom}"
+        );
+
+        let arrow_screen = state.camera().world_to_screen([
+            arrow_point.x as f32,
+            arrow_point.y as f32,
+        ]);
+        assert_eq!(
+            state.hit_test_screen(arrow_screen),
+            Some(edge),
+            "Bézier arrow hit at zoom {zoom}"
+        );
+    }
+}
+
+#[test]
+fn clicking_reactive_onclick_node_updates_scene_and_rendered_png() {
+    let fixture = Fixture::new("click");
+    let mut rt = setup_runtime(&fixture);
+    center_view_camera(&mut rt, 2.0);
+    let mut painter = CpuPainter::new(2);
+    let before = capture_png(&mut rt, &mut painter, 1024, 768);
+    assert!(before.non_background > 500);
+
+    let a = rt.state.node_by_public_id("a").unwrap();
+    let rect = rt
+        .state
+        .layout()
+        .get(a)
+        .expect("box a layout")
+        .rect;
+    let world = [
+        rect.x as f32 + rect.w as f32 * 0.5,
+        rect.y as f32 + rect.h as f32 * 0.5,
+    ];
+    let screen = rt.state.camera().world_to_screen(world);
+
+    rt.pointer_move(screen[0], screen[1]);
+    rt.pointer_down(screen[0], screen[1]);
+    rt.pointer_up(screen[0], screen[1]);
+    settle(&mut rt, 6);
+
+    let status = {
+        let scene = rt.state.scene();
+        let id = scene.node_by_id("status").expect("status node");
+        scene.text_content(id)
+    };
+    assert_eq!(status, "Status: After 1", "reactive onClick updated the scene");
+    assert!(
+        rt.state.selected().iter().any(|loc| loc.file.ends_with("scene.tsx")),
+        "clicked box should be selected by SourceLoc"
+    );
+    let elements = rt.elements();
+    assert!(
+        elements.iter().any(|element| element
+            .text
+            .as_deref()
+            .is_some_and(|text| text.contains("After"))),
+        "updated text should be part of the rendered Rune frame"
+    );
+
+    let after = capture_png(&mut rt, &mut painter, 1024, 768);
+    assert!(after.non_background > 500);
+    assert_ne!(before.png, after.png, "rendered PNG must reflect the new scene");
+}
+
+#[test]
+fn reload_from_disk_preserves_camera_and_recovers_from_errors() {
+    let fixture = Fixture::new("reload");
+    let mut rt = setup_runtime(&fixture);
+    rt.state.set_camera(1.5, [-80.0, -40.0]);
+    settle(&mut rt, 14);
+    let camera_before = (rt.state.camera().scale(), rt.state.camera().pan());
+
+    // Select box a so selection persistence can be checked as well.
+    let a = rt.state.node_by_public_id("a").unwrap();
+    let rect = rt.state.layout().get(a).unwrap().rect;
+    let center = rt
+        .state
+        .camera()
+        .world_to_screen([
+            rect.x as f32 + rect.w as f32 * 0.5,
+            rect.y as f32 + rect.h as f32 * 0.5,
+        ]);
+    rt.pointer_down(center[0], center[1]);
+    rt.pointer_up(center[0], center[1]);
+    settle(&mut rt, 4);
+    let selected_before = rt.state.selected().clone();
+    assert!(!selected_before.is_empty());
+
+    let updated = SCENE.replace("Frame body", "Frame body v2").replace("Remember to save", "Saved");
+    fixture.write("scene.tsx", &updated);
+    assert!(rt.state.reload_from_disk(), "reload should report a change");
+    rt.invalidate();
+    rt.frame(1.0 / 60.0);
+    let text = {
+        let scene = rt.state.scene();
+        let id = scene.node_by_id("frame-body").expect("frame-body node");
+        scene.text_content(id)
+    };
+    assert_eq!(text, "Frame body v2");
+    assert_eq!(
+        (rt.state.camera().scale(), rt.state.camera().pan()),
+        camera_before,
+        "live reload preserves camera pan/zoom"
+    );
+    assert_eq!(rt.state.selected(), &selected_before, "selection survives reload");
+    assert_eq!(rt.state.error(), None);
+
+    let mut painter = CpuPainter::new(2);
+    let reloaded = capture_png(&mut rt, &mut painter, 1024, 768);
+    assert!(reloaded.non_background > 500);
+    assert!(rt.elements().iter().any(|element| {
+        element
+            .text
+            .as_deref()
+            .is_some_and(|value| value.contains("Frame body v2"))
+    }));
+
+    // A broken TSX file keeps the last good frame and camera but raises the banner error.
+    fixture.write("scene.tsx", "export default function Scene() { const = ; }\n");
+    assert!(rt.state.reload_from_disk());
+    rt.invalidate();
+    rt.frame(1.0 / 60.0);
+    assert!(rt.state.error().is_some(), "broken scene should surface an error");
+    assert_eq!(
+        (rt.state.camera().scale(), rt.state.camera().pan()),
+        camera_before
+    );
+    let still_last_good = {
+        let scene = rt.state.scene();
+        let id = scene.node_by_id("frame-body").expect("last good node kept");
+        scene.text_content(id)
+    };
+    assert_eq!(still_last_good, "Frame body v2");
+    let error_frame = capture_png(&mut rt, &mut painter, 1024, 768);
+    assert!(error_frame.non_background > 500);
+    assert!(rt.elements().iter().any(|element| element.key.as_deref() == Some("error-banner")));
+
+    // Fixing the file clears the banner and applies the new source.
+    let fixed = SCENE.replace("Frame body", "Frame body v3");
+    fixture.write("scene.tsx", &fixed);
+    assert!(rt.state.reload_from_disk());
+    rt.invalidate();
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.error(), None);
+    let fixed_text = {
+        let scene = rt.state.scene();
+        let id = scene.node_by_id("frame-body").expect("frame-body node");
+        scene.text_content(id)
+    };
+    assert_eq!(fixed_text, "Frame body v3");
+    assert_eq!(
+        (rt.state.camera().scale(), rt.state.camera().pan()),
+        camera_before
+    );
+}
+
+#[test]
+fn page_tabs_switch_pages_in_a_project() {
+    let fixture = Fixture::new("pages");
+    fixture.write(
+        "pages/index.tsx",
+        r#"export default function Page() { return <row id="one"><text id="label">First page</text></row>; }"#,
+    );
+    fixture.write(
+        "pages/second.tsx",
+        r#"export default function Page() { return <row id="two"><text id="label">Second page</text></row>; }"#,
+    );
+    let state = ViewerState::from_path(fixture.path(), None).expect("open project pages");
+    assert_eq!(state.page_slugs(), vec!["index".to_owned(), "second".to_owned()]);
+    assert_eq!(state.active_page(), 0);
+    let mut rt = Runtime::new(state, view, (1024.0, 768.0), Env::new(false, 1.0));
+    attach_text(&mut rt.text.atlas);
+    rt.frame(0.0);
+    assert!(
+        rt.elements()
+            .iter()
+            .any(|element| element.key.as_deref() == Some("page-tab-1")),
+        "page tabs should be rendered for multi-page projects"
+    );
+    rt.click("page-tab-1");
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.active_page(), 1);
+    let text = {
+        let scene = rt.state.scene();
+        let id = scene.node_by_id("label").expect("label");
+        scene.text_content(id)
+    };
+    assert_eq!(text, "Second page");
+}
+
+// Keep unused import from drifting if tests are extended to drag helpers.
+#[allow(dead_code)]
+fn _drag_type_hint(_: &Drag) {}
+
+const ALL_PRIMITIVES_SCENE: &str = r##"
+export default function Scene() {
+  return (
+    <col id="all" gap={12} pad={16}>
+      <row gap={8}>
+        <box id="rect" w={80} h={40} label="rect" />
+        <box id="pill" w={80} h={40} shape="pill" label="pill" />
+        <box id="ellipse" w={80} h={40} shape="ellipse" label="ellipse" />
+        <box id="diamond" w={80} h={40} shape="diamond" label="diamond" />
+        <box id="cylinder" w={80} h={40} shape="cylinder" label="cylinder" />
+      </row>
+      <text id="text">Plain text</text>
+      <frame id="frame" title="Frame"><text>body</text></frame>
+      <note id="note" title="Note">note body</note>
+      <table id="table" title="Table">
+        <tr><th>H</th><th>V</th></tr>
+        <tr><td>D</td><td>2</td></tr>
+      </table>
+      <svg id="svg" w={80} h={60} code={'<circle cx="40" cy="30" r="20" fill="#2563eb" />'} />
+      <image id="image" w={64} h={48} src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=" />
+      <arrow id="arrow" from="rect" to="pill" route="curve" />
+    </col>
+  );
+}
+"##;
+
+#[test]
+fn renders_all_v2_primitives_including_svg_and_image() {
+    let fixture = Fixture::new("primitives");
+    fixture.write("scene.tsx", ALL_PRIMITIVES_SCENE);
+    let state = ViewerState::from_path(&fixture.entry(), None).expect("open primitives scene");
+    assert_eq!(state.error(), None, "all-primitives scene should load: {:?}", state.error());
+    for id in ["rect", "pill", "ellipse", "diamond", "cylinder", "text", "frame", "note", "table", "svg", "image", "arrow"] {
+        assert!(state.node_by_public_id(id).is_some(), "missing primitive {id}");
+    }
+    let mut rt = Runtime::new(state, view, (1024.0, 768.0), Env::new(false, 1.0));
+    attach_text(&mut rt.text.atlas);
+    rt.frame(0.0);
+    center_view_camera(&mut rt, 1.0);
+    let mut painter = CpuPainter::new(2);
+    let captured = capture_png(&mut rt, &mut painter, 1024, 768);
+    assert!(captured.non_background > 500, "all primitives render non-blank");
+}
+
+#[test]
+fn wheel_zoom_anchors_cursor_and_shortcuts_pan_and_fit() {
+    use rune::{Key, KeyEvent, Mods, PointerButton};
+    let fixture = Fixture::new("camera");
+    let mut rt = setup_runtime(&fixture);
+    center_view_camera(&mut rt, 1.0);
+    let before = rt.state.camera().pan();
+
+    // Click background to focus the canvas viewport.
+    rt.pointer_down(1000.0, 740.0);
+    rt.pointer_up(1000.0, 740.0);
+    settle(&mut rt, 2);
+
+    // Plain wheel zoom anchored under the cursor: the world point under the pointer stays put.
+    let anchor = [420.0_f32, 300.0_f32];
+    let world_before = rt.state.camera().screen_to_world(anchor);
+    rt.wheel_event(
+        rune::WheelEvent::new(0.0, 12.0)
+            .at(anchor[0], anchor[1])
+            .precise(true),
+    );
+    settle(&mut rt, 3);
+    let zoomed = rt.state.camera().scale();
+    assert!((zoomed - 1.0).abs() > 0.01, "wheel changed zoom: {zoomed}");
+    let world_after = rt.state.camera().screen_to_world(anchor);
+    assert!(
+        (world_before[0] - world_after[0]).abs() < 0.5
+            && (world_before[1] - world_after[1]).abs() < 0.5,
+        "cursor-anchored zoom moved {world_before:?} -> {world_after:?}"
+    );
+
+    // Fit shortcut 0 resets to the fitted view.
+    rt.key(KeyEvent { key: Key::Text("0".into()), mods: Mods::default() });
+    settle(&mut rt, 3);
+    assert!(
+        (rt.state.camera().scale() - zoomed).abs() > 0.001,
+        "0 key should fit the scene"
+    );
+
+    // Middle-mouse drag pans the infinite canvas.
+    let pan_before_middle = rt.state.camera().pan();
+    rt.button_down(900.0, 700.0, PointerButton::Middle);
+    rt.pointer_move(950.0, 730.0);
+    rt.button_up(950.0, 730.0, PointerButton::Middle);
+    settle(&mut rt, 2);
+    let pan_after_middle = rt.state.camera().pan();
+    assert!(
+        (pan_after_middle[0] - pan_before_middle[0] - 50.0).abs() < 2.0
+            && (pan_after_middle[1] - pan_before_middle[1] - 30.0).abs() < 2.0,
+        "middle drag should pan: {pan_before_middle:?} -> {pan_after_middle:?}"
+    );
+
+    // Space + primary drag also pans.
+    let pan_before_space = pan_after_middle;
+    rt.key(KeyEvent { key: Key::Text(" ".into()), mods: Mods::default() });
+    settle(&mut rt, 1);
+    rt.pointer_down(900.0, 700.0);
+    rt.pointer_move(920.0, 715.0);
+    rt.pointer_up(920.0, 715.0);
+    rt.key(KeyEvent { key: Key::Text(" ".into()), mods: Mods::default() });
+    settle(&mut rt, 2);
+    let pan_after_space = rt.state.camera().pan();
+    assert!(
+        (pan_after_space[0] - pan_before_space[0] - 20.0).abs() < 2.0
+            && (pan_after_space[1] - pan_before_space[1] - 15.0).abs() < 2.0,
+        "space drag should pan: {pan_before_space:?} -> {pan_after_space:?}"
+    );
+    assert_ne!(rt.state.camera().pan(), before);
+}
+
+#[test]
+fn marquee_drag_selects_intersecting_nodes() {
+    let fixture = Fixture::new("marquee");
+    let mut rt = setup_runtime(&fixture);
+    center_view_camera(&mut rt, 1.0);
+    let locs = {
+        let scene = rt.state.scene();
+        let a = scene.node_by_id("a").unwrap();
+        let b = scene.node_by_id("b").unwrap();
+        (
+            scene.node(a).unwrap().source().unwrap().loc.clone(),
+            scene.node(b).unwrap().source().unwrap().loc.clone(),
+        )
+    };
+    let (a_rect, b_rect) = {
+        let layout = rt.state.layout();
+        let a = rt.state.node_by_public_id("a").unwrap();
+        let b = rt.state.node_by_public_id("b").unwrap();
+        (layout.get(a).unwrap().rect, layout.get(b).unwrap().rect)
+    };
+    let start_world = [a_rect.x as f32 - 12.0, a_rect.y as f32 - 12.0];
+    let end_world = [b_rect.right() as f32 + 8.0, b_rect.bottom() as f32 + 8.0];
+    let start = rt.state.camera().world_to_screen(start_world);
+    let end = rt.state.camera().world_to_screen(end_world);
+
+    rt.pointer_move(start[0], start[1]);
+    rt.pointer_down(start[0], start[1]);
+    rt.pointer_move(end[0], end[1]);
+    rt.pointer_up(end[0], end[1]);
+    settle(&mut rt, 3);
+
+    assert!(
+        rt.state.selected().contains(&locs.0) && rt.state.selected().contains(&locs.1),
+        "marquee should select both boxes: {:?}",
+        rt.state.selected()
+    );
+}
+
+const POINTER_EVENT_SCENE: &str = r#"
+import { createSignal } from "solid-js";
+
+export default function Scene() {
+  const [events, setEvents] = createSignal("");
+  const push = (name) => setEvents((value) => value + name);
+  return (
+    <col id="root" gap={12} pad={20}>
+      <text id="log">Events: {events()}</text>
+      <box
+        id="pad"
+        w={160}
+        h={72}
+        label="Pointer target"
+        onPointerDown={() => push("D")}
+        onPointerUp={() => push("U")}
+        onPointerMove={() => push("M")}
+      />
+    </col>
+  );
+}
+"#;
+
+#[test]
+fn dispatches_solidjs_pointer_down_up_move_events() {
+    let fixture = Fixture::new("pointer-events");
+    fixture.write("scene.tsx", POINTER_EVENT_SCENE);
+    let state = ViewerState::from_path(&fixture.entry(), None).unwrap();
+    let mut rt = Runtime::new(state, view, (1024.0, 768.0), Env::new(false, 1.0));
+    attach_text(&mut rt.text.atlas);
+    rt.frame(0.0);
+    center_view_camera(&mut rt, 1.0);
+    let pad = rt.state.node_by_public_id("pad").unwrap();
+    let rect = rt.state.layout().get(pad).unwrap().rect;
+    let screen = rt.state.camera().world_to_screen([
+        rect.x as f32 + rect.w as f32 * 0.5,
+        rect.y as f32 + rect.h as f32 * 0.5,
+    ]);
+
+    rt.pointer_move(screen[0], screen[1]);
+    settle(&mut rt, 2);
+    rt.pointer_down(screen[0], screen[1]);
+    rt.pointer_move(screen[0] + 6.0, screen[1] + 3.0);
+    rt.pointer_up(screen[0] + 6.0, screen[1] + 3.0);
+    settle(&mut rt, 4);
+
+    let log = {
+        let scene = rt.state.scene();
+        let id = scene.node_by_id("log").unwrap();
+        scene.text_content(id)
+    };
+    assert!(log.contains('D'), "pointerdown event missing: {log}");
+    assert!(log.contains('U'), "pointerup event missing: {log}");
+    assert!(log.contains('M'), "pointermove event missing: {log}");
+}

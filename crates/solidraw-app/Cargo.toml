@@ -20,6 +20,10 @@ solidraw-layout.workspace = true
 solidraw-tsx.workspace = true
 solidraw-js.workspace = true
 solidraw-export.workspace = true
+rune = { workspace = true, default-features = false, features = ["full-runtime", "headless", "cpu-boot", "png", "text-full", "text-edit", "text-selection", "embedded-fonts", "layer-effects"] }
+notify = "8"
+resvg = { version = "0.51", default-features = false, features = ["text", "fontdb", "raster-images"] }
+base64 = "0.23"
 clap = { version = "4.6", features = ["derive"] }
 serde.workspace = true
 serde_json.workspace = true

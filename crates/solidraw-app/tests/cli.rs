@@ -655,12 +655,14 @@ fn skill_prints_manual_and_example_checks_clean() {
 }
 
 #[test]
-fn open_is_a_clean_stub() {
+fn open_help_is_available() {
     let temp = TempDir::new("open");
     let env = Env::new(temp.path());
-    let output = env.run(temp.path(), &["open"]);
-    assert_eq!(output.status.code(), Some(1));
-    assert!(stderr(&output).contains("desktop viewer coming in next task"));
+    let output = env.run(temp.path(), &["open", "--help"]);
+    assert_success(&output, &["open", "--help"]);
+    let help_text = stdout(&output);
+    assert!(help_text.contains("desktop canvas viewer"));
+    assert!(help_text.contains("--page"));
 }
 
 fn copy_examples(source: &Path, destination: &Path) {
