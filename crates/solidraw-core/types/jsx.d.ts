@@ -33,9 +33,11 @@ export type Color = PaletteColor | "black" | "white" | "transparent" | `#${strin
 export type Shape = "rect" | "pill" | "diamond" | "ellipse" | "cylinder";
 export type Align = "start" | "center" | "end" | "stretch" | "baseline";
 export type Justify = "start" | "center" | "end" | "between" | "around" | "evenly";
-export type Direction = "right" | "down" | "left" | "up";
+/** Flow direction; `LR` equals `right` and `TB` equals `down`. */
+export type Direction = "right" | "down" | "left" | "up" | "LR" | "TB";
 export type Side = "top" | "right" | "bottom" | "left" | "center";
-export type Route = "straight" | "elbow" | "curve";
+/** `ortho` rounds its corners, `elbow` keeps them sharp. */
+export type Route = "straight" | "elbow" | "curve" | "ortho";
 export type ArrowHead = "none" | "arrow" | "triangle" | "circle" | "diamond" | "bar";
 export type FontFamily = "sans" | "serif" | "mono" | "hand";
 
@@ -45,8 +47,11 @@ export type FontSize = number | "s" | "m" | "l" | "xl";
 export type Weight = number | "normal" | "medium" | "bold";
 
 export type Point = { x: number; y: number };
-/** Arrow endpoint: a public page-local element id or an explicit point. */
-export type Endpoint = string | Point;
+/**
+ * Arrow endpoint: a public page-local element id, or an explicit point in the
+ * coordinate space of the arrow's parent (like `x`/`y` of a `canvas` child).
+ */
+export type Endpoint = string | Point | [number, number];
 export type Waypoints = (Point | [number, number])[];
 
 /** Pointer event delivered to scene handlers. */
