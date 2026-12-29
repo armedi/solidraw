@@ -16,7 +16,10 @@ mod text;
 mod transform;
 
 pub use error::TsxError;
-pub use graph::{GraphOptions, ModuleGraph, ModuleId, PreparedModule, prepare_module_graph};
+pub use graph::{
+    GraphOptions, ModuleGraph, ModuleId, PreparedModule, prepare_module_graph,
+    prepare_module_graph_with_runtime,
+};
 pub use loc::format_source_loc;
 pub use patch::{
     ApplyPatchInput, PatchError, PatchOp, PropPatchValue, apply, apply_patch, apply_patch_ops,

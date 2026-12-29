@@ -11,6 +11,7 @@ repository = "https://github.com/armedi/solidraw"
 
 [workspace.dependencies]
 solidraw-core = { path = "crates/solidraw-core" }
+solidraw-tsx = { path = "crates/solidraw-tsx" }
 
 # Core remains Rune-free and JS-free; these pins are consumed by downstream crates.
 serde = { version = "1", features = ["derive"] }

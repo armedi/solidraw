@@ -4,3 +4,5 @@ solidraw-artifacts/
 dist/
 *.log
 .DS_Store
+!/crates/solidraw-js/tests/fixtures/vendor/**/dist/
+!/crates/solidraw-js/tests/fixtures/vendor/**/dist/**
