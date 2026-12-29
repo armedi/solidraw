@@ -3,17 +3,21 @@
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
-use solidraw_core::{FontFamily, NodeId, Rect};
+use solidraw_core::{ArrowHead, FontFamily, NodeId, Path, Rect, Route, Side};
 
 /// The resolved geometry of a scene (or subtree).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct LayoutResult {
     /// Layout entry for every attached node that participates in layout.
     ///
-    /// Detached nodes, `flow` nodes, `arrow` nodes and the subtrees of `flow`
-    /// nodes are not included.
+    /// Detached nodes are not included. Neither are `arrow` nodes, which have
+    /// no box; see [`LayoutResult::arrows`].
     pub nodes: BTreeMap<NodeId, ComputedLayout>,
-    /// Union of all laid-out node rectangles in absolute scene coordinates.
+    /// Routed geometry of every attached arrow whose endpoints resolve.
+    #[serde(default)]
+    pub arrows: BTreeMap<NodeId, RoutedArrow>,
+    /// Union of all node rectangles, arrow paths and arrow labels in absolute
+    /// scene coordinates.
     pub bounds: Rect,
 }
 
@@ -28,6 +32,11 @@ impl LayoutResult {
         self.nodes.get(&id)
     }
 
+    /// Look up the routed geometry of an arrow.
+    pub fn arrow(&self, id: NodeId) -> Option<&RoutedArrow> {
+        self.arrows.get(&id)
+    }
+
     /// Whether the result contains a layout entry for `id`.
     pub fn contains(&self, id: NodeId) -> bool {
         self.nodes.contains_key(&id)
@@ -38,7 +47,8 @@ impl LayoutResult {
         self.nodes.iter().map(|(id, layout)| (*id, layout))
     }
 
-    /// Translate every rectangle and text line by `(dx, dy)`.
+    /// Translate every rectangle and text line of a subtree by `(dx, dy)`.
+    /// Arrows are routed after all subtrees are placed, so there are none yet.
     pub(crate) fn translate(&mut self, dx: f64, dy: f64) {
         if dx == 0.0 && dy == 0.0 {
             return;
@@ -86,6 +96,37 @@ impl ComputedLayout {
             line.rect.y += dy;
             line.baseline += dy;
         }
+    }
+}
+
+/// A routed connector in absolute scene coordinates.
+///
+/// Serializes flat: the path contributes `start` and `segments`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RoutedArrow {
+    /// The authored route, or the default for the arrow's context.
+    pub route: Route,
+    /// Lines and cubic Béziers from the `from` end to the `to` end.
+    #[serde(flatten)]
+    pub path: Path,
+    /// Side of the `from` box the arrow leaves. `None` for a free point.
+    pub start_side: Option<Side>,
+    /// Side of the `to` box the arrow enters. `None` for a free point.
+    pub end_side: Option<Side>,
+    pub start_head: ArrowHead,
+    pub end_head: ArrowHead,
+    /// Label box including its padding.
+    pub label_rect: Option<Rect>,
+    /// Shaped label text inside `label_rect`.
+    pub label_lines: Vec<LaidOutLine>,
+}
+
+impl RoutedArrow {
+    /// Bounds of the path and the label.
+    pub fn bounds(&self) -> Rect {
+        let path = self.path.bounds();
+        self.label_rect.map_or(path, |label| path.union(&label))
     }
 }
 

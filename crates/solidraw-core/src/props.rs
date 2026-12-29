@@ -151,7 +151,7 @@ macro_rules! define_string_enum {
                 $(Self::$variant,)*
             ];
 
-            /// The lowercase wire value.
+            /// The wire value.
             pub const fn as_str(self) -> &'static str {
                 match self {
                     $(Self::$variant => $text,)*
@@ -214,8 +214,9 @@ define_string_enum! {
 }
 
 define_string_enum! {
-    /// Flow direction.
-    Direction { Right => "right", Down => "down", Left => "left", Up => "up" }
+    /// Flow direction. `LR` and `TB` are the diagram-style spellings of `right`
+    /// and `down`; the authored spelling is preserved for source round-trips.
+    Direction { Right => "right", Down => "down", Left => "left", Up => "up", Lr => "LR", Tb => "TB" }
 }
 
 define_string_enum! {
@@ -224,8 +225,9 @@ define_string_enum! {
 }
 
 define_string_enum! {
-    /// Arrow routing strategy.
-    Route { Straight => "straight", Elbow => "elbow", Curve => "curve" }
+    /// Arrow routing strategy. `ortho` is orthogonal with rounded corners and
+    /// `elbow` is the same route with sharp corners.
+    Route { Straight => "straight", Elbow => "elbow", Curve => "curve", Ortho => "ortho" }
 }
 
 define_string_enum! {

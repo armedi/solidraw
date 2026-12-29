@@ -15,14 +15,18 @@ use taffy::{
 };
 
 use crate::LayoutError;
+use crate::arrows::{flow_axis, route_arrows, shape_label};
+use crate::flow::{Edge, Extent, Spacing, layout_graph};
+use crate::notes::{Attached, place_note};
+use crate::references::{Endpoint, References, ancestors_or_self, child_containing};
 use crate::result::{ComputedLayout, LaidOutLine, LayoutResult, LineRole, ResolvedShape};
 use crate::style::{
-    DEFAULT_BOX_PADDING, DEFAULT_CANVAS_PADDING, DEFAULT_CONTAINER_PADDING, DEFAULT_MEDIA_HEIGHT,
-    DEFAULT_MEDIA_WIDTH, Edges, GridColumnSpec, HEADER_VERTICAL_PADDING, TABLE_CELL_PADDING_X,
-    TABLE_CELL_PADDING_Y, TextStyle, align_items, dimension_from_length, has_explicit_size,
-    justify_content, padding_rect, parse_align, parse_gap, parse_grid_columns, parse_justify,
-    parse_padding, parse_px_prop, parse_radius, parse_shape, parse_size_length, parse_title,
-    parse_wrap,
+    DEFAULT_BOX_PADDING, DEFAULT_CANVAS_PADDING, DEFAULT_CONTAINER_PADDING, DEFAULT_FLOW_GAP,
+    DEFAULT_FLOW_RANK_GAP, DEFAULT_MEDIA_HEIGHT, DEFAULT_MEDIA_WIDTH, Edges, FLOW_LABEL_MARGIN,
+    GridColumnSpec, HEADER_VERTICAL_PADDING, TABLE_CELL_PADDING_X, TABLE_CELL_PADDING_Y, TextStyle,
+    align_items, dimension_from_length, has_explicit_size, justify_content, padding_rect,
+    parse_align, parse_gap, parse_grid_columns, parse_justify, parse_padding, parse_px_prop,
+    parse_radius, parse_shape, parse_size_length, parse_title, parse_wrap,
 };
 use crate::table::{plan_table, table_min_content_width, to_output_lines};
 use crate::text::{TextSystem, WrapMode};
@@ -42,6 +46,8 @@ pub struct LayoutEngine {
     text: TextSystem,
     subtree_cache: HashMap<SolveKey, LayoutResult>,
     box_size_cache: HashMap<BoxSizeKey, (f64, f64)>,
+    flow_cache: HashMap<(NodeId, TextStyleKey), FlowPlan>,
+    references: References,
 }
 
 impl LayoutEngine {
@@ -51,6 +57,8 @@ impl LayoutEngine {
             text: TextSystem::new(),
             subtree_cache: HashMap::new(),
             box_size_cache: HashMap::new(),
+            flow_cache: HashMap::new(),
+            references: References::default(),
         }
     }
 
@@ -58,13 +66,15 @@ impl LayoutEngine {
     pub fn layout(&mut self, graph: &SceneGraph) -> Result<LayoutResult, LayoutError> {
         self.subtree_cache.clear();
         self.box_size_cache.clear();
+        self.flow_cache.clear();
+        self.references = References::new(graph);
         let mut result = LayoutResult::default();
         let root = graph.root();
         for child_id in root.children().iter().copied() {
             let Some(child) = graph.node(child_id) else {
                 continue;
             };
-            if matches!(child.kind(), ElementKind::Flow | ElementKind::Arrow) {
+            if self.references.is_out_of_flow(graph, child_id) {
                 continue;
             }
             if child.kind() == ElementKind::TextNode {
@@ -89,6 +99,8 @@ impl LayoutEngine {
             result.nodes.extend(child_layout.nodes);
         }
 
+        self.place_anchored_notes(graph, &mut result)?;
+
         // Fill in placeholder entries for raw #text nodes (they own no lines).
         let attached_ids: Vec<NodeId> = graph
             .node_ids()
@@ -107,7 +119,7 @@ impl LayoutEngine {
             let mut cursor = graph.parent(id);
             while let Some(parent) = cursor {
                 if let Some(parent_node) = graph.node(parent)
-                    && matches!(parent_node.kind(), ElementKind::Flow | ElementKind::Arrow)
+                    && parent_node.kind() == ElementKind::Arrow
                 {
                     break;
                 }
@@ -141,17 +153,15 @@ impl LayoutEngine {
             }
         }
 
-        let mut bounds: Option<Rect> = None;
-        for (id, layout) in &result.nodes {
-            if *id == NodeId::ROOT {
-                continue;
-            }
-            bounds = Some(match bounds {
-                Some(current) => current.union(&layout.rect),
-                None => layout.rect,
-            });
-        }
-        let bounds = bounds.unwrap_or_default();
+        result.arrows = route_arrows(graph, &self.references, &mut self.text, &result.nodes);
+
+        let bounds = result
+            .nodes
+            .values()
+            .map(|layout| layout.rect)
+            .chain(result.arrows.values().map(|arrow| arrow.bounds()))
+            .reduce(|bounds, rect| bounds.union(&rect))
+            .unwrap_or_default();
         result.nodes.insert(
             NodeId::ROOT,
             ComputedLayout {
@@ -203,11 +213,29 @@ enum MeasureKind {
         stretched_w: bool,
         stretched_h: bool,
     },
+    Flow {
+        node_id: NodeId,
+        inherited: TextStyle,
+    },
     BoxIsland {
         node_id: NodeId,
         shape: Shape,
         inherited: TextStyle,
     },
+}
+
+/// A direct child of a `<flow>`, or a run of raw text between children.
+#[derive(Clone, Debug)]
+enum FlowItem {
+    Node(NodeId),
+    Text { nodes: Vec<NodeId>, text: String },
+}
+
+/// Solved graph of one `<flow>`, relative to its content origin.
+#[derive(Clone, Debug)]
+struct FlowPlan {
+    items: Vec<(FlowItem, (f64, f64))>,
+    size: (f64, f64),
 }
 
 #[derive(Clone, Debug)]
@@ -431,12 +459,7 @@ impl LayoutEngine {
         let props = node.props();
 
         let mut effective = inherited;
-        if matches!(
-            kind,
-            ElementKind::Box | ElementKind::Note | ElementKind::Text
-        ) {
-            effective.apply_props(props);
-        }
+        apply_text_style(&mut effective, kind, props);
 
         let box_shape = if kind == ElementKind::Box {
             parse_shape(props)
@@ -536,7 +559,7 @@ impl LayoutEngine {
                             children.push(taffy_id);
                         }
                     }
-                    ElementKind::Flow | ElementKind::Arrow => {
+                    _ if self.references.is_out_of_flow(graph, child_id) => {
                         index += 1;
                     }
                     _ => {
@@ -593,6 +616,10 @@ impl LayoutEngine {
                         stretched_h,
                     }
                 }
+                ElementKind::Flow => MeasureKind::Flow {
+                    node_id,
+                    inherited: effective,
+                },
                 ElementKind::Svg | ElementKind::Image => MeasureKind::Media,
                 ElementKind::Box if is_box_island => MeasureKind::BoxIsland {
                     node_id,
@@ -733,7 +760,7 @@ impl LayoutEngine {
                         children.push(taffy_id);
                     }
                 }
-                ElementKind::Flow | ElementKind::Arrow => {
+                _ if self.references.is_out_of_flow(graph, child_id) => {
                     index += 1;
                 }
                 _ => {
@@ -1047,6 +1074,18 @@ impl LayoutEngine {
                         }
                     }
                 }
+                MeasureKind::Flow { node_id, inherited } => {
+                    match self.plan_flow(graph, *node_id, *inherited) {
+                        Ok(plan) => TSize {
+                            width: plan.size.0 as f32,
+                            height: plan.size.1 as f32,
+                        },
+                        Err(error) => {
+                            deferred_error.get_or_insert(error);
+                            TSize::ZERO
+                        }
+                    }
+                }
                 MeasureKind::BoxIsland {
                     node_id,
                     shape,
@@ -1174,7 +1213,7 @@ impl LayoutEngine {
                 continue;
             };
             match child.kind() {
-                ElementKind::Flow | ElementKind::Arrow => {
+                _ if self.references.is_out_of_flow(graph, child_id) => {
                     index += 1;
                 }
                 ElementKind::TextNode => {
@@ -1549,6 +1588,11 @@ impl LayoutEngine {
                             )?;
                         }
                     }
+                    ElementKind::Flow => {
+                        if let MeasureKind::Flow { inherited, .. } = &meta.measure {
+                            self.place_flow_out(graph, node_id, &content_rect, *inherited, out)?;
+                        }
+                    }
                     ElementKind::Box => {
                         if let MeasureKind::BoxIsland {
                             shape, inherited, ..
@@ -1758,7 +1802,7 @@ impl LayoutEngine {
                 continue;
             };
             match child.kind() {
-                ElementKind::Flow | ElementKind::Arrow => {
+                _ if self.references.is_out_of_flow(graph, child_id) => {
                     index += 1;
                 }
                 ElementKind::TextNode => {
@@ -1852,6 +1896,246 @@ impl LayoutEngine {
         Ok(())
     }
 
+    /// Measure the children of a `<flow>` and lay them out as a graph whose
+    /// edges are the arrows inside the flow.
+    fn plan_flow(
+        &mut self,
+        graph: &SceneGraph,
+        flow_id: NodeId,
+        inherited: TextStyle,
+    ) -> Result<FlowPlan, LayoutError> {
+        let key = (flow_id, TextStyleKey::from_style(inherited));
+        if let Some(plan) = self.flow_cache.get(&key) {
+            return Ok(plan.clone());
+        }
+        let node = graph
+            .node(flow_id)
+            .ok_or(LayoutError::UnknownNode(flow_id))?;
+        let props = node.props();
+        let (horizontal, reversed) = flow_axis(props);
+        let extent = |(w, h): (f64, f64)| {
+            let (main, cross) = if horizontal { (w, h) } else { (h, w) };
+            Extent { main, cross }
+        };
+
+        let mut items: Vec<FlowItem> = Vec::new();
+        for child_id in node.children().iter().copied() {
+            if self.references.is_out_of_flow(graph, child_id) {
+                continue;
+            }
+            match graph.node(child_id).and_then(|child| child.text()) {
+                None => items.push(FlowItem::Node(child_id)),
+                Some(value) => match items.last_mut() {
+                    Some(FlowItem::Text { nodes, text }) => {
+                        nodes.push(child_id);
+                        text.push_str(value);
+                    }
+                    _ => items.push(FlowItem::Text {
+                        nodes: vec![child_id],
+                        text: value.to_owned(),
+                    }),
+                },
+            }
+        }
+        // Whitespace between elements must not become a graph node.
+        items.retain(|item| !matches!(item, FlowItem::Text { text, .. } if text.trim().is_empty()));
+
+        let mut sizes = Vec::with_capacity(items.len());
+        let mut index_of = HashMap::new();
+        for (index, item) in items.iter().enumerate() {
+            sizes.push(extent(match item {
+                FlowItem::Node(id) => {
+                    index_of.insert(*id, index);
+                    let solved =
+                        self.solve_subtree_with_inherited(graph, *id, MAX_CONTENT, inherited)?;
+                    solved.get(*id).map_or((0.0, 0.0), |l| (l.rect.w, l.rect.h))
+                }
+                FlowItem::Text { text, .. } => {
+                    let shaped = self.text.shape(text, &inherited, None, WrapMode::None);
+                    (shaped.width, shaped.height)
+                }
+            }));
+        }
+
+        let mut edges = Vec::new();
+        for arrow in graph.descendants(flow_id) {
+            let Some(node) = graph.node(arrow) else {
+                continue;
+            };
+            if node.kind() != ElementKind::Arrow {
+                continue;
+            }
+            // An arrow to nested content ranks the child that contains it.
+            let item = |prop: &PropName| match self.references.endpoint(graph, arrow, prop) {
+                Ok(Endpoint::Node(target)) => child_containing(graph, flow_id, target)
+                    .and_then(|child| index_of.get(&child).copied()),
+                _ => None,
+            };
+            let (Some(from), Some(to)) = (item(&PropName::From), item(&PropName::To)) else {
+                continue;
+            };
+            let min_gap = shape_label(&mut self.text, node.props()).map_or(0.0, |(_, _, size)| {
+                extent(size).main + 2.0 * FLOW_LABEL_MARGIN
+            });
+            edges.push(Edge { from, to, min_gap });
+        }
+
+        let spacing = |name: &PropName, default: f64| {
+            parse_px_prop(props, name).map_or(default, |value| value.max(0.0))
+        };
+        let (positions, total) = layout_graph(
+            &sizes,
+            &edges,
+            Spacing {
+                gap: spacing(&PropName::Gap, DEFAULT_FLOW_GAP),
+                rank_gap: spacing(&PropName::RankGap, DEFAULT_FLOW_RANK_GAP),
+            },
+        );
+        let place = |main: f64, cross: f64| {
+            if horizontal {
+                (main, cross)
+            } else {
+                (cross, main)
+            }
+        };
+        let plan = FlowPlan {
+            items: items
+                .into_iter()
+                .zip(positions.iter().zip(&sizes))
+                .map(|(item, (position, size))| {
+                    let main = if reversed {
+                        total.main - position.main - size.main
+                    } else {
+                        position.main
+                    };
+                    (item, place(main, position.cross))
+                })
+                .collect(),
+            size: place(total.main, total.cross),
+        };
+        self.flow_cache.insert(key, plan.clone());
+        Ok(plan)
+    }
+
+    fn place_flow_out(
+        &mut self,
+        graph: &SceneGraph,
+        flow_id: NodeId,
+        content_rect: &Rect,
+        inherited: TextStyle,
+        out: &mut ExtractOutput,
+    ) -> Result<(), LayoutError> {
+        let plan = self.plan_flow(graph, flow_id, inherited)?;
+        let props = graph
+            .node(flow_id)
+            .ok_or(LayoutError::UnknownNode(flow_id))?
+            .props();
+        // `justify` and `align` position the whole graph in a larger flow.
+        let main = match parse_justify(props, solidraw_core::Justify::Start) {
+            solidraw_core::Justify::Center => 0.5,
+            solidraw_core::Justify::End => 1.0,
+            _ => 0.0,
+        };
+        let cross = match parse_align(props, Align::Start) {
+            Align::Center => 0.5,
+            Align::End => 1.0,
+            _ => 0.0,
+        };
+        let (share_x, share_y) = if flow_axis(props).0 {
+            (main, cross)
+        } else {
+            (cross, main)
+        };
+        let origin = (
+            content_rect.x + (content_rect.w - plan.size.0).max(0.0) * share_x,
+            content_rect.y + (content_rect.h - plan.size.1).max(0.0) * share_y,
+        );
+        for (item, (x, y)) in plan.items {
+            let (x, y) = (origin.0 + x, origin.1 + y);
+            match item {
+                FlowItem::Node(id) => {
+                    let mut solved =
+                        self.solve_subtree_with_inherited(graph, id, MAX_CONTENT, inherited)?;
+                    let nudge = |name: &PropName| {
+                        graph
+                            .node(id)
+                            .and_then(|node| parse_px_prop(node.props(), name))
+                            .unwrap_or(0.0)
+                    };
+                    solved.translate(x + nudge(&PropName::Dx), y + nudge(&PropName::Dy));
+                    out.result.nodes.extend(solved.nodes);
+                }
+                FlowItem::Text { nodes, text } => {
+                    let shaped = self.text.shape(&text, &inherited, None, WrapMode::None);
+                    let rect = Rect::new(x, y, shaped.width, shaped.height);
+                    let mut lines = shaped.lines;
+                    for line in &mut lines {
+                        line.x += x;
+                        line.y += y;
+                        line.baseline += y;
+                    }
+                    append_owned_lines(
+                        out,
+                        flow_id,
+                        to_output_lines(&lines, &inherited, LineRole::Body),
+                    );
+                    for id in nodes {
+                        out.result.nodes.insert(id, plain_layout(rect));
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Solve every anchored note on its own and put it next to its target.
+    fn place_anchored_notes(
+        &mut self,
+        graph: &SceneGraph,
+        result: &mut LayoutResult,
+    ) -> Result<(), LayoutError> {
+        let mut waiting: Vec<(NodeId, NodeId)> = self
+            .references
+            .anchors()
+            .iter()
+            .map(|(note, target)| (*note, *target))
+            .collect();
+        let mut attached = Attached::new();
+        while !waiting.is_empty() {
+            // Targets inside another anchored note need that note first. There
+            // are no cycles, so some note is always ready.
+            let ready = waiting
+                .iter()
+                .position(|(note, _)| {
+                    let needs = self.references.anchor_dependency(graph, *note);
+                    !waiting.iter().any(|(other, _)| Some(*other) == needs)
+                })
+                .unwrap_or(0);
+            let (note, target) = waiting.remove(ready);
+            let mut inherited = TextStyle::default();
+            let mut ancestors: Vec<NodeId> = ancestors_or_self(graph, note).skip(1).collect();
+            ancestors.reverse();
+            for ancestor in ancestors.iter().filter_map(|id| graph.node(*id)) {
+                apply_text_style(&mut inherited, ancestor.kind(), ancestor.props());
+            }
+            let mut solved =
+                self.solve_subtree_with_inherited(graph, note, MAX_CONTENT, inherited)?;
+            let size = solved
+                .get(note)
+                .map_or((0.0, 0.0), |layout| (layout.rect.w, layout.rect.h));
+            let rect = place_note(graph, &result.nodes, &mut attached, note, target, size);
+            let nudge = |name: &PropName| {
+                graph
+                    .node(note)
+                    .and_then(|node| parse_px_prop(node.props(), name))
+                    .unwrap_or(0.0)
+            };
+            solved.translate(rect.x + nudge(&PropName::Dx), rect.y + nudge(&PropName::Dy));
+            result.nodes.extend(solved.nodes);
+        }
+        Ok(())
+    }
+
     fn place_box_island_out(
         &mut self,
         graph: &SceneGraph,
@@ -1910,6 +2194,31 @@ impl LayoutEngine {
 }
 
 // --- free helpers ----------------------------------------------------------
+
+const MAX_CONTENT: TSize<AvailableSpace> = TSize {
+    width: AvailableSpace::MaxContent,
+    height: AvailableSpace::MaxContent,
+};
+
+fn plain_layout(rect: Rect) -> ComputedLayout {
+    ComputedLayout {
+        rect,
+        content_rect: rect,
+        text_lines: Vec::new(),
+        clipped_text: false,
+        resolved_shape: None,
+    }
+}
+
+/// Typography set on these elements is inherited by their content.
+fn apply_text_style(style: &mut TextStyle, kind: ElementKind, props: &Props) {
+    if matches!(
+        kind,
+        ElementKind::Box | ElementKind::Note | ElementKind::Text
+    ) {
+        style.apply_props(props);
+    }
+}
 
 fn container_child_parent(kind: ElementKind) -> FlowParentExt {
     match kind {
