@@ -2,11 +2,15 @@
 //!
 //! The crate is deliberately free of Rune, JavaScript engines, GPU and
 //! windowing dependencies. It consumes [`solidraw_core::SceneGraph`] and emits
-//! pixel bounding boxes, wrapped text lines and intrinsic sizes for every
-//! supported intrinsic element.
+//! pixel bounding boxes, wrapped text lines and routed arrows.
 
+mod arrows;
+mod flow;
 mod layout;
+mod notes;
+mod references;
 mod result;
+mod route;
 mod style;
 mod table;
 mod text;
@@ -14,10 +18,11 @@ mod text;
 use thiserror::Error;
 
 pub use layout::{LayoutEngine, layout};
-pub use result::{ComputedLayout, LaidOutLine, LayoutResult, LineRole, ResolvedShape};
+pub use result::{ComputedLayout, LaidOutLine, LayoutResult, LineRole, ResolvedShape, RoutedArrow};
 pub use style::{
-    DEFAULT_BOX_PADDING, DEFAULT_CANVAS_PADDING, DEFAULT_CONTAINER_PADDING, DEFAULT_FONT_SIZE,
-    DEFAULT_MEDIA_HEIGHT, DEFAULT_MEDIA_WIDTH, HEADER_VERTICAL_PADDING, LINE_HEIGHT_SCALE,
+    DEFAULT_BOX_PADDING, DEFAULT_CANVAS_PADDING, DEFAULT_CONTAINER_PADDING, DEFAULT_FLOW_GAP,
+    DEFAULT_FLOW_RANK_GAP, DEFAULT_FONT_SIZE, DEFAULT_MEDIA_HEIGHT, DEFAULT_MEDIA_WIDTH,
+    FLOW_LABEL_MARGIN, HEADER_VERTICAL_PADDING, LINE_HEIGHT_SCALE, NOTE_ANCHOR_MARGIN,
     TABLE_CELL_PADDING_X, TABLE_CELL_PADDING_Y, TABLE_MAX_COLUMN_WIDTH, TABLE_MIN_COLUMN_WIDTH,
     TITLE_FONT_SIZE, TextStyle,
 };

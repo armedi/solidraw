@@ -326,6 +326,7 @@ dependencies = [
  "cosmic-text",
  "fontdb",
  "serde",
+ "serde_json",
  "solidraw-core",
  "taffy",
  "thiserror",
