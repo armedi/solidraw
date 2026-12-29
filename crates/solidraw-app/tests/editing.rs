@@ -17,10 +17,8 @@ struct Fixture {
 impl Fixture {
     fn new(name: &str) -> Self {
         let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
-        let root = std::env::temp_dir().join(format!(
-            "solidraw-edit-{name}-{}-{id}",
-            std::process::id()
-        ));
+        let root =
+            std::env::temp_dir().join(format!("solidraw-edit-{name}-{}-{id}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(&root).unwrap();
         fs::write(
@@ -28,8 +26,8 @@ impl Fixture {
             r#"{"name":"edit-fixture","private":true,"type":"module"}"#,
         )
         .unwrap();
-        let vendor = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../solidraw-js/tests/fixtures/vendor");
+        let vendor =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../solidraw-js/tests/fixtures/vendor");
         copy_dir(&vendor, &root.join("node_modules"));
         Self { root }
     }
@@ -98,18 +96,17 @@ fn center(rect: solidraw_core::Rect) -> Point {
     Point::new(rect.x + rect.w * 0.5, rect.y + rect.h * 0.5)
 }
 
-fn drag(
-    rt: &mut Runtime<ViewerState>,
-    from: [f32; 2],
-    to: [f32; 2],
-) {
+fn drag(rt: &mut Runtime<ViewerState>, from: [f32; 2], to: [f32; 2]) {
     rt.pointer_move(from[0], from[1]);
     rt.pointer_down(from[0], from[1]);
     settle(rt, 1);
     let steps = 6;
     for step in 1..=steps {
         let t = step as f32 / steps as f32;
-        rt.pointer_move(from[0] + (to[0] - from[0]) * t, from[1] + (to[1] - from[1]) * t);
+        rt.pointer_move(
+            from[0] + (to[0] - from[0]) * t,
+            from[1] + (to[1] - from[1]) * t,
+        );
         settle(rt, 1);
     }
     rt.pointer_up(to[0], to[1]);
@@ -148,7 +145,9 @@ fn sibling_reorder_inside_row_writes_reorder_child() {
         settle(&mut rt, 1);
     }
     assert!(
-        rt.elements().iter().any(|element| element.key.as_deref() == Some("drop-slot")),
+        rt.elements()
+            .iter()
+            .any(|element| element.key.as_deref() == Some("drop-slot")),
         "drop slot indicator should be shown while dragging over a sibling"
     );
     rt.pointer_up(end[0], end[1]);
@@ -158,7 +157,10 @@ fn sibling_reorder_inside_row_writes_reorder_child() {
     let pos_b = source.find("<box id=\"b\"").unwrap();
     let pos_a = source.find("<box id=\"a\"").unwrap();
     let pos_c = source.find("<box id=\"c\"").unwrap();
-    assert!(pos_b < pos_a && pos_a < pos_c, "unexpected order:\n{source}");
+    assert!(
+        pos_b < pos_a && pos_a < pos_c,
+        "unexpected order:\n{source}"
+    );
     assert_eq!(rt.state.error(), None);
 }
 
@@ -210,10 +212,17 @@ fn nudge_uses_relative_dx_dy_and_reset_offset_removes_them() {
     assert!(source.contains("dy={10}"), "missing dy in:\n{source}");
     let box_a = &source[source.find("<box id=\"a\"").unwrap()..];
     let box_a_line = box_a.lines().next().unwrap();
-    assert!(!box_a_line.contains(" x=") && !box_a_line.contains(" y="), "layout child must not get absolute x/y: {box_a_line}");
-    assert!(rt.state.selected().len() == 1, "selection should survive reload");
+    assert!(
+        !box_a_line.contains(" x=") && !box_a_line.contains(" y="),
+        "layout child must not get absolute x/y: {box_a_line}"
+    );
+    assert!(
+        rt.state.selected().len() == 1,
+        "selection should survive reload"
+    );
 
-    rt.try_click("reset-offset").expect("reset button clickable");
+    rt.try_click("reset-offset")
+        .expect("reset button clickable");
     settle(&mut rt, 3);
     let reset = fixture.read();
     assert!(!reset.contains("dx="), "dx not removed:\n{reset}");
@@ -247,12 +256,18 @@ fn horizontal_resize_writes_w_only_preserving_auto_height() {
     drag(&mut rt, start, end);
 
     let edited = fixture.read();
-    assert!(edited.contains("w={120}"), "horizontal resize should update w:\n{edited}");
+    assert!(
+        edited.contains("w={120}"),
+        "horizontal resize should update w:\n{edited}"
+    );
     let a_line = edited
         .lines()
         .find(|line| line.contains("id=\"a\""))
         .unwrap();
-    assert!(!a_line.contains("h="), "horizontal resize must not add h: {a_line}");
+    assert!(
+        !a_line.contains("h="),
+        "horizontal resize must not add h: {a_line}"
+    );
     assert_eq!(rt.state.error(), None);
 }
 
@@ -325,7 +340,10 @@ fn arrow_end_handle_snaps_to_another_box_and_rewrites_to() {
     rt.pointer_up(mid_screen[0], mid_screen[1]);
     settle(&mut rt, 2);
     assert!(
-        rt.state.selected().iter().any(|loc| loc.file.ends_with("scene.tsx")),
+        rt.state
+            .selected()
+            .iter()
+            .any(|loc| loc.file.ends_with("scene.tsx")),
         "arrow should be selected"
     );
 
@@ -343,7 +361,10 @@ fn arrow_end_handle_snaps_to_another_box_and_rewrites_to() {
         edge_line.contains("to=\"c\""),
         "arrow to should rebind to c: {edge_line}\n{edited}"
     );
-    assert!(edge_line.contains("from=\"a\""), "from should stay a: {edge_line}");
+    assert!(
+        edge_line.contains("from=\"a\""),
+        "from should stay a: {edge_line}"
+    );
 }
 
 #[test]
@@ -385,7 +406,10 @@ fn double_click_opens_inline_text_editor_and_commit_writes_text() {
     settle(&mut rt, 3);
 
     let edited = fixture.read();
-    assert!(edited.contains(">Beta</text>"), "expected committed text:\n{edited}");
+    assert!(
+        edited.contains(">Beta</text>"),
+        "expected committed text:\n{edited}"
+    );
     let label = rt.state.node_by_public_id("label").unwrap();
     assert_eq!(rt.state.scene().text_content(label), "Beta");
     assert!(
@@ -416,15 +440,30 @@ fn dynamic_for_edit_is_refused_with_toast_and_scene_restores() {
     drag(&mut rt, start, end);
 
     let after = rt.state.layout().get(node).unwrap().rect;
-    assert!((after.y - before.y).abs() < 1e-6, "preview should snap back after refusal");
-    assert_eq!(fixture.read(), source, "dynamic edit must not change the file");
-    assert!(rt.state.toast().is_some(), "a toast should explain the refusal");
     assert!(
-        rt.elements().iter().any(|element| element.key.as_deref() == Some("toast")),
+        (after.y - before.y).abs() < 1e-6,
+        "preview should snap back after refusal"
+    );
+    assert_eq!(
+        fixture.read(),
+        source,
+        "dynamic edit must not change the file"
+    );
+    assert!(
+        rt.state.toast().is_some(),
+        "a toast should explain the refusal"
+    );
+    assert!(
+        rt.elements()
+            .iter()
+            .any(|element| element.key.as_deref() == Some("toast")),
         "toast should be rendered"
     );
     let toast = rt.state.toast().unwrap().to_ascii_lowercase();
-    assert!(toast.contains("dynamic") || toast.contains("expression"), "toast: {toast}");
+    assert!(
+        toast.contains("dynamic") || toast.contains("expression"),
+        "toast: {toast}"
+    );
 }
 
 #[test]
@@ -440,10 +479,17 @@ fn undo_and_redo_shortcuts_revert_and_reapply_tsx() {
 
     rt.key(KeyEvent {
         key: Key::Command('z'),
-        mods: Mods { cmd: true, ..Mods::default() },
+        mods: Mods {
+            cmd: true,
+            ..Mods::default()
+        },
     });
     settle(&mut rt, 3);
-    assert_eq!(fixture.read(), ROW_SCENE, "undo should restore exact original TSX");
+    assert_eq!(
+        fixture.read(),
+        ROW_SCENE,
+        "undo should restore exact original TSX"
+    );
     assert_eq!(rt.state.error(), None);
 
     rt.key(KeyEvent {
@@ -479,15 +525,32 @@ fn toolbar_creates_nodes_with_readable_ids_and_delete_key_removes_selected() {
     rt.pointer_up(a[0], a[1]);
     settle(&mut rt, 2);
 
-    for key in ["toolbar-box", "toolbar-note", "toolbar-frame", "toolbar-arrow"] {
-        rt.try_click(key).unwrap_or_else(|error| panic!("{key}: {error}"));
+    for key in [
+        "toolbar-box",
+        "toolbar-note",
+        "toolbar-frame",
+        "toolbar-arrow",
+    ] {
+        rt.try_click(key)
+            .unwrap_or_else(|error| panic!("{key}: {error}"));
         settle(&mut rt, 3);
     }
     let created = fixture.read();
-    for needle in ["<box w={120} h={80}", "<note title=\"Note\"", "<frame title=\"Frame\"", "<arrow id=\""] {
-        assert!(created.contains(needle), "missing `{needle}` in:\n{created}");
+    for needle in [
+        "<box w={120} h={80}",
+        "<note title=\"Note\"",
+        "<frame title=\"Frame\"",
+        "<arrow id=\"",
+    ] {
+        assert!(
+            created.contains(needle),
+            "missing `{needle}` in:\n{created}"
+        );
     }
-    assert!(created.contains("from=\"a\""), "arrow should bind selected node:\n{created}");
+    assert!(
+        created.contains("from=\"a\""),
+        "arrow should bind selected node:\n{created}"
+    );
     assert!(rt.state.error().is_none(), "error: {:?}", rt.state.error());
 
     // Select the newly created/last arrow, then delete it with the Delete key.
@@ -497,7 +560,10 @@ fn toolbar_creates_nodes_with_readable_ids_and_delete_key_removes_selected() {
         .and_then(|rest| rest.split('"').next())
         .unwrap()
         .to_owned();
-    let arrow_node = rt.state.node_by_public_id(&arrow_id).expect("created arrow");
+    let arrow_node = rt
+        .state
+        .node_by_public_id(&arrow_id)
+        .expect("created arrow");
     let arrow_point = {
         let arrow = rt.state.layout().arrow(arrow_node).expect("routed arrow");
         match *arrow.path.segments.first().unwrap() {
@@ -553,7 +619,10 @@ fn detach_child_onto_canvas_sets_explicit_xy() {
     let row_start = edited.find("<row").unwrap();
     let row_end = edited.find("</row>").unwrap();
     let row_slice = &edited[row_start..row_end];
-    assert!(!row_slice.contains("id=\"a\""), "a should leave the row:\n{edited}");
+    assert!(
+        !row_slice.contains("id=\"a\""),
+        "a should leave the row:\n{edited}"
+    );
     let a_line = edited
         .lines()
         .find(|line| line.contains("id=\"a\""))
@@ -590,13 +659,13 @@ fn gap_handle_drag_works_inside_an_unstyled_row_in_canvas() {
     let mut rt = setup(&fixture, source);
     let a = node_rect(&rt, "a");
     let b = node_rect(&rt, "b");
-    let start = screen_of(
-        &rt,
-        Point::new((a.right() + b.x) * 0.5, a.y + a.h * 0.5),
-    );
+    let start = screen_of(&rt, Point::new((a.right() + b.x) * 0.5, a.y + a.h * 0.5));
     drag(&mut rt, start, [start[0] + 20.0, start[1]]);
     let edited = fixture.read();
-    assert!(edited.contains("gap={60}"), "gap inside canvas should edit:\n{edited}");
+    assert!(
+        edited.contains("gap={60}"),
+        "gap inside canvas should edit:\n{edited}"
+    );
 }
 
 #[test]
@@ -617,9 +686,13 @@ fn grid_small_drag_nudges_and_cross_cell_drag_reorders() {
     let d = screen_of(&rt, center(node_rect(&rt, "d")));
     drag(&mut rt, d, [d[0] - 5.0, d[1]]);
     let nudged = fixture.read();
-    assert!(nudged.contains("dx={-5}"), "small grid drag should nudge:\n{nudged}");
     assert!(
-        !nudged.contains("id=\"b\"" ) || nudged.find("id=\"a\"").unwrap() < nudged.find("id=\"d\"").unwrap(),
+        nudged.contains("dx={-5}"),
+        "small grid drag should nudge:\n{nudged}"
+    );
+    assert!(
+        !nudged.contains("id=\"b\"")
+            || nudged.find("id=\"a\"").unwrap() < nudged.find("id=\"d\"").unwrap(),
         "small grid drag must not reorder:\n{nudged}"
     );
 
@@ -633,7 +706,10 @@ fn grid_small_drag_nudges_and_cross_cell_drag_reorders() {
     let reordered = fixture.read();
     let pos_c = reordered.find("id=\"c\"").unwrap();
     let pos_d = reordered.find("id=\"d\"").unwrap();
-    assert!(pos_d < pos_c, "cross-cell drag should reorder d before c:\n{reordered}");
+    assert!(
+        pos_d < pos_c,
+        "cross-cell drag should reorder d before c:\n{reordered}"
+    );
 }
 
 #[test]
@@ -653,7 +729,10 @@ fn arrow_between_siblings_does_not_break_relative_nudge() {
     let b = screen_of(&rt, center(node_rect(&rt, "b")));
     drag(&mut rt, b, [b[0] + 5.0, b[1]]);
     let edited = fixture.read();
-    assert!(edited.contains("id=\"b\" w={80} h={40} dx={5}"), "expected nudge on b:\n{edited}");
+    assert!(
+        edited.contains("id=\"b\" w={80} h={40} dx={5}"),
+        "expected nudge on b:\n{edited}"
+    );
     assert!(edited.find("id=\"a\"").unwrap() < edited.find("id=\"e\"").unwrap());
 }
 
@@ -671,7 +750,10 @@ fn undo_refuses_to_overwrite_external_disk_edit() {
     rt.state.reload_from_disk();
     assert!(!rt.state.undo(), "undo must refuse after an external edit");
     let after = fixture.read();
-    assert!(after.contains("id=\"external\""), "external edit must survive:\n{after}");
+    assert!(
+        after.contains("id=\"external\""),
+        "external edit must survive:\n{after}"
+    );
     assert!(rt.state.toast().is_some(), "refusal should show a toast");
 }
 
@@ -715,13 +797,23 @@ fn bend_handle_writes_bend_for_curve_and_waypoints_for_straight_or_ortho() {
         let edited = fixture.read();
         let after = format!(
             "{:?}",
-            rt.state.layout().arrow(rt.state.node_by_public_id("e").unwrap()).unwrap().path
+            rt.state
+                .layout()
+                .arrow(rt.state.node_by_public_id("e").unwrap())
+                .unwrap()
+                .path
         );
         assert_ne!(before, after, "route {route} path should change:\n{edited}");
         if route == "curve" {
-            assert!(edited.contains("bend={"), "curve should write bend:\n{edited}");
+            assert!(
+                edited.contains("bend={"),
+                "curve should write bend:\n{edited}"
+            );
         } else {
-            assert!(edited.contains("waypoints={["), "route {route} should write waypoints:\n{edited}");
+            assert!(
+                edited.contains("waypoints={["),
+                "route {route} should write waypoints:\n{edited}"
+            );
         }
     }
 }
@@ -743,8 +835,15 @@ fn refusal_toast_is_brief_and_expires_after_frames() {
     drag(&mut rt, start, [start[0], start[1] + 20.0]);
     assert!(rt.state.toast().is_some());
     settle(&mut rt, 400);
-    assert!(rt.state.toast().is_none(), "toast should expire after a brief time");
-    assert!(!rt.elements().iter().any(|element| element.key.as_deref() == Some("toast")));
+    assert!(
+        rt.state.toast().is_none(),
+        "toast should expire after a brief time"
+    );
+    assert!(
+        !rt.elements()
+            .iter()
+            .any(|element| element.key.as_deref() == Some("toast"))
+    );
 }
 
 #[test]
@@ -795,7 +894,16 @@ fn small_node_double_click_works_when_zoomed_out_and_jitter_does_not_write() {
     rt.pointer_up(mid[0], mid[1]);
     settle(&mut rt, 2);
     let e = rt.state.node_by_public_id("e").unwrap();
-    let end = match *rt.state.layout().arrow(e).unwrap().path.segments.last().unwrap() {
+    let end = match *rt
+        .state
+        .layout()
+        .arrow(e)
+        .unwrap()
+        .path
+        .segments
+        .last()
+        .unwrap()
+    {
         PathSegment::Line { to } | PathSegment::Cubic { to, .. } => to,
     };
     let end_screen = screen_of(&rt, end);
@@ -806,7 +914,11 @@ fn small_node_double_click_works_when_zoomed_out_and_jitter_does_not_write() {
     settle(&mut rt, 1);
     rt.pointer_up(end_screen[0] - 1.0, end_screen[1]);
     settle(&mut rt, 2);
-    assert_eq!(fixture.read(), jitter_source, "1px jitter must not rewrite arrow");
+    assert_eq!(
+        fixture.read(),
+        jitter_source,
+        "1px jitter must not rewrite arrow"
+    );
 }
 
 #[test]
@@ -834,8 +946,14 @@ fn inline_editing_a_labelled_box_updates_its_label_without_adding_children() {
     });
     settle(&mut rt, 3);
     let edited = fixture.read();
-    assert!(edited.contains("label=\"New\""), "label should update:\n{edited}");
-    assert!(!edited.contains(">New<"), "editing label must not add child text:\n{edited}");
+    assert!(
+        edited.contains("label=\"New\""),
+        "label should update:\n{edited}"
+    );
+    assert!(
+        !edited.contains(">New<"),
+        "editing label must not add child text:\n{edited}"
+    );
     let a = rt.state.node_by_public_id("a").unwrap();
     let lines: Vec<String> = rt
         .state
@@ -865,7 +983,10 @@ fn toolbar_arrow_binds_the_selected_node_first() {
         .lines()
         .find(|line| line.contains("<arrow"))
         .expect("created arrow");
-    assert!(arrow_line.contains("from=\"c\""), "arrow should bind selected c: {arrow_line}");
+    assert!(
+        arrow_line.contains("from=\"c\""),
+        "arrow should bind selected c: {arrow_line}"
+    );
 }
 
 #[test]
@@ -890,8 +1011,14 @@ fn west_resize_on_canvas_child_adjusts_x_and_w() {
     let start = screen_of(&rt, west);
     drag(&mut rt, start, [start[0] - 20.0, start[1]]);
     let edited = fixture.read();
-    assert!(edited.contains("x={0}"), "west resize should update x:\n{edited}");
-    assert!(edited.contains("w={100}"), "west resize should update w:\n{edited}");
+    assert!(
+        edited.contains("x={0}"),
+        "west resize should update x:\n{edited}"
+    );
+    assert!(
+        edited.contains("w={100}"),
+        "west resize should update w:\n{edited}"
+    );
 }
 
 #[test]

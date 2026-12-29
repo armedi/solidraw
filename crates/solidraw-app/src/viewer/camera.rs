@@ -58,7 +58,8 @@ impl ViewerCamera {
     /// Updates the measured viewport size used for fit and cursor-anchored zoom.
     pub fn set_viewport(&self, viewport: [f32; 2]) {
         if viewport[0].is_finite() && viewport[1].is_finite() {
-            self.viewport.set([viewport[0].max(1.0), viewport[1].max(1.0)]);
+            self.viewport
+                .set([viewport[0].max(1.0), viewport[1].max(1.0)]);
         }
     }
 
@@ -120,10 +121,7 @@ impl ViewerCamera {
             return false;
         }
         let world = self.screen_to_world(anchor);
-        let pan = [
-            anchor[0] - world[0] * next,
-            anchor[1] - world[1] * next,
-        ];
+        let pan = [anchor[0] - world[0] * next, anchor[1] - world[1] * next];
         self.scale = next;
         self.pan = pan;
         self.sync_live(tx, false);
@@ -136,7 +134,11 @@ impl ViewerCamera {
             return false;
         }
         let viewport = self.viewport();
-        self.zoom_at(self.scale * factor, [viewport[0] * 0.5, viewport[1] * 0.5], tx)
+        self.zoom_at(
+            self.scale * factor,
+            [viewport[0] * 0.5, viewport[1] * 0.5],
+            tx,
+        )
     }
 
     /// Pans by a viewport delta. A pure pan uses only live bindings (`live_only`), so drags do
@@ -186,10 +188,7 @@ impl ViewerCamera {
     /// wheel pans. Mirrors Rune's `WheelMode::Zoom`.
     pub fn handle_wheel(&mut self, event: WheelEvent, tx: &mut Tx) -> bool {
         let modified = !event.touch
-            && (event.mods.shift
-                || event.mods.ctrl
-                || event.mods.cmd
-                || event.mods.alt);
+            && (event.mods.shift || event.mods.ctrl || event.mods.cmd || event.mods.alt);
         if modified || event.touch {
             if event.touch && event.dx == 0.0 && event.dy == 0.0 {
                 tx.live_only();

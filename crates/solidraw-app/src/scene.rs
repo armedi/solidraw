@@ -61,9 +61,7 @@ impl SceneFailure {
 }
 
 pub fn root_hint<'a>(target: &'a Target, page: &'a Page) -> Option<&'a Path> {
-    target
-        .root()
-        .or_else(|| page.entry.parent())
+    target.root().or_else(|| page.entry.parent())
 }
 
 pub fn with_scene<T>(
@@ -80,9 +78,7 @@ pub fn with_scene<T>(
     let project_root = engine.project_root().map(Path::to_path_buf);
     let value = {
         let scene = engine.scene();
-        let layout = layouts
-            .layout(&scene)
-            .map_err(SceneFailure::Layout)?;
+        let layout = layouts.layout(&scene).map_err(SceneFailure::Layout)?;
         f(&scene, &layout, project_root.as_deref())
     };
     // `scene` is dropped before these borrow the session state again.

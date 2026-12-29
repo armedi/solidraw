@@ -119,7 +119,9 @@ pub struct FileWatch {
 
 impl FileWatch {
     pub fn start(files: &[PathBuf], waker: Waker) -> Self {
-        let watched = Arc::new(Mutex::new(files.iter().map(|path| normalize_path(path)).collect()));
+        let watched = Arc::new(Mutex::new(
+            files.iter().map(|path| normalize_path(path)).collect(),
+        ));
         let signals = Arc::new(ReloadSignals::new(waker));
         let mut watch = Self {
             watcher: None,
@@ -159,51 +161,44 @@ fn create_watcher(
 ) -> Option<RecommendedWatcher> {
     let callback_watched = watched.clone();
     let callback_signals = signals;
-    let mut watcher = notify::recommended_watcher(
-        move |result: notify::Result<notify::Event>| {
-            let Ok(event) = result else {
-                return;
+    let mut watcher = notify::recommended_watcher(move |result: notify::Result<notify::Event>| {
+        let Ok(event) = result else {
+            return;
+        };
+        // Reads/open events arrive as Access on Linux and would otherwise make our own
+        // reload reads trigger an endless watch-reload loop.
+        if !matches!(
+            event.kind,
+            EventKind::Create(_) | EventKind::Modify(_) | EventKind::Remove(_) | EventKind::Any
+        ) {
+            return;
+        }
+        for path in &event.paths {
+            let normalized = normalize_path(path);
+            if is_in_node_modules(&normalized) {
+                continue;
+            }
+            let matched = {
+                let watched = callback_watched
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner());
+                watched.contains(path)
+                    || watched.contains(&normalized)
+                    || (is_source_file(&normalized)
+                        && watched
+                            .iter()
+                            .any(|known| known.parent() == normalized.parent()))
             };
-            // Reads/open events arrive as Access on Linux and would otherwise make our own
-            // reload reads trigger an endless watch-reload loop.
-            if !matches!(
-                event.kind,
-                EventKind::Create(_)
-                    | EventKind::Modify(_)
-                    | EventKind::Remove(_)
-                    | EventKind::Any
-            ) {
-                return;
+            if matched {
+                callback_signals.changed(normalized);
+                break;
             }
-            for path in &event.paths {
-                let normalized = normalize_path(path);
-                if is_in_node_modules(&normalized) {
-                    continue;
-                }
-                let matched = {
-                    let watched = callback_watched
-                        .lock()
-                        .unwrap_or_else(|error| error.into_inner());
-                    watched.contains(path)
-                        || watched.contains(&normalized)
-                        || (is_source_file(&normalized)
-                            && watched.iter().any(|known| {
-                                known.parent() == normalized.parent()
-                            }))
-                };
-                if matched {
-                    callback_signals.changed(normalized);
-                    break;
-                }
-            }
-        },
-    )
+        }
+    })
     .ok()?;
 
     let parents: BTreeSet<PathBuf> = {
-        let watched = watched
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
+        let watched = watched.lock().unwrap_or_else(|error| error.into_inner());
         watched
             .iter()
             .filter_map(|path| path.parent().map(Path::to_path_buf))
@@ -322,14 +317,15 @@ mod tests {
         fn new(name: &str) -> Self {
             static NEXT: AtomicU64 = AtomicU64::new(0);
             let id = NEXT.fetch_add(1, Ordering::Relaxed);
-            let root = std::env::temp_dir().join(format!(
-                "solidraw-watch-{name}-{}-{id}",
-                std::process::id()
-            ));
+            let root = std::env::temp_dir()
+                .join(format!("solidraw-watch-{name}-{}-{id}", std::process::id()));
             let _ = fs::remove_dir_all(&root);
             fs::create_dir_all(&root).unwrap();
-            fs::write(root.join("package.json"), r#"{"name":"watch","private":true,"type":"module"}"#)
-                .unwrap();
+            fs::write(
+                root.join("package.json"),
+                r#"{"name":"watch","private":true,"type":"module"}"#,
+            )
+            .unwrap();
             Self { root }
         }
 
@@ -442,8 +438,14 @@ export default function Scene() { return <row><Card /></row>; }
             }
             std::thread::sleep(Duration::from_millis(10));
         }
-        assert!(ready.contains(&normalize_path(&one)), "missing {one:?} from {ready:?}");
-        assert!(ready.contains(&normalize_path(&two)), "missing {two:?} from {ready:?}");
+        assert!(
+            ready.contains(&normalize_path(&one)),
+            "missing {one:?} from {ready:?}"
+        );
+        assert!(
+            ready.contains(&normalize_path(&two)),
+            "missing {two:?} from {ready:?}"
+        );
         assert!(woken.load(Ordering::Acquire));
     }
 }

@@ -16,9 +16,7 @@ use rune::{
     AppSpec, Color, Cursor, Cx, Drag, El, Key, KeyEvent, MagnifyEvent, Phase, PointerButton,
     PointerEvent, TextStyle, Tx, Waker, WheelEvent, col, el, row, text,
 };
-use solidraw_core::{
-    NodeId, Point, Rect, SceneGraph, SourceLoc, Theme, ThemeTokens,
-};
+use solidraw_core::{NodeId, Point, Rect, SceneGraph, SourceLoc, Theme, ThemeTokens};
 use solidraw_js::{EventPayload, JsError, QuickJsEngine};
 use solidraw_layout::{LayoutEngine, LayoutResult};
 
@@ -28,8 +26,8 @@ use crate::{
     project::{Page, Target, resolve_page, resolve_target},
 };
 
-pub use camera::ViewerCamera;
 use camera::FIT_PADDING;
+pub use camera::ViewerCamera;
 use hit::{ARROW_HIT_TOLERANCE_PX, hit_test_world, marquee_hit};
 use render::{AssetCache, arrow_tolerance_world, render_world};
 use watch::{FileWatch, discover_watched_files};
@@ -98,7 +96,6 @@ enum Interaction {
     },
 }
 
-
 /// Run `solidraw open`.
 pub fn run_open(args: &OpenArgs) -> AppResult<i32> {
     let target = resolve_target(args.path.as_deref(), args.scratch)?;
@@ -109,11 +106,8 @@ pub fn run_open(args: &OpenArgs) -> AppResult<i32> {
         .position(|candidate| candidate.slug == page.slug)
         .unwrap_or(0);
     let state = ViewerState::from_target(target, page_index);
-    let mut spec = AppSpec::without_init(
-        "SoliDraw",
-        (DEFAULT_VIEWPORT[0], DEFAULT_VIEWPORT[1]),
-        view,
-    );
+    let mut spec =
+        AppSpec::without_init("SoliDraw", (DEFAULT_VIEWPORT[0], DEFAULT_VIEWPORT[1]), view);
     spec.setup = Some(setup);
     spec.poll = Some(poll);
     rune::App::new(spec)
@@ -519,8 +513,7 @@ pub fn view(s: &ViewerState, cx: &mut Cx<ViewerState>) -> El {
         let selection = rune_color(tokens.selection);
         // The marquee is in viewport (screen) space: keep it outside the scaled world layer.
         viewport = viewport.child(
-            el()
-                .key("marquee")
+            el().key("marquee")
                 .absolute(screen[0], screen[1])
                 .size(screen[2].max(0.0), screen[3].max(0.0))
                 .radius(2.0)
@@ -570,19 +563,13 @@ pub fn view(s: &ViewerState, cx: &mut Cx<ViewerState>) -> El {
     root
 }
 
-fn hud_button(
-    key: String,
-    label: String,
-    active: bool,
-    tokens: &'static ThemeTokens,
-) -> El {
+fn hud_button(key: String, label: String, active: bool, tokens: &'static ThemeTokens) -> El {
     let fill = if active {
         rune_color(tokens.selection).alpha(0.16)
     } else {
         rune_color(tokens.surface)
     };
-    el()
-        .key(key)
+    el().key(key)
         .role("button")
         .label(label.clone())
         .px(8.0)
@@ -618,18 +605,14 @@ fn build_hud(s: &ViewerState, tokens: &'static ThemeTokens) -> El {
         for (index, page) in s.pages.iter().enumerate() {
             let label = page.name.clone().unwrap_or_else(|| page.slug.clone());
             let active = index == s.active_page;
-            let button = hud_button(
-                format!("page-tab-{index}"),
-                label,
-                active,
-                tokens,
-            )
-            .on_press(move |s: &mut ViewerState, tx: &mut Tx| {
-                if s.switch_page(index) && s.active_page == index {
-                    s.fit_view(tx);
-                    tx.instant();
-                }
-            });
+            let button = hud_button(format!("page-tab-{index}"), label, active, tokens).on_press(
+                move |s: &mut ViewerState, tx: &mut Tx| {
+                    if s.switch_page(index) && s.active_page == index {
+                        s.fit_view(tx);
+                        tx.instant();
+                    }
+                },
+            );
             hud = hud.child(button);
         }
     }
@@ -670,11 +653,16 @@ fn build_hud(s: &ViewerState, tokens: &'static ThemeTokens) -> El {
         });
     hud = hud.child(box_button);
 
-    let arrow_button = hud_button("toolbar-arrow".to_owned(), "Arrow".to_owned(), false, tokens)
-        .label("Arrow")
-        .on_press(|s: &mut ViewerState, tx: &mut Tx| {
-            s.insert_toolbar_node(solidraw_core::ElementKind::Arrow, tx);
-        });
+    let arrow_button = hud_button(
+        "toolbar-arrow".to_owned(),
+        "Arrow".to_owned(),
+        false,
+        tokens,
+    )
+    .label("Arrow")
+    .on_press(|s: &mut ViewerState, tx: &mut Tx| {
+        s.insert_toolbar_node(solidraw_core::ElementKind::Arrow, tx);
+    });
     hud = hud.child(arrow_button);
 
     let note_button = hud_button("toolbar-note".to_owned(), "Note".to_owned(), false, tokens)
@@ -684,11 +672,16 @@ fn build_hud(s: &ViewerState, tokens: &'static ThemeTokens) -> El {
         });
     hud = hud.child(note_button);
 
-    let frame_button = hud_button("toolbar-frame".to_owned(), "Frame".to_owned(), false, tokens)
-        .label("Frame")
-        .on_press(|s: &mut ViewerState, tx: &mut Tx| {
-            s.insert_toolbar_node(solidraw_core::ElementKind::Frame, tx);
-        });
+    let frame_button = hud_button(
+        "toolbar-frame".to_owned(),
+        "Frame".to_owned(),
+        false,
+        tokens,
+    )
+    .label("Frame")
+    .on_press(|s: &mut ViewerState, tx: &mut Tx| {
+        s.insert_toolbar_node(solidraw_core::ElementKind::Frame, tx);
+    });
     hud = hud.child(frame_button);
 
     let reset_button = hud_button(
@@ -751,8 +744,10 @@ fn canvas_key(s: &mut ViewerState, event: &KeyEvent, tx: &mut Tx) -> bool {
         return true;
     }
     let cmd = event.mods.cmd || event.mods.ctrl || event.mods.logo;
-    let is_z = matches!(&event.key, Key::Command('z') | Key::Command('Z') | Key::Command('\u{1A}'))
-        || matches!(&event.key, Key::Text(text) if cmd && text.eq_ignore_ascii_case("z"));
+    let is_z = matches!(
+        &event.key,
+        Key::Command('z') | Key::Command('Z') | Key::Command('\u{1A}')
+    ) || matches!(&event.key, Key::Text(text) if cmd && text.eq_ignore_ascii_case("z"));
     if is_z && (cmd || matches!(&event.key, Key::Command(_))) {
         if event.mods.shift {
             s.redo_with_tx(tx);
@@ -769,10 +764,8 @@ fn canvas_key(s: &mut ViewerState, event: &KeyEvent, tx: &mut Tx) -> bool {
     }
     let is_r = matches!(&event.key, Key::Command('r') | Key::Command('R'))
         || matches!(&event.key, Key::Text(text) if (cmd || event.mods.alt) && text.eq_ignore_ascii_case("r"));
-    if is_r && !s.selection.is_empty() {
-        if s.reset_selected_offsets(tx) {
-            return true;
-        }
+    if is_r && !s.selection.is_empty() && s.reset_selected_offsets(tx) {
+        return true;
     }
     if matches!(&event.key, Key::Delete | Key::Backspace) {
         if !s.selection.is_empty() {
@@ -837,14 +830,7 @@ fn canvas_pointer_move(s: &mut ViewerState, event: PointerEvent, tx: &mut Tx) {
     let at = [event.window_x, event.window_y];
     let hit = s.hit_test_screen(at);
     if let Some(target) = hit {
-        let changed = s.dispatch_node_event(
-            target,
-            "pointermove",
-            at,
-            0,
-            0,
-            rune::Mods::NONE,
-        );
+        let changed = s.dispatch_node_event(target, "pointermove", at, 0, 0, rune::Mods::NONE);
         if changed {
             tx.instant();
         }
@@ -861,8 +847,7 @@ fn canvas_drag(s: &mut ViewerState, drag: &mut Drag, tx: &mut Tx) {
         Phase::Down => {
             tx.focus("canvas-viewport", false);
             let button = tx.button();
-            if button == PointerButton::Middle
-                || (button == PointerButton::Primary && s.space_down)
+            if button == PointerButton::Middle || (button == PointerButton::Primary && s.space_down)
             {
                 s.interaction = Interaction::Pan {
                     before: s.camera.pan(),
@@ -1028,8 +1013,11 @@ fn canvas_drag(s: &mut ViewerState, drag: &mut Drag, tx: &mut Tx) {
                 Interaction::Pan { before, moved, .. } => {
                     if drag.cancelled() {
                         let current = s.camera.pan();
-                        s.camera
-                            .pan_by([before[0] - current[0], before[1] - current[1]], tx, false);
+                        s.camera.pan_by(
+                            [before[0] - current[0], before[1] - current[1]],
+                            tx,
+                            false,
+                        );
                     } else if !moved && drag.clicks == 2 {
                         s.fit_view(tx);
                     }
@@ -1209,10 +1197,8 @@ mod tests {
     #[test]
     fn watcher_poll_reloads_one_edit_once_and_reads_do_not_loop() {
         let project = TempProject::new("poll");
-        let scene_one =
-            "export default function Scene() { return <row id=\"r\"><text id=\"t\">One</text></row>; }";
-        let scene_two =
-            "export default function Scene() { return <row id=\"r\"><text id=\"t\">Two</text></row>; }";
+        let scene_one = "export default function Scene() { return <row id=\"r\"><text id=\"t\">One</text></row>; }";
+        let scene_two = "export default function Scene() { return <row id=\"r\"><text id=\"t\">Two</text></row>; }";
         let entry = project.write("scene.tsx", scene_one);
         let mut state = ViewerState::from_path(&entry, None).expect("viewer state");
         assert_eq!(state.error(), None);
@@ -1241,7 +1227,10 @@ mod tests {
                 extra += 1;
             }
         }
-        assert_eq!(extra, 0, "file reads/self reloads must not start a reload loop");
+        assert_eq!(
+            extra, 0,
+            "file reads/self reloads must not start a reload loop"
+        );
     }
 
     #[test]
@@ -1256,7 +1245,10 @@ export default function Scene() { return <row id="r"><Card /></row>; }
         );
         let card = project.write("lib/Card.tsx", "export function Card( {");
         let mut state = ViewerState::from_path(&entry, None).expect("viewer state");
-        assert!(state.error().is_some(), "broken import should show an error banner");
+        assert!(
+            state.error().is_some(),
+            "broken import should show an error banner"
+        );
         let waker: Waker = Arc::new(|| {});
         setup(&mut state, waker);
 
@@ -1269,7 +1261,11 @@ export default function Scene() { return <row id="r"><Card /></row>; }
             1,
             "fixing the broken imported file should trigger a reload"
         );
-        assert_eq!(state.error(), None, "error banner should clear after recovery");
+        assert_eq!(
+            state.error(),
+            None,
+            "error banner should clear after recovery"
+        );
         let _ = card;
         {
             let scene = state.scene();
@@ -1293,11 +1289,13 @@ export default function Scene() { return <row id="r"><Card /></row>; }
             let id = scene.node_by_id("a").expect("box a");
             scene.node(id).unwrap().source().unwrap().loc.clone()
         };
-        assert!(state.apply_patch_ops(vec![solidraw_tsx::PatchOp::SetLiteralProp {
-            target: loc,
-            name: "dx".to_owned(),
-            value: solidraw_tsx::PropPatchValue::Number(12.0),
-        }]));
+        assert!(
+            state.apply_patch_ops(vec![solidraw_tsx::PatchOp::SetLiteralProp {
+                target: loc,
+                name: "dx".to_owned(),
+                value: solidraw_tsx::PropPatchValue::Number(12.0),
+            }])
+        );
         thread::sleep(Duration::from_millis(80));
         for _ in 0..20 {
             thread::sleep(Duration::from_millis(10));

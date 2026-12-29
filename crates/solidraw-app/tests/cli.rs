@@ -18,10 +18,8 @@ struct TempDir {
 impl TempDir {
     fn new(name: &str) -> Self {
         let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!(
-            "solidraw-cli-{name}-{}-{id}",
-            std::process::id()
-        ));
+        let path =
+            std::env::temp_dir().join(format!("solidraw-cli-{name}-{}-{id}", std::process::id()));
         let _ = fs::remove_dir_all(&path);
         fs::create_dir_all(&path).unwrap();
         Self { path }
@@ -407,10 +405,7 @@ export default function Page() {
     let report: Value = serde_json::from_str(&stdout(&output)).unwrap();
     assert_eq!(report["ok"], false);
     let pages = report["pages"].as_array().unwrap();
-    let throwing = pages
-        .iter()
-        .find(|page| page["slug"] == "throws")
-        .unwrap();
+    let throwing = pages.iter().find(|page| page["slug"] == "throws").unwrap();
     assert_eq!(throwing["errors"][0]["kind"], "load");
     assert!(
         throwing["errors"][0]["message"]
@@ -418,10 +413,7 @@ export default function Page() {
             .unwrap()
             .contains("boom")
     );
-    let rejecting = pages
-        .iter()
-        .find(|page| page["slug"] == "rejects")
-        .unwrap();
+    let rejecting = pages.iter().find(|page| page["slug"] == "rejects").unwrap();
     assert_eq!(rejecting["errors"][0]["kind"], "runtime");
     assert!(
         rejecting["errors"][0]["message"]
@@ -629,8 +621,7 @@ fn skill_prints_manual_and_example_checks_clean() {
     assert!(manual.contains("solidraw check"));
     assert!(manual.contains("solidraw export"));
     assert!(manual.contains("pages/_meta.ts"));
-    let skill_path =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/solidraw/SKILL.md");
+    let skill_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/solidraw/SKILL.md");
     assert_eq!(
         manual,
         fs::read_to_string(&skill_path).unwrap(),
@@ -714,8 +705,14 @@ fn examples_check_and_export_cleanly_with_matching_typings() {
         assert_eq!(report["summary"]["errors"], 0, "{name}: {report}");
         assert_eq!(report["summary"]["warnings"], 0, "{name}: {report}");
         assert_eq!(report["diagnostics"].as_array().unwrap().len(), 0);
-        assert!(report["bounds"]["w"].as_f64().unwrap() > 0.0, "{name}: {report}");
-        assert!(report["bounds"]["h"].as_f64().unwrap() > 0.0, "{name}: {report}");
+        assert!(
+            report["bounds"]["w"].as_f64().unwrap() > 0.0,
+            "{name}: {report}"
+        );
+        assert!(
+            report["bounds"]["h"].as_f64().unwrap() > 0.0,
+            "{name}: {report}"
+        );
 
         let svg_path = temp.join(format!("{name}.svg"));
         let svg_text = svg_path.to_str().unwrap().to_owned();
@@ -739,5 +736,8 @@ fn examples_check_and_export_cleanly_with_matching_typings() {
         let (width, height) = png_dimensions(&bytes);
         assert!(width > 0 && height > 0, "{name}: empty PNG");
     }
-    assert!(scenes >= 3, "expected at least three example scenes, found {scenes}");
+    assert!(
+        scenes >= 3,
+        "expected at least three example scenes, found {scenes}"
+    );
 }

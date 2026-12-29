@@ -66,10 +66,8 @@ pub fn run_export(args: &ExportArgs) -> AppResult<i32> {
                 .duration_since(UNIX_EPOCH)
                 .map(|duration| duration.as_nanos())
                 .unwrap_or_default();
-            let dir = std::env::temp_dir().join(format!(
-                "solidraw-export-{}-{stamp}",
-                std::process::id()
-            ));
+            let dir = std::env::temp_dir()
+                .join(format!("solidraw-export-{}-{stamp}", std::process::id()));
             if dir.is_absolute() {
                 dir.join(&default_name)
             } else {

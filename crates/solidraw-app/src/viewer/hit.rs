@@ -2,9 +2,7 @@
 
 use std::collections::BTreeSet;
 
-use solidraw_core::{
-    ElementKind, Node, NodeId, Point, PropName, Rect, SceneGraph, SourceLoc,
-};
+use solidraw_core::{ElementKind, Node, NodeId, Point, PropName, Rect, SceneGraph, SourceLoc};
 use solidraw_layout::LayoutResult;
 
 /// Screen-space pointer slop used when picking arrows, in points.
@@ -161,4 +159,3 @@ pub fn marquee_hit(
     }
     selected
 }
-

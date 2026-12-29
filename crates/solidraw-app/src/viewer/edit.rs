@@ -2,15 +2,15 @@
 //! inline text editing, and edit overlays.
 
 use std::{
-    collections::{BTreeMap, BTreeSet},
     collections::hash_map::DefaultHasher,
+    collections::{BTreeMap, BTreeSet},
     fs,
     hash::{Hash, Hasher},
     path::{Path, PathBuf},
 };
 
 use rune::{
-    Anim, AnimExt, Color, Curve, Easing, El, Key, KeyEvent, Mods, TextStyle, TextEdit, Tx, el,
+    Anim, AnimExt, Color, Curve, Easing, El, Key, KeyEvent, Mods, TextEdit, TextStyle, Tx, el,
     text_input,
 };
 use solidraw_core::{
@@ -119,14 +119,24 @@ impl ResizeDir {
     fn affects_width(self) -> bool {
         matches!(
             self,
-            ResizeDir::E | ResizeDir::W | ResizeDir::Ne | ResizeDir::Nw | ResizeDir::Se | ResizeDir::Sw
+            ResizeDir::E
+                | ResizeDir::W
+                | ResizeDir::Ne
+                | ResizeDir::Nw
+                | ResizeDir::Se
+                | ResizeDir::Sw
         )
     }
 
     fn affects_height(self) -> bool {
         matches!(
             self,
-            ResizeDir::N | ResizeDir::S | ResizeDir::Ne | ResizeDir::Nw | ResizeDir::Se | ResizeDir::Sw
+            ResizeDir::N
+                | ResizeDir::S
+                | ResizeDir::Ne
+                | ResizeDir::Nw
+                | ResizeDir::Se
+                | ResizeDir::Sw
         )
     }
 
@@ -285,19 +295,10 @@ struct SiblingInfo {
 
 pub(super) enum NodeDragMode {
     Undecided,
-    Nudge {
-        delta: Point,
-    },
-    Reorder {
-        target_index: usize,
-    },
-    Detach {
-        canvas: NodeId,
-        delta: Point,
-    },
-    CanvasMove {
-        delta: Point,
-    },
+    Nudge { delta: Point },
+    Reorder { target_index: usize },
+    Detach { canvas: NodeId, delta: Point },
+    CanvasMove { delta: Point },
 }
 
 #[derive(Clone)]
@@ -478,7 +479,11 @@ fn is_resizable_kind(kind: ElementKind) -> bool {
 fn is_text_editable_kind(kind: ElementKind) -> bool {
     matches!(
         kind,
-        ElementKind::Box | ElementKind::Text | ElementKind::Note | ElementKind::Th | ElementKind::Td
+        ElementKind::Box
+            | ElementKind::Text
+            | ElementKind::Note
+            | ElementKind::Th
+            | ElementKind::Td
     )
 }
 
@@ -555,13 +560,13 @@ impl ViewerState {
         }
         if next.is_empty() {
             for loc in &snapshot.locs {
-                if let Some(source) = self
-                    .scene
-                    .nodes()
-                    .filter_map(|node| node.source())
-                    .find(|source| {
-                        source.loc.file == loc.file && source.loc.start_byte == loc.start_byte
-                    })
+                if let Some(source) =
+                    self.scene
+                        .nodes()
+                        .filter_map(|node| node.source())
+                        .find(|source| {
+                            source.loc.file == loc.file && source.loc.start_byte == loc.start_byte
+                        })
                 {
                     next.insert(source.loc.clone());
                 }
@@ -799,10 +804,7 @@ impl ViewerState {
         let loc = self.selection.iter().next()?;
         self.scene
             .nodes()
-            .find(|node| {
-                node.source()
-                    .is_some_and(|source| &source.loc == loc)
-            })
+            .find(|node| node.source().is_some_and(|source| &source.loc == loc))
             .map(|node| node.id())
     }
 
@@ -841,7 +843,10 @@ impl ViewerState {
                 let Some(child_node) = self.scene.node(*child) else {
                     continue;
                 };
-                if matches!(child_node.kind(), ElementKind::Arrow | ElementKind::TextNode) {
+                if matches!(
+                    child_node.kind(),
+                    ElementKind::Arrow | ElementKind::TextNode
+                ) {
                     continue;
                 }
                 if let Some(entry) = self.layout.get(*child) {
@@ -851,9 +856,8 @@ impl ViewerState {
             for (index, pair) in rects.windows(2).enumerate() {
                 let (_, a) = pair[0];
                 let (_, b) = pair[1];
-                let horizontal = horizontal_mode.unwrap_or_else(|| {
-                    (b.x - a.x).abs() >= (b.y - a.y).abs()
-                });
+                let horizontal =
+                    horizontal_mode.unwrap_or_else(|| (b.x - a.x).abs() >= (b.y - a.y).abs());
                 let center = if horizontal {
                     Point::new(
                         (a.right() + b.x) * 0.5,
@@ -913,7 +917,13 @@ impl ViewerState {
                 ] {
                     let dist = point_distance(point, world);
                     if dist <= tol && best.as_ref().is_none_or(|(current, _)| dist < *current) {
-                        best = Some((dist, EditHandle::Arrow { arrow: selected, which }));
+                        best = Some((
+                            dist,
+                            EditHandle::Arrow {
+                                arrow: selected,
+                                which,
+                            },
+                        ));
                     }
                 }
             }
@@ -995,7 +1005,11 @@ impl ViewerState {
         })
     }
 
-    pub(super) fn update_resize(&mut self, state: &mut ResizeDragState, at_screen: [f32; 2]) -> bool {
+    pub(super) fn update_resize(
+        &mut self,
+        state: &mut ResizeDragState,
+        at_screen: [f32; 2],
+    ) -> bool {
         if !state.moved {
             let dx = at_screen[0] - state.start_screen[0];
             let dy = at_screen[1] - state.start_screen[1];
@@ -1023,26 +1037,36 @@ impl ViewerState {
             .then(|| round_tenth(state.orig_y.unwrap_or(0.0) + dy));
         let unchanged = (w - state.current_w).abs() < 1e-6
             && (h - state.current_h).abs() < 1e-6
-            && (next_x.is_none() || (next_x.unwrap() - state.current_x.unwrap_or(f64::NAN)).abs() < 1e-6)
-            && (next_y.is_none() || (next_y.unwrap() - state.current_y.unwrap_or(f64::NAN)).abs() < 1e-6);
+            && (next_x.is_none()
+                || (next_x.unwrap() - state.current_x.unwrap_or(f64::NAN)).abs() < 1e-6)
+            && (next_y.is_none()
+                || (next_y.unwrap() - state.current_y.unwrap_or(f64::NAN)).abs() < 1e-6);
         if unchanged {
             return false;
         }
         state.current_w = w;
         state.current_h = h;
         if state.dir.affects_width() {
-            let _ = self.scene.set_prop(state.node, PropName::W, PropValue::Number(w));
+            let _ = self
+                .scene
+                .set_prop(state.node, PropName::W, PropValue::Number(w));
         }
         if state.dir.affects_height() {
-            let _ = self.scene.set_prop(state.node, PropName::H, PropValue::Number(h));
+            let _ = self
+                .scene
+                .set_prop(state.node, PropName::H, PropValue::Number(h));
         }
         if let Some(x) = next_x {
             state.current_x = Some(x);
-            let _ = self.scene.set_prop(state.node, PropName::X, PropValue::Number(x));
+            let _ = self
+                .scene
+                .set_prop(state.node, PropName::X, PropValue::Number(x));
         }
         if let Some(y) = next_y {
             state.current_y = Some(y);
-            let _ = self.scene.set_prop(state.node, PropName::Y, PropValue::Number(y));
+            let _ = self
+                .scene
+                .set_prop(state.node, PropName::Y, PropValue::Number(y));
         }
         self.reflow_preview();
         true
@@ -1144,11 +1168,9 @@ impl ViewerState {
             return false;
         }
         state.current_gap = next;
-        let _ = self.scene.set_prop(
-            state.container,
-            PropName::Gap,
-            PropValue::Number(next),
-        );
+        let _ = self
+            .scene
+            .set_prop(state.container, PropName::Gap, PropValue::Number(next));
         self.reflow_preview();
         true
     }
@@ -1202,7 +1224,13 @@ impl ViewerState {
     }
 
     fn box_at_world(&self, world: Point) -> Option<(NodeId, String, Rect)> {
-        for id in self.scene.descendants(NodeId::ROOT).collect::<Vec<_>>().into_iter().rev() {
+        for id in self
+            .scene
+            .descendants(NodeId::ROOT)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+        {
             if id == NodeId::ROOT {
                 continue;
             }
@@ -1232,7 +1260,11 @@ impl ViewerState {
         None
     }
 
-    pub(super) fn update_arrow_drag(&mut self, state: &mut ArrowDragState, at_screen: [f32; 2]) -> bool {
+    pub(super) fn update_arrow_drag(
+        &mut self,
+        state: &mut ArrowDragState,
+        at_screen: [f32; 2],
+    ) -> bool {
         if !state.moved {
             let dx = at_screen[0] - state.start_screen[0];
             let dy = at_screen[1] - state.start_screen[1];
@@ -1330,11 +1362,9 @@ impl ViewerState {
                     };
                     let bend = round_tenth(bend_from_pointer(start, end, world));
                     state.bent = true;
-                    let _ = self.scene.set_prop(
-                        state.arrow,
-                        PropName::Bend,
-                        PropValue::Number(bend),
-                    );
+                    let _ =
+                        self.scene
+                            .set_prop(state.arrow, PropName::Bend, PropValue::Number(bend));
                     self.reflow_preview();
                     true
                 }
@@ -1400,8 +1430,14 @@ impl ViewerState {
                         .map(|entry| entry.content_rect)
                         .unwrap_or(Rect::new(0.0, 0.0, 0.0, 0.0));
                     let mut map = BTreeMap::new();
-                    map.insert("x".to_owned(), PropPatchValue::Number(round_tenth(x - origin.x)));
-                    map.insert("y".to_owned(), PropPatchValue::Number(round_tenth(y - origin.y)));
+                    map.insert(
+                        "x".to_owned(),
+                        PropPatchValue::Number(round_tenth(x - origin.x)),
+                    );
+                    map.insert(
+                        "y".to_owned(),
+                        PropPatchValue::Number(round_tenth(y - origin.y)),
+                    );
                     PropPatchValue::Object(map)
                 } else {
                     self.restore_after_failed_edit();
@@ -1450,7 +1486,9 @@ impl ViewerState {
         let node_ref = self.scene.node(node)?;
         let loc = node_ref.source().map(|source| source.loc.clone());
         let parent = self.scene.parent(node);
-        let parent_kind = parent.and_then(|parent| self.scene.node(parent)).map(|node| node.kind());
+        let parent_kind = parent
+            .and_then(|parent| self.scene.node(parent))
+            .map(|node| node.kind());
         let parent_is_layout = parent_kind.is_some_and(ElementKind::is_layout_container);
         if !parent_is_layout || self.node_has_pointer_drag_handlers(node) {
             return None;
@@ -1532,7 +1570,13 @@ impl ViewerState {
     }
 
     fn canvas_at_world(&self, world: Point) -> Option<(NodeId, Rect)> {
-        for id in self.scene.descendants(NodeId::ROOT).collect::<Vec<_>>().into_iter().rev() {
+        for id in self
+            .scene
+            .descendants(NodeId::ROOT)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+        {
             let Some(node) = self.scene.node(id) else {
                 continue;
             };
@@ -1576,11 +1620,7 @@ impl ViewerState {
         None
     }
 
-    fn reorder_target_for(
-        &self,
-        edit: &NodeDragEdit,
-        world: Point,
-    ) -> Option<(usize, Rect, bool)> {
+    fn reorder_target_for(&self, edit: &NodeDragEdit, world: Point) -> Option<(usize, Rect, bool)> {
         let parent_kind = edit.parent_kind?;
         match parent_kind {
             ElementKind::Row => self.reorder_target_1d(edit, world, true),
@@ -1622,8 +1662,7 @@ impl ViewerState {
                 rect.y + rect.h * 0.5
             };
             let pointer = if horizontal { world.x } else { world.y };
-            let passed = pointer > mid
-                || (pointer == mid && from_index < sibling.element_index);
+            let passed = pointer > mid || (pointer == mid && from_index < sibling.element_index);
             if passed {
                 pos += 1;
             }
@@ -1761,8 +1800,8 @@ impl ViewerState {
         let thickness = (4.0 / f64::from(self.camera.scale().max(0.15))).max(2.0);
         let slot_rect = if pos < ordered.len() {
             let rect = ordered[pos].rect.unwrap();
-            let same_row = pos > 0
-                && (center_y(ordered[pos - 1]) - center_y(ordered[pos])).abs() <= row_tol;
+            let same_row =
+                pos > 0 && (center_y(ordered[pos - 1]) - center_y(ordered[pos])).abs() <= row_tol;
             if same_row {
                 Rect::new(rect.x - thickness, rect.y, thickness, rect.h)
             } else {
@@ -1775,7 +1814,11 @@ impl ViewerState {
         Some((target_index, slot_rect, true))
     }
 
-    pub(super) fn update_node_drag(&mut self, edit: &mut NodeDragEdit, at_screen: [f32; 2]) -> bool {
+    pub(super) fn update_node_drag(
+        &mut self,
+        edit: &mut NodeDragEdit,
+        at_screen: [f32; 2],
+    ) -> bool {
         let dx_screen = at_screen[0] - edit.start_screen[0];
         let dy_screen = at_screen[1] - edit.start_screen[1];
         if (dx_screen * dx_screen + dy_screen * dy_screen).sqrt() <= DRAG_SLOP_PX {
@@ -1788,10 +1831,7 @@ impl ViewerState {
 
         let detach_candidate = if parent_is_layout
             && parent_kind != Some(ElementKind::Canvas)
-            && (edit.alt_held
-                || edit
-                    .parent_rect
-                    .is_none_or(|rect| !rect.contains(world)))
+            && (edit.alt_held || edit.parent_rect.is_none_or(|rect| !rect.contains(world)))
         {
             self.detach_canvas_for(edit, world)
         } else {
@@ -1890,14 +1930,18 @@ impl ViewerState {
                     ops.push(PatchOp::SetLiteralProp {
                         target: loc.clone(),
                         name: "dx".to_owned(),
-                        value: PropPatchValue::Number(round_tenth(edit.orig_dx.unwrap_or(0.0) + dx)),
+                        value: PropPatchValue::Number(round_tenth(
+                            edit.orig_dx.unwrap_or(0.0) + dx,
+                        )),
                     });
                 }
                 if dy.abs() > 1e-6 {
                     ops.push(PatchOp::SetLiteralProp {
                         target: loc.clone(),
                         name: "dy".to_owned(),
-                        value: PropPatchValue::Number(round_tenth(edit.orig_dy.unwrap_or(0.0) + dy)),
+                        value: PropPatchValue::Number(round_tenth(
+                            edit.orig_dy.unwrap_or(0.0) + dy,
+                        )),
                     });
                 }
                 if ops.is_empty() {
@@ -1907,7 +1951,9 @@ impl ViewerState {
                 self.apply_ops(ops, tx);
             }
             NodeDragMode::Reorder { target_index } => {
-                let (Some(container), Some(from_index)) = (edit.parent_loc.clone(), edit.from_index) else {
+                let (Some(container), Some(from_index)) =
+                    (edit.parent_loc.clone(), edit.from_index)
+                else {
                     self.restore_after_failed_edit();
                     return;
                 };
@@ -2005,7 +2051,8 @@ impl ViewerState {
             if let Some(label) = node_ref.prop(&PropName::Label).and_then(PropValue::as_str) {
                 text = label.to_owned();
                 prop = Some("label".to_owned());
-            } else if let Some(title) = node_ref.prop(&PropName::Title).and_then(PropValue::as_str) {
+            } else if let Some(title) = node_ref.prop(&PropName::Title).and_then(PropValue::as_str)
+            {
                 text = title.to_owned();
                 prop = Some("title".to_owned());
             }
@@ -2225,15 +2272,8 @@ impl ViewerState {
     }
 }
 
-fn overlay_handle_el(
-    key: String,
-    center: Point,
-    size: f64,
-    fill: Color,
-    border: Color,
-) -> El {
-    el()
-        .key(key)
+fn overlay_handle_el(key: String, center: Point, size: f64, fill: Color, border: Color) -> El {
+    el().key(key)
         .absolute(
             (center.x - size * 0.5) as f32,
             (center.y - size * 0.5) as f32,
@@ -2244,10 +2284,7 @@ fn overlay_handle_el(
         .border(1.0, border)
 }
 
-pub(super) fn render_world_overlays(
-    s: &ViewerState,
-    tokens: &'static ThemeTokens,
-) -> Vec<El> {
+pub(super) fn render_world_overlays(s: &ViewerState, tokens: &'static ThemeTokens) -> Vec<El> {
     let mut out = Vec::new();
     let scale = f64::from(s.camera.scale().max(0.15));
     let size = (HANDLE_SCREEN_PX / scale).max(3.0);
@@ -2306,8 +2343,7 @@ pub(super) fn render_world_overlays(
             DragOverlay::DropSlot { rect, horizontal } => {
                 let _ = horizontal;
                 out.push(
-                    el()
-                        .key("drop-slot")
+                    el().key("drop-slot")
                         .absolute(rect.x as f32, rect.y as f32)
                         .size(rect.w.max(1.0) as f32, rect.h.max(1.0) as f32)
                         .radius(2.0)
@@ -2317,8 +2353,7 @@ pub(super) fn render_world_overlays(
             }
             DragOverlay::DetachTarget { rect } => {
                 out.push(
-                    el()
-                        .key("detach-target")
+                    el().key("detach-target")
                         .absolute(rect.x as f32, rect.y as f32)
                         .size(rect.w.max(0.0) as f32, rect.h.max(0.0) as f32)
                         .radius(4.0)
@@ -2328,8 +2363,7 @@ pub(super) fn render_world_overlays(
             }
             DragOverlay::ArrowSnap { rect } => {
                 out.push(
-                    el()
-                        .key("arrow-snap")
+                    el().key("arrow-snap")
                         .absolute(rect.x as f32, rect.y as f32)
                         .size(rect.w.max(0.0) as f32, rect.h.max(0.0) as f32)
                         .radius(4.0)
@@ -2369,17 +2403,19 @@ pub(super) fn render_world_overlays(
                 s.inline_edit.as_mut().map(|editor| &mut editor.text_edit)
             })
             .on_submit(|s: &mut ViewerState, tx: &mut Tx| s.commit_inline_edit(tx))
-            .on_input_key(|s: &mut ViewerState, event: &KeyEvent, tx: &mut Tx| match event.key {
-                Key::Enter => {
-                    s.commit_inline_edit(tx);
-                    true
-                }
-                Key::Escape => {
-                    s.cancel_inline_edit(tx);
-                    true
-                }
-                _ => false,
-            });
+            .on_input_key(
+                |s: &mut ViewerState, event: &KeyEvent, tx: &mut Tx| match event.key {
+                    Key::Enter => {
+                        s.commit_inline_edit(tx);
+                        true
+                    }
+                    Key::Escape => {
+                        s.cancel_inline_edit(tx);
+                        true
+                    }
+                    _ => false,
+                },
+            );
         out.push(input);
     }
 
@@ -2400,8 +2436,7 @@ pub(super) fn render_toast_timer(s: &ViewerState) -> El {
     } else {
         Anim::INSTANT
     };
-    el()
-        .key("toast-timer")
+    el().key("toast-timer")
         .absolute(0.0, 0.0)
         .size(0.5, 0.5)
         .opacity(opacity)
@@ -2418,8 +2453,7 @@ pub(super) fn render_toast(s: &ViewerState, tokens: &'static ThemeTokens) -> Opt
     let toast = s.toast.as_ref()?;
     let yellow = tokens.palette.yellow;
     Some(
-        el()
-            .key("toast")
+        el().key("toast")
             .absolute(12.0, 92.0)
             .px(12.0)
             .py(8.0)
@@ -2435,4 +2469,3 @@ pub(super) fn render_toast(s: &ViewerState, tokens: &'static ThemeTokens) -> Opt
             ),
     )
 }
-

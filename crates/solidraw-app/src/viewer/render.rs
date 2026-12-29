@@ -16,19 +16,19 @@ use resvg::{
     usvg,
 };
 use rune::{
-    Color, El, Family, LineCap, Path as RunePath, Pixels, Shape, SurfaceFit, TextStyle,
-    canvas, el, text,
+    Color, El, Family, LineCap, Path as RunePath, Pixels, Shape, SurfaceFit, TextStyle, canvas, el,
+    text,
 };
 use solidraw_core::{
-    ArrowHead, ColorRole, ElementKind, FontFamily, Node, NodeId, PropName, PropValue, Rect,
-    Rgba, SceneGraph, SourceLoc, Theme,
+    ArrowHead, ColorRole, ElementKind, FontFamily, Node, NodeId, PropName, PropValue, Rect, Rgba,
+    SceneGraph, SourceLoc, Theme,
 };
 use solidraw_layout::{
     ComputedLayout, LaidOutLine, LayoutResult, LineRole, ResolvedShape, RoutedArrow,
 };
 
-use crate::viewer::hit::ARROW_HIT_TOLERANCE_PX;
 use crate::viewer::ViewerState;
+use crate::viewer::hit::ARROW_HIT_TOLERANCE_PX;
 
 pub type AssetCache = RefCell<HashMap<String, Option<Pixels>>>;
 
@@ -126,21 +126,10 @@ fn palette_fill_as_stroke(theme: Theme, node: &Node) -> Option<Rgba> {
     theme.tokens().palette.get(&name).map(|swatch| swatch.solid)
 }
 
-fn cell_text_color(
-    graph: &SceneGraph,
-    theme: Theme,
-    node: &Node,
-    header: bool,
-) -> Rgba {
+fn cell_text_color(graph: &SceneGraph, theme: Theme, node: &Node, header: bool) -> Rgba {
     prop_color(theme, node, &PropName::Color, ColorRole::Text)
         .or_else(|| {
-            table_ancestor_color(
-                graph,
-                theme,
-                node.id(),
-                &PropName::Color,
-                ColorRole::Text,
-            )
+            table_ancestor_color(graph, theme, node.id(), &PropName::Color, ColorRole::Text)
         })
         .unwrap_or(if header {
             theme.tokens().palette.blue.text
@@ -217,8 +206,7 @@ impl<'a> Builder<'a> {
             match child_node.kind() {
                 ElementKind::Arrow => continue,
                 ElementKind::Note
-                    if defer_anchored_notes
-                        && child_node.prop(&PropName::Anchor).is_some() =>
+                    if defer_anchored_notes && child_node.prop(&PropName::Anchor).is_some() =>
                 {
                     let mut deferred = Vec::new();
                     self.render_node(*child, [0.0, 0.0], &mut deferred);
@@ -234,7 +222,10 @@ impl<'a> Builder<'a> {
             return;
         };
         let kind = node.kind();
-        if matches!(kind, ElementKind::Root | ElementKind::TextNode | ElementKind::Arrow) {
+        if matches!(
+            kind,
+            ElementKind::Root | ElementKind::TextNode | ElementKind::Arrow
+        ) {
             return;
         }
         let Some(entry) = self.layout.get(id).cloned() else {
@@ -312,17 +303,17 @@ impl<'a> Builder<'a> {
                 let tokens = self.tokens();
                 let fill = prop_color(self.theme, &node, &PropName::Fill, ColorRole::Fill)
                     .unwrap_or(tokens.surface);
-                let stroke_rgba = prop_color(self.theme, &node, &PropName::Stroke, ColorRole::Stroke)
-                    .or_else(|| palette_fill_as_stroke(self.theme, &node))
-                    .unwrap_or(tokens.border);
+                let stroke_rgba =
+                    prop_color(self.theme, &node, &PropName::Stroke, ColorRole::Stroke)
+                        .or_else(|| palette_fill_as_stroke(self.theme, &node))
+                        .unwrap_or(tokens.border);
                 body_color = prop_color(self.theme, &node, &PropName::Color, ColorRole::Text)
                     .unwrap_or(tokens.text);
                 title_color = body_color;
                 stroke = stroke_rgba;
                 stroke_width = 1.5;
                 if (fill.a != 0 || stroke.a != 0)
-                    && let Some(bg) =
-                        shape_element(&shape, w, h, Some(fill), None, 0.0, false)
+                    && let Some(bg) = shape_element(&shape, w, h, Some(fill), None, 0.0, false)
                 {
                     container = container.child(bg);
                 }
@@ -331,8 +322,9 @@ impl<'a> Builder<'a> {
                 let tokens = self.tokens();
                 let fill = prop_color(self.theme, &node, &PropName::Fill, ColorRole::Fill)
                     .unwrap_or(tokens.surface);
-                let stroke_rgba = prop_color(self.theme, &node, &PropName::Stroke, ColorRole::Stroke)
-                    .unwrap_or(tokens.border);
+                let stroke_rgba =
+                    prop_color(self.theme, &node, &PropName::Stroke, ColorRole::Stroke)
+                        .unwrap_or(tokens.border);
                 let radius = visual_radius(&node, &entry, 8.0);
                 body_color = prop_color(self.theme, &node, &PropName::Color, ColorRole::Text)
                     .unwrap_or(tokens.text);
@@ -362,8 +354,9 @@ impl<'a> Builder<'a> {
                 let palette = tokens.palette.yellow;
                 let fill = prop_color(self.theme, &node, &PropName::Fill, ColorRole::Fill)
                     .unwrap_or(palette.soft);
-                let stroke_rgba = prop_color(self.theme, &node, &PropName::Stroke, ColorRole::Stroke)
-                    .unwrap_or(palette.solid);
+                let stroke_rgba =
+                    prop_color(self.theme, &node, &PropName::Stroke, ColorRole::Stroke)
+                        .unwrap_or(palette.solid);
                 let radius = visual_radius(&node, &entry, 6.0);
                 let authored = prop_color(self.theme, &node, &PropName::Color, ColorRole::Text);
                 body_color = authored.unwrap_or(palette.text);
@@ -378,8 +371,9 @@ impl<'a> Builder<'a> {
                 let tokens = self.tokens();
                 let fill = prop_color(self.theme, &node, &PropName::Fill, ColorRole::Fill)
                     .unwrap_or(tokens.surface);
-                let stroke_rgba = prop_color(self.theme, &node, &PropName::Stroke, ColorRole::Stroke)
-                    .unwrap_or(tokens.border);
+                let stroke_rgba =
+                    prop_color(self.theme, &node, &PropName::Stroke, ColorRole::Stroke)
+                        .unwrap_or(tokens.border);
                 let radius = visual_radius(&node, &entry, 6.0);
                 body_color = prop_color(self.theme, &node, &PropName::Color, ColorRole::Text)
                     .unwrap_or(tokens.text);
@@ -405,17 +399,18 @@ impl<'a> Builder<'a> {
                 let header = is_header_cell(self.graph, id);
                 let fill = prop_color(self.theme, &node, &PropName::Fill, ColorRole::Fill)
                     .or_else(|| header.then_some(tokens.palette.blue.soft));
-                let stroke_rgba = prop_color(self.theme, &node, &PropName::Stroke, ColorRole::Stroke)
-                    .or_else(|| {
-                        table_ancestor_color(
-                            self.graph,
-                            self.theme,
-                            id,
-                            &PropName::Stroke,
-                            ColorRole::Stroke,
-                        )
-                    })
-                    .unwrap_or(tokens.border);
+                let stroke_rgba =
+                    prop_color(self.theme, &node, &PropName::Stroke, ColorRole::Stroke)
+                        .or_else(|| {
+                            table_ancestor_color(
+                                self.graph,
+                                self.theme,
+                                id,
+                                &PropName::Stroke,
+                                ColorRole::Stroke,
+                            )
+                        })
+                        .unwrap_or(tokens.border);
                 body_color = cell_text_color(self.graph, self.theme, &node, header);
                 title_color = body_color;
                 stroke = stroke_rgba;
@@ -457,35 +452,23 @@ impl<'a> Builder<'a> {
             _ => {
                 let tokens = self.tokens();
                 let fill = prop_color(self.theme, &node, &PropName::Fill, ColorRole::Fill);
-                let stroke_rgba = prop_color(self.theme, &node, &PropName::Stroke, ColorRole::Stroke);
+                let stroke_rgba =
+                    prop_color(self.theme, &node, &PropName::Stroke, ColorRole::Stroke);
                 body_color = prop_color(self.theme, &node, &PropName::Color, ColorRole::Text)
                     .unwrap_or(tokens.text);
                 title_color = body_color;
                 stroke = stroke_rgba.unwrap_or(Rgba::rgba(0, 0, 0, 0));
                 stroke_width = 1.5;
                 if (fill.is_some() || stroke_rgba.is_some())
-                    && let Some(bg) = shape_element(
-                        &shape,
-                        w,
-                        h,
-                        fill,
-                        stroke_rgba,
-                        stroke_width,
-                        false,
-                    )
+                    && let Some(bg) =
+                        shape_element(&shape, w, h, fill, stroke_rgba, stroke_width, false)
                 {
                     container = container.child(bg);
                 }
             }
         }
 
-        let lines = self.line_els(
-            id,
-            &entry.text_lines,
-            rect,
-            body_color,
-            title_color,
-        );
+        let lines = self.line_els(id, &entry.text_lines, rect, body_color, title_color);
         container = container.children(lines);
 
         let mut child_els = Vec::new();
@@ -506,7 +489,10 @@ impl<'a> Builder<'a> {
                         container = container.child(border);
                     }
                 }
-                ElementKind::Frame | ElementKind::Note | ElementKind::Table | ElementKind::Th
+                ElementKind::Frame
+                | ElementKind::Note
+                | ElementKind::Table
+                | ElementKind::Th
                 | ElementKind::Td => {
                     let radius = match kind {
                         ElementKind::Frame => visual_radius(&node, &entry, 8.0),
@@ -536,13 +522,7 @@ impl<'a> Builder<'a> {
 
         if selected {
             let radius = shape_radius(&shape);
-            container = container.child(rect_border(
-                w,
-                h,
-                radius,
-                self.tokens().selection,
-                2.0,
-            ));
+            container = container.child(rect_border(w, h, radius, self.tokens().selection, 2.0));
         }
 
         out.push(container);
@@ -621,14 +601,8 @@ impl<'a> Builder<'a> {
         let pixels = match cached {
             Some(value) => value,
             None => {
-                let built = build_asset_pixels(
-                    node,
-                    rect,
-                    &content,
-                    &src,
-                    &text_content,
-                    self.theme,
-                );
+                let built =
+                    build_asset_pixels(node, rect, &content, &src, &text_content, self.theme);
                 self.assets.borrow_mut().insert(key, built.clone());
                 built
             }
@@ -644,8 +618,20 @@ impl<'a> Builder<'a> {
         let tokens = self.tokens();
         let shape = Shape::new()
             .rounded_rect([0.0, 0.0, w as f32, h as f32], 2.0, rune_color(tokens.grid))
-            .line([0.0, 0.0], [w as f32, h as f32], 1.0, LineCap::Butt, rune_color(tokens.border))
-            .line([w as f32, 0.0], [0.0, h as f32], 1.0, LineCap::Butt, rune_color(tokens.border));
+            .line(
+                [0.0, 0.0],
+                [w as f32, h as f32],
+                1.0,
+                LineCap::Butt,
+                rune_color(tokens.border),
+            )
+            .line(
+                [w as f32, 0.0],
+                [0.0, h as f32],
+                1.0,
+                LineCap::Butt,
+                rune_color(tokens.border),
+            );
         canvas(shape)
             .key(format!("placeholder-{}", id.raw()))
             .absolute(0.0, 0.0)
@@ -691,14 +677,7 @@ impl<'a> Builder<'a> {
         if let Some(end) = path_end_point(&arrow.path)
             && arrow.end_head != ArrowHead::None
         {
-            shape = append_head(
-                shape,
-                end,
-                end_dir,
-                arrow.end_head,
-                stroke,
-                offset,
-            );
+            shape = append_head(shape, end, end_dir, arrow.end_head, stroke, offset);
         }
         Some(
             canvas(shape)
@@ -757,16 +736,14 @@ fn shape_radius(shape: &ResolvedShape) -> f32 {
 }
 
 fn rect_fill(w: f32, h: f32, radius: f32, color: Rgba) -> El {
-    el()
-        .absolute(0.0, 0.0)
+    el().absolute(0.0, 0.0)
         .size(w.max(0.0), h.max(0.0))
         .radius(radius.max(0.0))
         .fill(rune_color(color))
 }
 
 fn rect_border(w: f32, h: f32, radius: f32, color: Rgba, width: f32) -> El {
-    el()
-        .absolute(0.0, 0.0)
+    el().absolute(0.0, 0.0)
         .size(w.max(0.0), h.max(0.0))
         .radius(radius.max(0.0))
         .border(width.max(0.0), rune_color(color))
@@ -791,7 +768,13 @@ fn shape_element(
                 if stroke.a == 0 {
                     return None;
                 }
-                Some(rect_border(w, h, *radius as f32, stroke, stroke_width as f32))
+                Some(rect_border(
+                    w,
+                    h,
+                    *radius as f32,
+                    stroke,
+                    stroke_width as f32,
+                ))
             } else {
                 let fill = fill?;
                 let mut e = el()
@@ -833,17 +816,17 @@ fn shape_element(
                     w,
                     h,
                     stroke,
-                    if border_only { 2.0 } else { stroke_width as f32 },
+                    if border_only {
+                        2.0
+                    } else {
+                        stroke_width as f32
+                    },
                 );
             }
             if canvas_shape.is_empty() {
                 return None;
             }
-            Some(
-                canvas(canvas_shape)
-                    .absolute(0.0, 0.0)
-                    .size(w, h),
-            )
+            Some(canvas(canvas_shape).absolute(0.0, 0.0).size(w, h))
         }
     }
 }
@@ -854,9 +837,7 @@ fn shape_svg_path(shape: &ResolvedShape, w: f32, h: f32) -> Option<String> {
         ResolvedShape::Diamond => {
             let cx = w * 0.5;
             let cy = h * 0.5;
-            Some(format!(
-                "M {cx} 0 L {w} {cy} L {cx} {h} L 0 {cy} Z"
-            ))
+            Some(format!("M {cx} 0 L {w} {cy} L {cx} {h} L 0 {cy} Z"))
         }
         ResolvedShape::Cylinder { cap_height } => {
             let cap = (*cap_height as f32).max(0.0).min(h * 0.5).min(w * 0.5);
@@ -878,9 +859,7 @@ fn ellipse_path(w: f32, h: f32) -> String {
     let cy = h * 0.5;
     let rx = w * 0.5;
     let ry = h * 0.5;
-    format!(
-        "M 0 {cy} A {rx} {ry} 0 1 0 {w} {cy} A {rx} {ry} 0 1 0 0 {cy} Z"
-    )
+    format!("M 0 {cy} A {rx} {ry} 0 1 0 {w} {cy} A {rx} {ry} 0 1 0 0 {cy} Z")
 }
 
 fn append_shape_fill(
@@ -1003,9 +982,7 @@ fn append_head(
     let back = solidraw_core::Point::new(tip.x - dir.x * length, tip.y - dir.y * length);
     let left = solidraw_core::Point::new(back.x + perp.x * half, back.y + perp.y * half);
     let right = solidraw_core::Point::new(back.x - perp.x * half, back.y - perp.y * half);
-    let local = |p: solidraw_core::Point| {
-        [(p.x - offset.x) as f32, (p.y - offset.y) as f32]
-    };
+    let local = |p: solidraw_core::Point| [(p.x - offset.x) as f32, (p.y - offset.y) as f32];
     let color = rune_color(color);
     match head {
         ArrowHead::None => {}
@@ -1117,9 +1094,15 @@ fn image_wrapper_svg(href: &str, w: f64, h: f64) -> String {
 
 fn is_safe_data_image(value: &str) -> bool {
     let lower = value.trim_start().to_ascii_lowercase();
-    ["data:image/png", "data:image/jpeg", "data:image/jpg", "data:image/gif", "data:image/webp"]
-        .iter()
-        .any(|prefix| lower.starts_with(prefix))
+    [
+        "data:image/png",
+        "data:image/jpeg",
+        "data:image/jpg",
+        "data:image/gif",
+        "data:image/webp",
+    ]
+    .iter()
+    .any(|prefix| lower.starts_with(prefix))
 }
 
 fn sniff_image_mime(bytes: &[u8]) -> Option<&'static str> {
@@ -1214,11 +1197,13 @@ fn build_asset_pixels(
                 if is_safe_data_image(src) {
                     document = Some(image_wrapper_svg(src, w, h));
                 }
-            } else if !src.starts_with("http://") && !src.starts_with("https://")
+            } else if !src.starts_with("http://")
+                && !src.starts_with("https://")
                 && let Some(path) = resolve_asset_path(node, src)
             {
                 if let Some(text) = read_asset_text(&path)
-                    && (text.trim_start().starts_with('<') || path.extension().is_some_and(|e| e == "svg"))
+                    && (text.trim_start().starts_with('<')
+                        || path.extension().is_some_and(|e| e == "svg"))
                 {
                     document = svg_document(&text, w, h);
                 } else if let Some((mime, bytes)) = read_image_asset(&path) {
@@ -1296,14 +1281,7 @@ fn rasterize_svg(document: &str, target_px: u32) -> Option<Pixels> {
 
 /// Render the scene's world-space elements (without viewport/chrome).
 pub fn render_world(s: &ViewerState, graph: &SceneGraph) -> Vec<El> {
-    Builder::new(
-        graph,
-        &s.layout,
-        s.theme,
-        &s.selection,
-        &s.assets,
-    )
-    .render_scene()
+    Builder::new(graph, &s.layout, s.theme, &s.selection, &s.assets).render_scene()
 }
 
 pub fn arrow_tolerance_world(s: &ViewerState) -> f64 {

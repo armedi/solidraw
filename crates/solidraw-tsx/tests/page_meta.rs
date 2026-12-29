@@ -8,7 +8,11 @@ fn reads_static_page_names() {
         Some("Overview".to_owned())
     );
     assert_eq!(
-        page_name("export const name = 'Architecture' as const;\n", "pages/a.tsx").unwrap(),
+        page_name(
+            "export const name = 'Architecture' as const;\n",
+            "pages/a.tsx"
+        )
+        .unwrap(),
         Some("Architecture".to_owned())
     );
     assert_eq!(
@@ -20,7 +24,11 @@ fn reads_static_page_names() {
         Some("Flow".to_owned())
     );
     assert_eq!(
-        page_name("export default function Page() { return null; }\n", "pages/c.tsx").unwrap(),
+        page_name(
+            "export default function Page() { return null; }\n",
+            "pages/c.tsx"
+        )
+        .unwrap(),
         None
     );
     assert_eq!(
@@ -49,8 +57,11 @@ export default {
         })
     );
     assert_eq!(
-        pages_meta("export default { order: [`one`, \"two\"] } as const;", "pages/_meta.ts")
-            .unwrap(),
+        pages_meta(
+            "export default { order: [`one`, \"two\"] } as const;",
+            "pages/_meta.ts"
+        )
+        .unwrap(),
         Some(PagesMeta {
             order: Some(vec!["one".to_owned(), "two".to_owned()])
         })
@@ -64,7 +75,11 @@ export default {
         None
     );
     assert_eq!(
-        pages_meta("export default { order: [\"a\", dynamic] };", "pages/_meta.ts").unwrap(),
+        pages_meta(
+            "export default { order: [\"a\", dynamic] };",
+            "pages/_meta.ts"
+        )
+        .unwrap(),
         None
     );
     assert_eq!(

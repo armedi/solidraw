@@ -28,8 +28,8 @@ impl Fixture {
             r#"{"name":"viewer-fixture","private":true,"type":"module"}"#,
         )
         .unwrap();
-        let vendor = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../solidraw-js/tests/fixtures/vendor");
+        let vendor =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../solidraw-js/tests/fixtures/vendor");
         copy_dir(&vendor, &root.join("node_modules"));
         Self { root }
     }
@@ -225,7 +225,11 @@ fn renders_real_solidjs_flow_and_row_at_three_zooms_with_cpu_painter() {
         center_view_camera(&mut rt, zoom);
         let captured = capture_png(&mut rt, &mut painter, 1024, 768);
         let (w, h) = png_dimensions(&captured.png);
-        assert_eq!((w, h), (captured.width, captured.height), "{label}: PNG size");
+        assert_eq!(
+            (w, h),
+            (captured.width, captured.height),
+            "{label}: PNG size"
+        );
         assert!(
             captured.non_background > 500,
             "{label}: expected a non-blank PNG, got {} non-background pixels",
@@ -263,12 +267,10 @@ fn hit_tests_boxes_and_bezier_arrows_at_transformed_coordinates() {
         let arrow = state.layout().arrow(edge).unwrap();
         let first = arrow.path.segments.first().copied().unwrap();
         match first {
-            solidraw_core::PathSegment::Line { to } => {
-                solidraw_core::Point::new(
-                    (arrow.path.start.x + to.x) * 0.5,
-                    (arrow.path.start.y + to.y) * 0.5,
-                )
-            }
+            solidraw_core::PathSegment::Line { to } => solidraw_core::Point::new(
+                (arrow.path.start.x + to.x) * 0.5,
+                (arrow.path.start.y + to.y) * 0.5,
+            ),
             solidraw_core::PathSegment::Cubic { c1, c2, to } => {
                 solidraw_core::CubicBezier::new(arrow.path.start, c1, c2, to).point_at(0.5)
             }
@@ -289,10 +291,9 @@ fn hit_tests_boxes_and_bezier_arrows_at_transformed_coordinates() {
             "box hit at zoom {zoom}"
         );
 
-        let arrow_screen = state.camera().world_to_screen([
-            arrow_point.x as f32,
-            arrow_point.y as f32,
-        ]);
+        let arrow_screen = state
+            .camera()
+            .world_to_screen([arrow_point.x as f32, arrow_point.y as f32]);
         assert_eq!(
             state.hit_test_screen(arrow_screen),
             Some(edge),
@@ -311,12 +312,7 @@ fn clicking_reactive_onclick_node_updates_scene_and_rendered_png() {
     assert!(before.non_background > 500);
 
     let a = rt.state.node_by_public_id("a").unwrap();
-    let rect = rt
-        .state
-        .layout()
-        .get(a)
-        .expect("box a layout")
-        .rect;
+    let rect = rt.state.layout().get(a).expect("box a layout").rect;
     let world = [
         rect.x as f32 + rect.w as f32 * 0.5,
         rect.y as f32 + rect.h as f32 * 0.5,
@@ -333,9 +329,15 @@ fn clicking_reactive_onclick_node_updates_scene_and_rendered_png() {
         let id = scene.node_by_id("status").expect("status node");
         scene.text_content(id)
     };
-    assert_eq!(status, "Status: After 1", "reactive onClick updated the scene");
+    assert_eq!(
+        status, "Status: After 1",
+        "reactive onClick updated the scene"
+    );
     assert!(
-        rt.state.selected().iter().any(|loc| loc.file.ends_with("scene.tsx")),
+        rt.state
+            .selected()
+            .iter()
+            .any(|loc| loc.file.ends_with("scene.tsx")),
         "clicked box should be selected by SourceLoc"
     );
     let elements = rt.elements();
@@ -349,7 +351,10 @@ fn clicking_reactive_onclick_node_updates_scene_and_rendered_png() {
 
     let after = capture_png(&mut rt, &mut painter, 1024, 768);
     assert!(after.non_background > 500);
-    assert_ne!(before.png, after.png, "rendered PNG must reflect the new scene");
+    assert_ne!(
+        before.png, after.png,
+        "rendered PNG must reflect the new scene"
+    );
 }
 
 #[test]
@@ -363,20 +368,19 @@ fn reload_from_disk_preserves_camera_and_recovers_from_errors() {
     // Select box a so selection persistence can be checked as well.
     let a = rt.state.node_by_public_id("a").unwrap();
     let rect = rt.state.layout().get(a).unwrap().rect;
-    let center = rt
-        .state
-        .camera()
-        .world_to_screen([
-            rect.x as f32 + rect.w as f32 * 0.5,
-            rect.y as f32 + rect.h as f32 * 0.5,
-        ]);
+    let center = rt.state.camera().world_to_screen([
+        rect.x as f32 + rect.w as f32 * 0.5,
+        rect.y as f32 + rect.h as f32 * 0.5,
+    ]);
     rt.pointer_down(center[0], center[1]);
     rt.pointer_up(center[0], center[1]);
     settle(&mut rt, 4);
     let selected_before = rt.state.selected().clone();
     assert!(!selected_before.is_empty());
 
-    let updated = SCENE.replace("Frame body", "Frame body v2").replace("Remember to save", "Saved");
+    let updated = SCENE
+        .replace("Frame body", "Frame body v2")
+        .replace("Remember to save", "Saved");
     fixture.write("scene.tsx", &updated);
     assert!(rt.state.reload_from_disk(), "reload should report a change");
     rt.invalidate();
@@ -392,7 +396,11 @@ fn reload_from_disk_preserves_camera_and_recovers_from_errors() {
         camera_before,
         "live reload preserves camera pan/zoom"
     );
-    assert_eq!(rt.state.selected(), &selected_before, "selection survives reload");
+    assert_eq!(
+        rt.state.selected(),
+        &selected_before,
+        "selection survives reload"
+    );
     assert_eq!(rt.state.error(), None);
 
     let mut painter = CpuPainter::new(2);
@@ -406,11 +414,17 @@ fn reload_from_disk_preserves_camera_and_recovers_from_errors() {
     }));
 
     // A broken TSX file keeps the last good frame and camera but raises the banner error.
-    fixture.write("scene.tsx", "export default function Scene() { const = ; }\n");
+    fixture.write(
+        "scene.tsx",
+        "export default function Scene() { const = ; }\n",
+    );
     assert!(rt.state.reload_from_disk());
     rt.invalidate();
     rt.frame(1.0 / 60.0);
-    assert!(rt.state.error().is_some(), "broken scene should surface an error");
+    assert!(
+        rt.state.error().is_some(),
+        "broken scene should surface an error"
+    );
     assert_eq!(
         (rt.state.camera().scale(), rt.state.camera().pan()),
         camera_before
@@ -423,7 +437,11 @@ fn reload_from_disk_preserves_camera_and_recovers_from_errors() {
     assert_eq!(still_last_good, "Frame body v2");
     let error_frame = capture_png(&mut rt, &mut painter, 1024, 768);
     assert!(error_frame.non_background > 500);
-    assert!(rt.elements().iter().any(|element| element.key.as_deref() == Some("error-banner")));
+    assert!(
+        rt.elements()
+            .iter()
+            .any(|element| element.key.as_deref() == Some("error-banner"))
+    );
 
     // Fixing the file clears the banner and applies the new source.
     let fixed = SCENE.replace("Frame body", "Frame body v3");
@@ -456,7 +474,10 @@ fn page_tabs_switch_pages_in_a_project() {
         r#"export default function Page() { return <row id="two"><text id="label">Second page</text></row>; }"#,
     );
     let state = ViewerState::from_path(fixture.path(), None).expect("open project pages");
-    assert_eq!(state.page_slugs(), vec!["index".to_owned(), "second".to_owned()]);
+    assert_eq!(
+        state.page_slugs(),
+        vec!["index".to_owned(), "second".to_owned()]
+    );
     assert_eq!(state.active_page(), 0);
     let mut rt = Runtime::new(state, view, (1024.0, 768.0), Env::new(false, 1.0));
     attach_text(&mut rt.text.atlas);
@@ -513,9 +534,20 @@ fn renders_all_v2_primitives_including_svg_and_image() {
     let fixture = Fixture::new("primitives");
     fixture.write("scene.tsx", ALL_PRIMITIVES_SCENE);
     let state = ViewerState::from_path(&fixture.entry(), None).expect("open primitives scene");
-    assert_eq!(state.error(), None, "all-primitives scene should load: {:?}", state.error());
-    for id in ["rect", "pill", "ellipse", "diamond", "cylinder", "text", "frame", "note", "table", "svg", "image", "arrow"] {
-        assert!(state.node_by_public_id(id).is_some(), "missing primitive {id}");
+    assert_eq!(
+        state.error(),
+        None,
+        "all-primitives scene should load: {:?}",
+        state.error()
+    );
+    for id in [
+        "rect", "pill", "ellipse", "diamond", "cylinder", "text", "frame", "note", "table", "svg",
+        "image", "arrow",
+    ] {
+        assert!(
+            state.node_by_public_id(id).is_some(),
+            "missing primitive {id}"
+        );
     }
     let mut rt = Runtime::new(state, view, (1024.0, 768.0), Env::new(false, 1.0));
     attach_text(&mut rt.text.atlas);
@@ -523,7 +555,10 @@ fn renders_all_v2_primitives_including_svg_and_image() {
     center_view_camera(&mut rt, 1.0);
     let mut painter = CpuPainter::new(2);
     let captured = capture_png(&mut rt, &mut painter, 1024, 768);
-    assert!(captured.non_background > 500, "all primitives render non-blank");
+    assert!(
+        captured.non_background > 500,
+        "all primitives render non-blank"
+    );
 }
 
 #[test]
@@ -549,7 +584,10 @@ fn wheel_zoom_anchors_cursor_and_shortcuts_pan_and_fit() {
     );
     settle(&mut rt, 3);
     let zoomed = rt.state.camera().scale();
-    assert!(zoomed > 1.0, "positive wheel delta should zoom in, got {zoomed}");
+    assert!(
+        zoomed > 1.0,
+        "positive wheel delta should zoom in, got {zoomed}"
+    );
     let world_after = rt.state.camera().screen_to_world(anchor);
     assert!(
         (world_before[0] - world_after[0]).abs() < 0.5
@@ -558,7 +596,10 @@ fn wheel_zoom_anchors_cursor_and_shortcuts_pan_and_fit() {
     );
 
     // Fit shortcut 0 resets to the fitted view.
-    rt.key(KeyEvent { key: Key::Text("0".into()), mods: Mods::default() });
+    rt.key(KeyEvent {
+        key: Key::Text("0".into()),
+        mods: Mods::default(),
+    });
     settle(&mut rt, 3);
     assert!(
         (rt.state.camera().scale() - zoomed).abs() > 0.001,
@@ -580,12 +621,18 @@ fn wheel_zoom_anchors_cursor_and_shortcuts_pan_and_fit() {
 
     // Space + primary drag also pans.
     let pan_before_space = pan_after_middle;
-    rt.key(KeyEvent { key: Key::Text(" ".into()), mods: Mods::default() });
+    rt.key(KeyEvent {
+        key: Key::Text(" ".into()),
+        mods: Mods::default(),
+    });
     settle(&mut rt, 1);
     rt.pointer_down(900.0, 700.0);
     rt.pointer_move(920.0, 715.0);
     rt.pointer_up(920.0, 715.0);
-    rt.key_up(KeyEvent { key: Key::Text(" ".into()), mods: Mods::default() });
+    rt.key_up(KeyEvent {
+        key: Key::Text(" ".into()),
+        mods: Mods::default(),
+    });
     settle(&mut rt, 2);
     let pan_after_space = rt.state.camera().pan();
     assert!(

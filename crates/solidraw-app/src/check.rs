@@ -176,12 +176,7 @@ pub fn run_check(args: &CheckArgs) -> AppResult<i32> {
 fn print_human(report: &CheckReport) {
     for page in &report.pages {
         for error in &page.errors {
-            println!(
-                "{}: {}: {}",
-                page.path,
-                error.kind,
-                error.message
-            );
+            println!("{}: {}: {}", page.path, error.kind, error.message);
             if let Some(stack) = &error.stack
                 && !stack.is_empty()
             {
