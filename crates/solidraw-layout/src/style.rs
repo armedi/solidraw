@@ -19,6 +19,14 @@ pub const DEFAULT_BOX_PADDING: f64 = 8.0;
 pub const DEFAULT_CANVAS_PADDING: f64 = 0.0;
 /// Default title font size for `<frame>`/`<note>`/`<table>` headers.
 pub const TITLE_FONT_SIZE: f64 = 14.0;
+/// Default distance between neighbours of one `<flow>` rank.
+pub const DEFAULT_FLOW_GAP: f64 = 32.0;
+/// Default distance between two `<flow>` ranks.
+pub const DEFAULT_FLOW_RANK_GAP: f64 = 64.0;
+/// Room kept on both sides of an arrow label between two `<flow>` ranks.
+pub const FLOW_LABEL_MARGIN: f64 = 16.0;
+/// Distance between an anchored `<note>` and its target.
+pub const NOTE_ANCHOR_MARGIN: f64 = 16.0;
 /// Vertical padding above and below a frame/table title inside its header bar.
 pub const HEADER_VERTICAL_PADDING: f64 = 4.0;
 

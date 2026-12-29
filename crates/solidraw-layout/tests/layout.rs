@@ -1106,7 +1106,7 @@ fn deeply_nested_islands_do_not_explode() {
 }
 
 #[test]
-fn multiple_explicit_cell_text_children_and_excluded_flow_leak() {
+fn multiple_explicit_cell_text_children_and_flow_text_ownership() {
     let mut graph = SceneGraph::new();
     let table = elem(&mut graph, NodeId::ROOT, ElementKind::Table, &[]);
     let row = elem(&mut graph, table, ElementKind::Tr, &[]);
@@ -1128,7 +1128,7 @@ fn multiple_explicit_cell_text_children_and_excluded_flow_leak() {
     assert_eq!(second_layout.text_lines[0].text, "second");
     assert!(second_layout.rect.y > first_layout.rect.y);
 
-    // Raw text under an excluded flow subtree must not inherit the enclosing box.
+    // Raw text in a flow belongs to the flow, not to the enclosing box.
     let mut graph2 = SceneGraph::new();
     let enclosing = elem(
         &mut graph2,
@@ -1137,11 +1137,11 @@ fn multiple_explicit_cell_text_children_and_excluded_flow_leak() {
         &[("label", PropValue::from("outer"))],
     );
     let flow = elem(&mut graph2, enclosing, ElementKind::Flow, &[]);
-    let hidden_text = raw_text(&mut graph2, flow, "should not appear");
+    let flow_text = raw_text(&mut graph2, flow, "in flow");
     let result2 = layout(&graph2);
-    assert!(result2.contains(enclosing));
-    assert!(!result2.contains(flow));
-    assert!(!result2.contains(hidden_text));
+    assert_eq!(node(&result2, enclosing).text_lines.len(), 1);
+    assert_eq!(node(&result2, flow).text_lines[0].text, "in flow");
+    assert_eq!(node(&result2, flow_text).rect, node(&result2, flow).rect);
 }
 
 #[test]
@@ -1231,22 +1231,20 @@ fn supported_shape_boxes_keep_text_inside() {
 }
 
 #[test]
-fn unsupported_and_detached_nodes_are_omitted() {
+fn flow_children_are_laid_out_but_arrows_and_detached_nodes_have_no_box() {
     let mut graph = SceneGraph::new();
     let flow = elem(&mut graph, NodeId::ROOT, ElementKind::Flow, &[]);
     let child = box_label(&mut graph, flow, "in flow", &[]);
     let arrow = elem(&mut graph, NodeId::ROOT, ElementKind::Arrow, &[]);
-    let visible = box_label(&mut graph, NodeId::ROOT, "visible", &[]);
     let detached = graph.create_element(ElementKind::Box, None).unwrap();
     graph.set_prop(detached, "label", "detached").unwrap();
     let result = layout(&graph);
-    assert!(!result.contains(flow));
-    assert!(!result.contains(child));
+    assert!(result.contains(flow));
     assert!(!result.contains(arrow));
+    assert!(result.arrow(arrow).is_none(), "it has no endpoints");
     assert!(!result.contains(detached));
-    assert!(result.contains(visible));
     assert!(result.contains(NodeId::ROOT));
-    assert_eq!(result.bounds, node(&result, visible).rect);
+    assert_eq!(result.bounds, node(&result, child).rect);
 }
 
 #[test]
