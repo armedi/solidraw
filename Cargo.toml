@@ -1,0 +1,41 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.101"
+license = "MIT"
+repository = "https://github.com/armedi/solidraw"
+
+[workspace.dependencies]
+solidraw-core = { path = "crates/solidraw-core" }
+
+# Core remains Rune-free and JS-free; these pins are consumed by downstream crates.
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+anyhow = "1"
+taffy = "0.17"
+oxc_allocator = "0.165"
+oxc_ast = "0.165"
+oxc_ast_visit = "0.165"
+oxc_codegen = "0.165"
+oxc_diagnostics = "0.165"
+oxc_parser = "0.165"
+oxc_semantic = "0.165"
+oxc_span = "0.165"
+oxc_syntax = "0.165"
+oxc_transformer = "0.165"
+oxc_traverse = "0.165"
+oxc_resolver = "11.25"
+rquickjs = "0.15"
+# Only solidraw-app may inherit this.
+rune = { git = "https://github.com/anomalyco/rune.git", rev = "414ae349da9c9dc2af54e01f66a865dc01b41440" }
+
+[workspace.lints.cargo]
+unused_workspace_dependencies = "allow"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
