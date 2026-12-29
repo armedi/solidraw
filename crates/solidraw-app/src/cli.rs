@@ -26,7 +26,7 @@ pub enum Command {
     Init(InitArgs),
     /// Print the concise agent usage manual
     Skill,
-    /// Open the desktop viewer (coming in the next task)
+    /// Open the native Rune desktop canvas viewer
     Open(OpenArgs),
 }
 
