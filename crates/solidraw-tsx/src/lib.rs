@@ -10,6 +10,7 @@ mod error;
 mod graph;
 mod jsx;
 mod loc;
+mod page_meta;
 pub mod patch;
 mod resolver;
 mod text;
@@ -21,6 +22,7 @@ pub use graph::{
     prepare_module_graph_with_runtime,
 };
 pub use loc::format_source_loc;
+pub use page_meta::{page_name, pages_meta};
 pub use patch::{
     ApplyPatchInput, PatchError, PatchOp, PropPatchValue, apply, apply_patch, apply_patch_ops,
     apply_patches, generate_readable_id, patch_tsx,

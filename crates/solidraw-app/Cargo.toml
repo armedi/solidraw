@@ -1,0 +1,30 @@
+[package]
+name = "solidraw-app"
+description = "Standalone SoliDraw v2 command line interface"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "solidraw"
+path = "src/main.rs"
+
+[dependencies]
+solidraw-core.workspace = true
+solidraw-layout.workspace = true
+solidraw-tsx.workspace = true
+solidraw-js.workspace = true
+solidraw-export.workspace = true
+clap = { version = "4.6", features = ["derive"] }
+serde.workspace = true
+serde_json.workspace = true
+anyhow.workspace = true
+
+[dev-dependencies]
+png = "0.18"
+roxmltree = "0.21"
