@@ -11,6 +11,7 @@ repository = "https://github.com/armedi/solidraw"
 
 [workspace.dependencies]
 solidraw-core = { path = "crates/solidraw-core" }
+solidraw-layout = { path = "crates/solidraw-layout" }
 solidraw-tsx = { path = "crates/solidraw-tsx" }
 
 # Core remains Rune-free and JS-free; these pins are consumed by downstream crates.
@@ -44,3 +45,21 @@ unused_workspace_dependencies = "allow"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
+
+[profile.dev.package.resvg]
+opt-level = 3
+
+[profile.dev.package.usvg]
+opt-level = 3
+
+[profile.dev.package.tiny-skia]
+opt-level = 3
+
+[profile.dev.package.png]
+opt-level = 3
+
+[profile.dev.package.fdeflate]
+opt-level = 3
+
+[profile.dev.package.flate2]
+opt-level = 3
