@@ -50,8 +50,10 @@ solidraw skill
   inferred from the `--out` extension when omitted; a conflicting flag and
   extension exit `2`. Without `--out`, a path is created under the temp
   directory and printed. SVG ignores `--scale` with a warning.
-- `open` is the desktop viewer entry point. It is a stub in the current 0.1.0
-  build; the Rune desktop canvas arrives in the next milestone.
+- `open` launches the native Rune desktop canvas viewer: infinite pan/zoom
+  (wheel/pinch zoom at cursor, space/middle-drag pan, `0`/`1` fit), page tabs,
+  theme toggle, box/arrow/click selection, SolidJS event dispatch and live file
+  reload with an error banner that keeps the last good frame visible.
 
 ## Canonical scene
 

@@ -199,7 +199,9 @@ impl ViewerCamera {
             return true;
         }
         if event.dy.is_finite() && event.dy != 0.0 {
-            let factor = (-event.dy.clamp(-30.0, 30.0) / 100.0).exp();
+            // Rune's Zoom-mode wheel zoom calls `wheel_zoom_factor(-e.dy)`, which is
+            // `exp(+e.dy / 100)` (a positive wheel delta zooms in).
+            let factor = (event.dy.clamp(-30.0, 30.0) / 100.0).exp();
             self.zoom_at(self.scale * factor, [event.x, event.y], tx);
         } else if event.dx != 0.0 {
             self.pan_by([event.dx, 0.0], tx, true);

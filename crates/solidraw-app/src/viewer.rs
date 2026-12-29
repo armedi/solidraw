@@ -42,6 +42,7 @@ pub struct ViewerState {
     active_page: usize,
     engine: QuickJsEngine,
     layouts: LayoutEngine,
+    scene: SceneGraph,
     layout: LayoutResult,
     theme: Theme,
     camera: ViewerCamera,
@@ -62,7 +63,9 @@ struct Marquee {
     current_world: Point,
 }
 
+#[derive(Default)]
 enum Interaction {
+    #[default]
     Idle,
     Pan {
         before: [f32; 2],
@@ -84,11 +87,6 @@ enum Interaction {
     },
 }
 
-impl Default for Interaction {
-    fn default() -> Self {
-        Self::Idle
-    }
-}
 
 /// Run `solidraw open`.
 pub fn run_open(args: &OpenArgs) -> AppResult<i32> {
@@ -143,6 +141,7 @@ impl ViewerState {
             active_page: page_index,
             engine,
             layouts: LayoutEngine::new(),
+            scene: SceneGraph::new(),
             layout: LayoutResult::default(),
             theme: Theme::Light,
             camera: ViewerCamera::new(DEFAULT_VIEWPORT),
@@ -181,12 +180,13 @@ impl ViewerState {
         };
         match self.engine.load_scene(&page.entry) {
             Ok(()) => {
-                self.refresh_layout_from_engine();
-                self.error = None;
-                self.refresh_diagnostics();
-                self.assets.borrow_mut().clear();
-                let mut tx = Tx::default();
-                self.camera.fit_rect(self.layout.bounds, &mut tx);
+                if self.refresh_scene_and_layout() {
+                    self.error = None;
+                    self.refresh_diagnostics();
+                    self.assets.borrow_mut().clear();
+                    let mut tx = Tx::default();
+                    self.camera.fit_rect(self.layout.bounds, &mut tx);
+                }
             }
             Err(error) => {
                 self.error = Some(format_js_error(error));
@@ -194,14 +194,24 @@ impl ViewerState {
         }
     }
 
-    fn refresh_layout_from_engine(&mut self) {
+    /// Solve layout for the engine's current scene and publish the matching scene snapshot.
+    /// On layout failure the previous scene/layout stay visible and an error banner is raised.
+    fn refresh_scene_and_layout(&mut self) -> bool {
         let result = {
             let scene = self.engine.scene();
-            self.layouts.layout(&scene)
+            let layout = self.layouts.layout(&scene);
+            layout.map(|layout| ((*scene).clone(), layout))
         };
         match result {
-            Ok(layout) => self.layout = layout,
-            Err(error) => self.error = Some(format!("layout error: {error}")),
+            Ok((scene, layout)) => {
+                self.scene = scene;
+                self.layout = layout;
+                true
+            }
+            Err(error) => {
+                self.error = Some(format!("layout error: {error}"));
+                false
+            }
         }
     }
 
@@ -220,9 +230,9 @@ impl ViewerState {
         }
     }
 
-    /// Current scene graph.
-    pub fn scene(&self) -> std::cell::Ref<'_, SceneGraph> {
-        self.engine.scene()
+    /// Current displayed scene graph (last successfully laid-out frame).
+    pub fn scene(&self) -> &SceneGraph {
+        &self.scene
     }
 
     /// Current solved layout.
@@ -262,15 +272,18 @@ impl ViewerState {
 
     /// Public element id -> attached scene node id.
     pub fn node_by_public_id(&self, id: &str) -> Option<NodeId> {
-        let scene = self.engine.scene();
-        scene.node_by_id(id)
+        self.scene.node_by_id(id)
     }
 
     /// Hit-test a viewport point against boxes and routed arrows (at any zoom/pan).
     pub fn hit_test_screen(&self, at: [f32; 2]) -> Option<NodeId> {
         let world = self.camera.point_at_screen(at);
-        let scene = self.engine.scene();
-        hit_test_world(&scene, &self.layout, world, arrow_tolerance_world(self))
+        hit_test_world(
+            &self.scene,
+            &self.layout,
+            world,
+            arrow_tolerance_world(self),
+        )
     }
 
     /// Reload the active page from disk, preserving camera and selection; failures keep the last
@@ -282,27 +295,19 @@ impl ViewerState {
         let result = self.engine.reload_scene(&page.entry);
         match result {
             Ok(_ops) => {
-                let layout_result = {
-                    let scene = self.engine.scene();
-                    self.layouts.layout(&scene)
-                };
-                match layout_result {
-                    Ok(layout) => {
-                        self.layout = layout;
-                        self.error = None;
-                        self.refresh_diagnostics();
-                        self.assets.borrow_mut().clear();
-                        self.refresh_watch();
-                        true
-                    }
-                    Err(error) => {
-                        self.error = Some(format!("layout error: {error}"));
-                        true
-                    }
+                if self.refresh_scene_and_layout() {
+                    self.error = None;
+                    self.refresh_diagnostics();
+                    self.assets.borrow_mut().clear();
                 }
+                // Refresh even after a failed reload so newly added broken imports in other
+                // directories become watched and can recover.
+                self.refresh_watch();
+                true
             }
             Err(error) => {
                 self.error = Some(format_js_error(error));
+                self.refresh_watch();
                 true
             }
         }
@@ -316,28 +321,19 @@ impl ViewerState {
         let entry = self.pages[index].entry.clone();
         match self.engine.load_scene(&entry) {
             Ok(()) => {
-                self.active_page = index;
-                let layout_result = {
-                    let scene = self.engine.scene();
-                    self.layouts.layout(&scene)
-                };
-                match layout_result {
-                    Ok(layout) => {
-                        self.layout = layout;
-                        self.error = None;
-                        self.selection.clear();
-                        self.refresh_diagnostics();
-                        self.assets.borrow_mut().clear();
-                        self.refresh_watch();
-                    }
-                    Err(error) => {
-                        self.error = Some(format!("layout error: {error}"));
-                    }
+                if self.refresh_scene_and_layout() {
+                    self.active_page = index;
+                    self.error = None;
+                    self.selection.clear();
+                    self.refresh_diagnostics();
+                    self.assets.borrow_mut().clear();
                 }
+                self.refresh_watch();
                 true
             }
             Err(error) => {
                 self.error = Some(format_js_error(error));
+                self.refresh_watch();
                 true
             }
         }
@@ -357,12 +353,10 @@ impl ViewerState {
     }
 
     fn select_target(&mut self, id: NodeId, additive: bool) -> bool {
-        let source = {
-            let scene = self.engine.scene();
-            scene
-                .node(id)
-                .and_then(|node| node.source().map(|source| source.loc.clone()))
-        };
+        let source = self
+            .scene
+            .node(id)
+            .and_then(|node| node.source().map(|source| source.loc.clone()));
         let Some(source) = source else {
             return false;
         };
@@ -411,17 +405,19 @@ impl ViewerState {
         match result {
             Ok(()) => {
                 if after != before {
-                    self.refresh_layout_from_engine();
+                    if self.refresh_scene_and_layout() {
+                        self.error = None;
+                    }
                     true
                 } else {
                     false
                 }
             }
             Err(error) => {
-                self.error = Some(format_js_error(error));
                 if after != before {
-                    self.refresh_layout_from_engine();
+                    self.refresh_scene_and_layout();
                 }
+                self.error = Some(format_js_error(error));
                 true
             }
         }
@@ -455,11 +451,9 @@ pub fn view(s: &ViewerState, cx: &mut Cx<ViewerState>) -> El {
     s.camera.set_viewport([window_w, window_h]);
     let tokens = s.theme.tokens();
 
-    let graph = s.engine.scene();
-    let world_children = render_world(s, &graph);
-    drop(graph);
+    let world_children = render_world(s, &s.scene);
 
-    let mut world = el()
+    let world = el()
         .key("world")
         .absolute(0.0, 0.0)
         .size(1.0, 1.0)
@@ -469,22 +463,7 @@ pub fn view(s: &ViewerState, cx: &mut Cx<ViewerState>) -> El {
         .instant_changes()
         .children(world_children);
 
-    if let Some(marquee) = &s.marquee {
-        let rect = Rect::from_corners(marquee.start_world, marquee.current_world);
-        let screen = s.camera.world_rect_to_screen(rect);
-        let selection = rune_color(tokens.selection);
-        world = world.child(
-            el()
-                .key("marquee")
-                .absolute(screen[0], screen[1])
-                .size(screen[2].max(0.0), screen[3].max(0.0))
-                .radius(2.0)
-                .fill(selection.alpha(0.16))
-                .border(1.0, selection),
-        );
-    }
-
-    let viewport = el()
+    let mut viewport = el()
         .key("canvas-viewport")
         .w_full()
         .h_full()
@@ -499,6 +478,22 @@ pub fn view(s: &ViewerState, cx: &mut Cx<ViewerState>) -> El {
         .on_key_up(canvas_key_up)
         .on_pointer_move_local(canvas_pointer_move)
         .child(world);
+
+    if let Some(marquee) = &s.marquee {
+        let rect = Rect::from_corners(marquee.start_world, marquee.current_world);
+        let screen = s.camera.world_rect_to_screen(rect);
+        let selection = rune_color(tokens.selection);
+        // The marquee is in viewport (screen) space: keep it outside the scaled world layer.
+        viewport = viewport.child(
+            el()
+                .key("marquee")
+                .absolute(screen[0], screen[1])
+                .size(screen[2].max(0.0), screen[3].max(0.0))
+                .radius(2.0)
+                .fill(selection.alpha(0.16))
+                .border(1.0, selection),
+        );
+    }
 
     let mut root = el()
         .key("viewer-root")
@@ -841,10 +836,7 @@ fn canvas_drag(s: &mut ViewerState, drag: &mut Drag, tx: &mut Tx) {
                         // leave selection as it was
                     } else if moved {
                         let rect = Rect::from_corners(start_world, end_world);
-                        let hits = {
-                            let scene = s.engine.scene();
-                            marquee_hit(&scene, &s.layout, rect)
-                        };
+                        let hits = marquee_hit(&s.scene, &s.layout, rect);
                         if additive {
                             s.selection.extend(hits);
                         } else {
@@ -869,3 +861,157 @@ fn canvas_drag(s: &mut ViewerState, drag: &mut Drag, tx: &mut Tx) {
 const _HIT_TOLERANCE: f64 = ARROW_HIT_TOLERANCE_PX;
 #[allow(dead_code)]
 const _FIT_PADDING: f32 = FIT_PADDING;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{
+        fs,
+        path::PathBuf,
+        sync::{
+            Arc,
+            atomic::{AtomicU64, Ordering},
+        },
+        thread,
+        time::{Duration, Instant},
+    };
+
+    fn copy_dir(source: &Path, destination: &Path) {
+        fs::create_dir_all(destination).unwrap();
+        for entry in fs::read_dir(source).unwrap() {
+            let entry = entry.unwrap();
+            let target = destination.join(entry.file_name());
+            if entry.file_type().unwrap().is_dir() {
+                copy_dir(&entry.path(), &target);
+            } else {
+                fs::copy(entry.path(), target).unwrap();
+            }
+        }
+    }
+
+    struct TempProject {
+        root: PathBuf,
+    }
+
+    impl TempProject {
+        fn new(name: &str) -> Self {
+            static NEXT: AtomicU64 = AtomicU64::new(0);
+            let id = NEXT.fetch_add(1, Ordering::Relaxed);
+            let root = std::env::temp_dir().join(format!(
+                "solidraw-viewer-unit-{name}-{}-{id}",
+                std::process::id()
+            ));
+            let _ = fs::remove_dir_all(&root);
+            fs::create_dir_all(&root).unwrap();
+            fs::write(
+                root.join("package.json"),
+                r#"{"name":"viewer-unit","private":true,"type":"module"}"#,
+            )
+            .unwrap();
+            let vendor = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../solidraw-js/tests/fixtures/vendor");
+            copy_dir(&vendor, &root.join("node_modules"));
+            Self { root }
+        }
+
+        fn write(&self, relative: &str, contents: &str) -> PathBuf {
+            let path = self.root.join(relative);
+            if let Some(parent) = path.parent() {
+                fs::create_dir_all(parent).unwrap();
+            }
+            fs::write(&path, contents).unwrap();
+            path
+        }
+    }
+
+    impl Drop for TempProject {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.root);
+        }
+    }
+
+    fn wait_for_reload(state: &mut ViewerState, limit: Duration) -> usize {
+        let deadline = Instant::now() + limit;
+        let mut reloads = 0;
+        while Instant::now() < deadline && reloads == 0 {
+            thread::sleep(Duration::from_millis(5));
+            let mut tx = Tx::default();
+            if poll(state, 0.0, &mut tx) {
+                reloads += 1;
+            }
+        }
+        reloads
+    }
+
+    #[test]
+    fn watcher_poll_reloads_one_edit_once_and_reads_do_not_loop() {
+        let project = TempProject::new("poll");
+        let scene_one =
+            "export default function Scene() { return <row id=\"r\"><text id=\"t\">One</text></row>; }";
+        let scene_two =
+            "export default function Scene() { return <row id=\"r\"><text id=\"t\">Two</text></row>; }";
+        let entry = project.write("scene.tsx", scene_one);
+        let mut state = ViewerState::from_path(&entry, None).expect("viewer state");
+        assert_eq!(state.error(), None);
+        let waker: Waker = Arc::new(|| {});
+        setup(&mut state, waker);
+
+        project.write("scene.tsx", scene_two);
+        assert_eq!(
+            wait_for_reload(&mut state, Duration::from_secs(3)),
+            1,
+            "one save should produce one polled reload"
+        );
+        {
+            let scene = state.scene();
+            let id = scene.node_by_id("t").expect("text node");
+            assert_eq!(scene.text_content(id), "Two");
+        }
+
+        // Reading the file triggers notify Access events on Linux; they must not reload.
+        let _ = fs::read_to_string(&entry).unwrap();
+        let mut extra = 0;
+        for _ in 0..20 {
+            thread::sleep(Duration::from_millis(10));
+            let mut tx = Tx::default();
+            if poll(&mut state, 0.0, &mut tx) {
+                extra += 1;
+            }
+        }
+        assert_eq!(extra, 0, "file reads/self reloads must not start a reload loop");
+    }
+
+    #[test]
+    fn watcher_recovers_from_a_broken_import_fixed_on_disk() {
+        let project = TempProject::new("broken-import");
+        let entry = project.write(
+            "scene.tsx",
+            r#"
+import { Card } from "./lib/Card";
+export default function Scene() { return <row id="r"><Card /></row>; }
+"#,
+        );
+        let card = project.write("lib/Card.tsx", "export function Card( {");
+        let mut state = ViewerState::from_path(&entry, None).expect("viewer state");
+        assert!(state.error().is_some(), "broken import should show an error banner");
+        let waker: Waker = Arc::new(|| {});
+        setup(&mut state, waker);
+
+        project.write(
+            "lib/Card.tsx",
+            r#"export function Card() { return <text id="card-label">Card ok</text>; }"#,
+        );
+        assert_eq!(
+            wait_for_reload(&mut state, Duration::from_secs(3)),
+            1,
+            "fixing the broken imported file should trigger a reload"
+        );
+        assert_eq!(state.error(), None, "error banner should clear after recovery");
+        let _ = card;
+        {
+            let scene = state.scene();
+            let id = scene.node_by_id("card-label").expect("card text");
+            assert_eq!(scene.text_content(id), "Card ok");
+        }
+    }
+}

@@ -320,12 +320,11 @@ impl<'a> Builder<'a> {
                 title_color = body_color;
                 stroke = stroke_rgba;
                 stroke_width = 1.5;
-                if fill.a != 0 || stroke.a != 0 {
-                    if let Some(bg) =
+                if (fill.a != 0 || stroke.a != 0)
+                    && let Some(bg) =
                         shape_element(&shape, w, h, Some(fill), None, 0.0, false)
-                    {
-                        container = container.child(bg);
-                    }
+                {
+                    container = container.child(bg);
                 }
             }
             ElementKind::Frame => {
@@ -464,8 +463,8 @@ impl<'a> Builder<'a> {
                 title_color = body_color;
                 stroke = stroke_rgba.unwrap_or(Rgba::rgba(0, 0, 0, 0));
                 stroke_width = 1.5;
-                if fill.is_some() || stroke_rgba.is_some() {
-                    if let Some(bg) = shape_element(
+                if (fill.is_some() || stroke_rgba.is_some())
+                    && let Some(bg) = shape_element(
                         &shape,
                         w,
                         h,
@@ -473,9 +472,9 @@ impl<'a> Builder<'a> {
                         stroke_rgba,
                         stroke_width,
                         false,
-                    ) {
-                        container = container.child(bg);
-                    }
+                    )
+                {
+                    container = container.child(bg);
                 }
             }
         }
@@ -523,15 +522,13 @@ impl<'a> Builder<'a> {
                     ));
                 }
                 ElementKind::Text => {
-                    if stroke.a != 0 {
-                        container = container.child(rect_border(
-                            w,
-                            h,
-                            shape_radius(&shape),
-                            stroke,
-                            stroke_width as f32,
-                        ));
-                    }
+                    container = container.child(rect_border(
+                        w,
+                        h,
+                        shape_radius(&shape),
+                        stroke,
+                        stroke_width as f32,
+                    ));
                 }
                 _ => {}
             }
@@ -620,25 +617,21 @@ impl<'a> Builder<'a> {
             w.round() as i64,
             h.round() as i64
         );
-        let cached = self
-            .assets
-            .borrow()
-            .get(&key)
-            .and_then(|value| value.clone());
-        let pixels = if cached.is_some() {
-            cached
-        } else {
-            let built = build_asset_pixels(
-                self.graph,
-                node,
-                rect,
-                &content,
-                &src,
-                &text_content,
-                self.theme,
-            );
-            self.assets.borrow_mut().insert(key, built.clone());
-            built
+        let cached = self.assets.borrow().get(&key).cloned();
+        let pixels = match cached {
+            Some(value) => value,
+            None => {
+                let built = build_asset_pixels(
+                    node,
+                    rect,
+                    &content,
+                    &src,
+                    &text_content,
+                    self.theme,
+                );
+                self.assets.borrow_mut().insert(key, built.clone());
+                built
+            }
         };
         if let Some(pixels) = pixels {
             return el()
@@ -825,12 +818,11 @@ fn shape_element(
                 return None;
             }
             let mut canvas_shape = Shape::new();
-            if !border_only {
-                if let Some(fill) = fill
-                    && fill.a != 0
-                {
-                    canvas_shape = append_shape_fill(canvas_shape, shape, w, h, fill);
-                }
+            if !border_only
+                && let Some(fill) = fill
+                && fill.a != 0
+            {
+                canvas_shape = append_shape_fill(canvas_shape, shape, w, h, fill);
             }
             if let Some(stroke) = stroke
                 && stroke.a != 0
@@ -898,9 +890,8 @@ fn append_shape_fill(
     h: f32,
     color: Rgba,
 ) -> Shape {
-    match shape_svg_path(resolved, w, h) {
-        Some(d) => shape = shape.fill_svg(&d, rune_color(color)),
-        None => {}
+    if let Some(d) = shape_svg_path(resolved, w, h) {
+        shape = shape.fill_svg(&d, rune_color(color));
     }
     shape
 }
@@ -1203,7 +1194,6 @@ fn read_image_asset(path: &FsPath) -> Option<(&'static str, Vec<u8>)> {
 }
 
 fn build_asset_pixels(
-    graph: &SceneGraph,
     node: &Node,
     rect: Rect,
     code: &str,
@@ -1268,12 +1258,8 @@ fn build_asset_pixels(
         }
     }
 
-    let graph = graph;
-    if document.is_none() {
-        return None;
-    }
-    let _ = graph;
-    rasterize_svg(&document?, (w.max(h) * 2.0).clamp(64.0, 1024.0) as u32)
+    let document = document.as_ref()?;
+    rasterize_svg(document, (w.max(h) * 2.0).clamp(64.0, 1024.0) as u32)
 }
 
 fn rasterize_svg(document: &str, target_px: u32) -> Option<Pixels> {
@@ -1294,7 +1280,7 @@ fn rasterize_svg(document: &str, target_px: u32) -> Option<Pixels> {
         return None;
     }
     let long = size.width().max(size.height());
-    let scale = (target_px.max(1) as f32 / long).min(4.0).max(0.05);
+    let scale = (target_px.max(1) as f32 / long).clamp(0.05, 4.0);
     let pw = (size.width() * scale).ceil().max(1.0) as u32;
     let ph = (size.height() * scale).ceil().max(1.0) as u32;
     let mut pixmap = Pixmap::new(pw, ph)?;

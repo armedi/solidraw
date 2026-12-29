@@ -12,7 +12,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use notify::{RecommendedWatcher, RecursiveMode, Watcher};
+use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use rune::Waker;
 use solidraw_tsx::{GraphOptions, prepare_module_graph};
 
@@ -159,18 +159,32 @@ fn create_watcher(
             let Ok(event) = result else {
                 return;
             };
+            // Reads/open events arrive as Access on Linux and would otherwise make our own
+            // reload reads trigger an endless watch-reload loop.
+            if !matches!(
+                event.kind,
+                EventKind::Create(_)
+                    | EventKind::Modify(_)
+                    | EventKind::Remove(_)
+                    | EventKind::Any
+            ) {
+                return;
+            }
             for path in &event.paths {
                 let normalized = normalize_path(path);
+                if is_in_node_modules(&normalized) {
+                    continue;
+                }
                 let matched = {
                     let watched = callback_watched
                         .lock()
                         .unwrap_or_else(|error| error.into_inner());
                     watched.contains(path)
                         || watched.contains(&normalized)
-                        || watched.iter().any(|known| {
-                            known.file_name() == path.file_name()
-                                && known.parent() == normalized.parent()
-                        })
+                        || (is_source_file(&normalized)
+                            && watched.iter().any(|known| {
+                                known.parent() == normalized.parent()
+                            }))
                 };
                 if matched {
                     callback_signals.changed(normalized);
@@ -214,6 +228,38 @@ fn is_in_node_modules(path: &Path) -> bool {
         .any(|component| matches!(component, Component::Normal(part) if part == "node_modules"))
 }
 
+fn is_source_file(path: &Path) -> bool {
+    let Some(extension) = path.extension().and_then(|extension| extension.to_str()) else {
+        return false;
+    };
+    matches!(
+        extension.to_ascii_lowercase().as_str(),
+        "tsx" | "ts" | "jsx" | "js" | "mjs" | "cjs" | "mts" | "cts" | "json"
+    )
+}
+
+fn collect_local_sources(dir: &Path, out: &mut BTreeSet<PathBuf>) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if name.starts_with('.') || name == "node_modules" || name == "target" {
+            continue;
+        }
+        let Ok(file_type) = entry.file_type() else {
+            continue;
+        };
+        let path = entry.path();
+        if file_type.is_dir() {
+            collect_local_sources(&path, out);
+        } else if file_type.is_file() && is_source_file(&path) {
+            out.insert(normalize_path(&path));
+        }
+    }
+}
+
 fn infer_root(entry: &Path) -> PathBuf {
     let mut directory = entry.parent();
     while let Some(dir) = directory {
@@ -237,14 +283,22 @@ pub fn discover_watched_files(project_root: Option<&Path>, entry: &Path) -> Vec<
         .unwrap_or_else(|| infer_root(&entry));
     let mut files = BTreeSet::new();
     files.insert(entry.clone());
-    if let Ok(graph) = prepare_module_graph(&entry, &GraphOptions::new(root)) {
-        for module in graph.modules.values() {
-            if let Some(path) = &module.path {
-                let path = normalize_path(path);
-                if !is_in_node_modules(&path) {
-                    files.insert(path);
+    match prepare_module_graph(&entry, &GraphOptions::new(root.clone())) {
+        Ok(graph) => {
+            for module in graph.modules.values() {
+                if let Some(path) = &module.path {
+                    let path = normalize_path(path);
+                    if !is_in_node_modules(&path) {
+                        files.insert(path);
+                    }
                 }
             }
+        }
+        Err(_) => {
+            // A broken import/syntax error prevents building the module graph. Fall back to
+            // every local source file under the project root so fixing the broken file still
+            // triggers live reload.
+            collect_local_sources(&root, &mut files);
         }
     }
     files.into_iter().collect()
@@ -317,7 +371,7 @@ export default function Scene() { return <row><Card /></row>; }
         let woken = Arc::new(AtomicBool::new(false));
         let flag = woken.clone();
         let waker: Waker = Arc::new(move || flag.store(true, Ordering::Release));
-        let watch = FileWatch::start(&[entry.clone()], waker);
+        let watch = FileWatch::start(std::slice::from_ref(&entry), waker);
         fs::write(&entry, "new").unwrap();
         let deadline = Instant::now() + Duration::from_secs(3);
         let mut ready = None;
@@ -330,5 +384,37 @@ export default function Scene() { return <row><Card /></row>; }
         }
         assert!(ready.is_some(), "watch should deliver a debounced change");
         assert!(woken.load(Ordering::Acquire), "watch should wake the UI");
+
+        // Reading the file (or our own reload) opens it and must not trigger another change.
+        std::thread::sleep(Duration::from_millis(80));
+        let _ = fs::read_to_string(&entry).unwrap();
+        let quiet_deadline = Instant::now() + Duration::from_millis(180);
+        while Instant::now() < quiet_deadline {
+            assert!(
+                watch.take_ready().is_none(),
+                "one write should yield one debounced change and reads must not loop"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    #[test]
+    fn falls_back_to_local_sources_when_a_broken_import_prevents_graph_build() {
+        let project = TempProject::new("broken-import");
+        let entry = project.write(
+            "scene.tsx",
+            r#"
+import { Card } from "./lib/Card";
+export default function Scene() { return <row><Card /></row>; }
+"#,
+        );
+        let card = project.write("lib/Card.tsx", "export function Card( {");
+        let files = discover_watched_files(Some(&project.root), &entry);
+        assert!(files.iter().any(|path| path.ends_with("scene.tsx")));
+        assert!(
+            files.iter().any(|path| path.ends_with("lib/Card.tsx")),
+            "fallback should watch broken local imports: {files:?}"
+        );
+        assert!(files.contains(&normalize_path(&card)));
     }
 }

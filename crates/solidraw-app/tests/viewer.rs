@@ -175,13 +175,17 @@ fn capture_png(
             .expect("CpuPainter paints the viewer frame");
     }
     let rgba: Vec<u8> = bgra
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .flat_map(|pixel| [pixel[2], pixel[1], pixel[0], pixel[3]])
         .collect();
     let background = [rgba[0], rgba[1], rgba[2], rgba[3]];
     let non_background = rgba
-        .chunks_exact(4)
-        .filter(|pixel| pixel[0..4] != background)
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .filter(|pixel| **pixel != background)
         .count();
     let png = encode_png(width, height, &rgba);
     Captured {
@@ -539,13 +543,13 @@ fn wheel_zoom_anchors_cursor_and_shortcuts_pan_and_fit() {
     let anchor = [420.0_f32, 300.0_f32];
     let world_before = rt.state.camera().screen_to_world(anchor);
     rt.wheel_event(
-        rune::WheelEvent::new(0.0, 12.0)
+        rune::WheelEvent::new(0.0, 20.0)
             .at(anchor[0], anchor[1])
             .precise(true),
     );
     settle(&mut rt, 3);
     let zoomed = rt.state.camera().scale();
-    assert!((zoomed - 1.0).abs() > 0.01, "wheel changed zoom: {zoomed}");
+    assert!(zoomed > 1.0, "positive wheel delta should zoom in, got {zoomed}");
     let world_after = rt.state.camera().screen_to_world(anchor);
     assert!(
         (world_before[0] - world_after[0]).abs() < 0.5
@@ -581,7 +585,7 @@ fn wheel_zoom_anchors_cursor_and_shortcuts_pan_and_fit() {
     rt.pointer_down(900.0, 700.0);
     rt.pointer_move(920.0, 715.0);
     rt.pointer_up(920.0, 715.0);
-    rt.key(KeyEvent { key: Key::Text(" ".into()), mods: Mods::default() });
+    rt.key_up(KeyEvent { key: Key::Text(" ".into()), mods: Mods::default() });
     settle(&mut rt, 2);
     let pan_after_space = rt.state.camera().pan();
     assert!(
@@ -590,6 +594,14 @@ fn wheel_zoom_anchors_cursor_and_shortcuts_pan_and_fit() {
         "space drag should pan: {pan_before_space:?} -> {pan_after_space:?}"
     );
     assert_ne!(rt.state.camera().pan(), before);
+
+    // After releasing Space, a background drag does not pan (it starts a marquee instead).
+    let pan_after_release = pan_after_space;
+    rt.pointer_down(900.0, 700.0);
+    rt.pointer_move(930.0, 720.0);
+    rt.pointer_up(930.0, 720.0);
+    settle(&mut rt, 2);
+    assert_eq!(rt.state.camera().pan(), pan_after_release);
 }
 
 #[test]
@@ -620,6 +632,26 @@ fn marquee_drag_selects_intersecting_nodes() {
     rt.pointer_move(start[0], start[1]);
     rt.pointer_down(start[0], start[1]);
     rt.pointer_move(end[0], end[1]);
+    settle(&mut rt, 2);
+    let marquee = rt
+        .elements()
+        .into_iter()
+        .find(|element| element.key.as_deref() == Some("marquee"))
+        .expect("marquee overlay should render");
+    let expected = [
+        start[0],
+        start[1],
+        (end[0] - start[0]).abs(),
+        (end[1] - start[1]).abs(),
+    ];
+    for index in 0..4 {
+        assert!(
+            (marquee.rect[index] - expected[index]).abs() < 2.0,
+            "marquee rect {:?} should match screen rect {:?}",
+            marquee.rect,
+            expected
+        );
+    }
     rt.pointer_up(end[0], end[1]);
     settle(&mut rt, 3);
 
@@ -684,4 +716,52 @@ fn dispatches_solidjs_pointer_down_up_move_events() {
     assert!(log.contains('D'), "pointerdown event missing: {log}");
     assert!(log.contains('U'), "pointerup event missing: {log}");
     assert!(log.contains('M'), "pointermove event missing: {log}");
+}
+
+const FRAME_ARROW_SCENE: &str = r#"
+export default function Scene() {
+  return (
+    <frame id="frame" title="Framed flow" pad={16}>
+      <flow id="flow" direction="LR" gap={40} rankGap={60} pad={12}>
+        <box id="a" w={100} h={56} label="A" />
+        <box id="b" w={100} h={56} label="B" />
+        <arrow id="edge" from="a" to="b" route="curve" />
+      </flow>
+    </frame>
+  );
+}
+"#;
+
+#[test]
+fn hit_tests_bezier_arrow_nested_inside_a_frame() {
+    let fixture = Fixture::new("frame-arrow");
+    fixture.write("scene.tsx", FRAME_ARROW_SCENE);
+    let state = ViewerState::from_path(&fixture.entry(), None).unwrap();
+    let edge = state.node_by_public_id("edge").expect("arrow edge");
+    let point = {
+        let arrow = state.layout().arrow(edge).expect("routed arrow");
+        let first = arrow.path.segments.first().copied().expect("segment");
+        match first {
+            solidraw_core::PathSegment::Line { to } => solidraw_core::Point::new(
+                (arrow.path.start.x + to.x) * 0.5,
+                (arrow.path.start.y + to.y) * 0.5,
+            ),
+            solidraw_core::PathSegment::Cubic { c1, c2, to } => {
+                solidraw_core::CubicBezier::new(arrow.path.start, c1, c2, to).point_at(0.5)
+            }
+        }
+    };
+    for zoom in [0.25_f32, 1.0_f32, 4.0_f32] {
+        let pan = [40.0_f32 * zoom, 25.0_f32 * zoom];
+        let mut state = ViewerState::from_path(&fixture.entry(), None).unwrap();
+        state.set_camera(zoom, pan);
+        let screen = state
+            .camera()
+            .world_to_screen([point.x as f32, point.y as f32]);
+        assert_eq!(
+            state.hit_test_screen(screen),
+            Some(edge),
+            "frame/flow container must not hide its arrow at zoom {zoom}"
+        );
+    }
 }

@@ -10,6 +10,18 @@ use solidraw_layout::LayoutResult;
 /// Screen-space pointer slop used when picking arrows, in points.
 pub const ARROW_HIT_TOLERANCE_PX: f64 = 6.0;
 
+fn is_leaf_visual(node: &Node) -> bool {
+    matches!(
+        node.kind(),
+        ElementKind::Box
+            | ElementKind::Text
+            | ElementKind::Th
+            | ElementKind::Td
+            | ElementKind::Svg
+            | ElementKind::Image
+    )
+}
+
 fn is_hittable(node: &Node) -> bool {
     match node.kind() {
         ElementKind::Box
@@ -48,14 +60,19 @@ pub fn hit_test_world(
     arrow_tolerance: f64,
 ) -> Option<NodeId> {
     let order: Vec<NodeId> = graph.descendants(NodeId::ROOT).collect();
-    for id in order.into_iter().rev() {
+
+    // Leaf visuals win when the pointer is directly over a box/cell/media element (so an
+    // arrow endpoint drawn on a box still picks the box). Arrows are then checked before
+    // containers, because arrows paint on top of frames/canvases/flow graphs and must stay
+    // pickable when nested inside a styled container.
+    for id in order.iter().rev().copied() {
         if id == NodeId::ROOT {
             continue;
         }
         let Some(node) = graph.node(id) else {
             continue;
         };
-        if node.kind() == ElementKind::Arrow || !is_hittable(node) {
+        if !is_leaf_visual(node) {
             continue;
         }
         if let Some(entry) = layout.get(id)
@@ -86,7 +103,27 @@ pub fn hit_test_world(
             best = Some((distance, *id));
         }
     }
-    best.map(|(_, id)| id)
+    if let Some((_, id)) = best {
+        return Some(id);
+    }
+
+    for id in order.into_iter().rev() {
+        if id == NodeId::ROOT {
+            continue;
+        }
+        let Some(node) = graph.node(id) else {
+            continue;
+        };
+        if node.kind() == ElementKind::Arrow || !is_hittable(node) || is_leaf_visual(node) {
+            continue;
+        }
+        if let Some(entry) = layout.get(id)
+            && entry.rect.contains(world)
+        {
+            return Some(id);
+        }
+    }
+    None
 }
 
 /// All attached visual nodes/arrows whose bounds intersect a world-space marquee rectangle.
@@ -106,20 +143,20 @@ pub fn marquee_hit(
         let Some(entry) = layout.get(id) else {
             continue;
         };
-        if entry.rect.intersects(&marquee) {
-            if let Some(source) = node.source() {
-                selected.insert(source.loc.clone());
-            }
+        if entry.rect.intersects(&marquee)
+            && let Some(source) = node.source()
+        {
+            selected.insert(source.loc.clone());
         }
     }
     for (id, arrow) in &layout.arrows {
         let Some(node) = graph.node(*id) else {
             continue;
         };
-        if arrow.bounds().intersects(&marquee) {
-            if let Some(source) = node.source() {
-                selected.insert(source.loc.clone());
-            }
+        if arrow.bounds().intersects(&marquee)
+            && let Some(source) = node.source()
+        {
+            selected.insert(source.loc.clone());
         }
     }
     selected
