@@ -1,11 +1,6 @@
-node_modules
+/target/
+node_modules/
 solidraw-artifacts/
 dist/
 *.log
 .DS_Store
-test-results/
-playwright-report/
-.solidraw-e2e/
-.e2e-artifacts/
-*.tgz
-.pack/
