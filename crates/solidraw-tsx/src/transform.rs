@@ -222,7 +222,7 @@ pub(crate) fn render_diagnostics(
         .join("\n")
 }
 
-fn source_type_for(file: &str) -> SourceType {
+pub(crate) fn source_type_for(file: &str) -> SourceType {
     let extension = Path::new(file)
         .extension()
         .and_then(|ext| ext.to_str())
