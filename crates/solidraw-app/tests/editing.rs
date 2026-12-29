@@ -1,0 +1,564 @@
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    sync::atomic::{AtomicU64, Ordering},
+};
+
+use rune::{Env, Key, KeyEvent, Mods, Runtime};
+use solidraw_app::viewer::{ViewerState, view};
+use solidraw_core::{PathSegment, Point};
+
+static NEXT_ID: AtomicU64 = AtomicU64::new(0);
+
+struct Fixture {
+    root: PathBuf,
+}
+
+impl Fixture {
+    fn new(name: &str) -> Self {
+        let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+        let root = std::env::temp_dir().join(format!(
+            "solidraw-edit-{name}-{}-{id}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        fs::write(
+            root.join("package.json"),
+            r#"{"name":"edit-fixture","private":true,"type":"module"}"#,
+        )
+        .unwrap();
+        let vendor = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../solidraw-js/tests/fixtures/vendor");
+        copy_dir(&vendor, &root.join("node_modules"));
+        Self { root }
+    }
+
+    fn entry(&self) -> PathBuf {
+        self.root.join("scene.tsx")
+    }
+
+    fn write(&self, contents: &str) {
+        fs::write(self.entry(), contents).unwrap();
+    }
+
+    fn read(&self) -> String {
+        fs::read_to_string(self.entry()).unwrap()
+    }
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.root);
+    }
+}
+
+fn copy_dir(source: &Path, destination: &Path) {
+    fs::create_dir_all(destination).unwrap();
+    for entry in fs::read_dir(source).unwrap() {
+        let entry = entry.unwrap();
+        let target = destination.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copy_dir(&entry.path(), &target);
+        } else {
+            fs::copy(entry.path(), target).unwrap();
+        }
+    }
+}
+
+fn setup(fixture: &Fixture, source: &str) -> Runtime<ViewerState> {
+    fixture.write(source);
+    let state = ViewerState::from_path(&fixture.entry(), None).expect("viewer state");
+    assert_eq!(state.error(), None, "fixture scene should load");
+    let mut rt = Runtime::new(state, view, (1024.0, 768.0), Env::new(false, 1.0));
+    rune::render::cpu_boot::attach_text(&mut rt.text.atlas);
+    rt.state.set_camera(1.0, [40.0, 120.0]);
+    rt.frame(0.0);
+    rt
+}
+
+fn settle(rt: &mut Runtime<ViewerState>, frames: usize) {
+    for _ in 0..frames {
+        rt.frame(1.0 / 60.0);
+    }
+}
+
+fn node_rect(rt: &Runtime<ViewerState>, id: &str) -> solidraw_core::Rect {
+    let node = rt.state.node_by_public_id(id).expect("node id");
+    rt.state.layout().get(node).expect("node layout").rect
+}
+
+fn screen_of(rt: &Runtime<ViewerState>, world: Point) -> [f32; 2] {
+    rt.state
+        .camera()
+        .world_to_screen([world.x as f32, world.y as f32])
+}
+
+fn center(rect: solidraw_core::Rect) -> Point {
+    Point::new(rect.x + rect.w * 0.5, rect.y + rect.h * 0.5)
+}
+
+fn drag(
+    rt: &mut Runtime<ViewerState>,
+    from: [f32; 2],
+    to: [f32; 2],
+) {
+    rt.pointer_move(from[0], from[1]);
+    rt.pointer_down(from[0], from[1]);
+    settle(rt, 1);
+    let steps = 6;
+    for step in 1..=steps {
+        let t = step as f32 / steps as f32;
+        rt.pointer_move(from[0] + (to[0] - from[0]) * t, from[1] + (to[1] - from[1]) * t);
+        settle(rt, 1);
+    }
+    rt.pointer_up(to[0], to[1]);
+    settle(rt, 3);
+}
+
+const ROW_SCENE: &str = r#"export default function Scene() {
+  return (
+    <row id="row" gap={12} pad={12}>
+      <box id="a" w={80} h={40} />
+      <box id="b" w={80} h={40} />
+      <box id="c" w={80} h={40} />
+    </row>
+  );
+}
+"#;
+
+#[test]
+fn sibling_reorder_inside_row_writes_reorder_child() {
+    let fixture = Fixture::new("reorder");
+    let mut rt = setup(&fixture, ROW_SCENE);
+    let a = center(node_rect(&rt, "a"));
+    let b = center(node_rect(&rt, "b"));
+    let start = screen_of(&rt, a);
+    let end = screen_of(&rt, b);
+
+    rt.pointer_move(start[0], start[1]);
+    rt.pointer_down(start[0], start[1]);
+    settle(&mut rt, 1);
+    for step in 1..=5 {
+        let t = step as f32 / 5.0;
+        rt.pointer_move(
+            start[0] + (end[0] - start[0]) * t,
+            start[1] + (end[1] - start[1]) * t,
+        );
+        settle(&mut rt, 1);
+    }
+    assert!(
+        rt.elements().iter().any(|element| element.key.as_deref() == Some("drop-slot")),
+        "drop slot indicator should be shown while dragging over a sibling"
+    );
+    rt.pointer_up(end[0], end[1]);
+    settle(&mut rt, 3);
+
+    let source = fixture.read();
+    let pos_b = source.find("<box id=\"b\"").unwrap();
+    let pos_a = source.find("<box id=\"a\"").unwrap();
+    let pos_c = source.find("<box id=\"c\"").unwrap();
+    assert!(pos_b < pos_a && pos_a < pos_c, "unexpected order:\n{source}");
+    assert_eq!(rt.state.error(), None);
+}
+
+#[test]
+fn gap_handle_drag_previews_and_writes_gap() {
+    let fixture = Fixture::new("gap");
+    let mut rt = setup(&fixture, ROW_SCENE);
+    let a = node_rect(&rt, "a");
+    let b = node_rect(&rt, "b");
+    let gap_center = Point::new(
+        (a.right() + b.x) * 0.5,
+        (a.y + a.h * 0.5 + b.y + b.h * 0.5) * 0.5,
+    );
+    let start = screen_of(&rt, gap_center);
+    let end = [start[0] + 20.0, start[1]];
+
+    rt.pointer_move(start[0], start[1]);
+    rt.pointer_down(start[0], start[1]);
+    settle(&mut rt, 1);
+    rt.pointer_move(end[0], end[1]);
+    settle(&mut rt, 2);
+    let live_b = node_rect(&rt, "b");
+    assert!(
+        (live_b.x - b.x - 20.0).abs() < 0.5,
+        "gap preview should move sibling live: {} -> {}",
+        b.x,
+        live_b.x
+    );
+    rt.pointer_up(end[0], end[1]);
+    settle(&mut rt, 3);
+
+    let source = fixture.read();
+    assert!(source.contains("gap={32}"), "expected gap 32 in:\n{source}");
+    // Formatting and comments outside the edited prop stay intact.
+    assert!(source.contains("<box id=\"a\" w={80} h={40} />"));
+}
+
+#[test]
+fn nudge_uses_relative_dx_dy_and_reset_offset_removes_them() {
+    let fixture = Fixture::new("nudge");
+    let mut rt = setup(&fixture, ROW_SCENE);
+    let a = center(node_rect(&rt, "a"));
+    let start = screen_of(&rt, a);
+    let end = [start[0] + 24.0, start[1] + 10.0];
+    drag(&mut rt, start, end);
+
+    let source = fixture.read();
+    assert!(source.contains("dx={24}"), "missing dx in:\n{source}");
+    assert!(source.contains("dy={10}"), "missing dy in:\n{source}");
+    let box_a = &source[source.find("<box id=\"a\"").unwrap()..];
+    let box_a_line = box_a.lines().next().unwrap();
+    assert!(!box_a_line.contains(" x=") && !box_a_line.contains(" y="), "layout child must not get absolute x/y: {box_a_line}");
+    assert!(rt.state.selected().len() == 1, "selection should survive reload");
+
+    rt.try_click("reset-offset").expect("reset button clickable");
+    settle(&mut rt, 3);
+    let reset = fixture.read();
+    assert!(!reset.contains("dx="), "dx not removed:\n{reset}");
+    assert!(!reset.contains("dy="), "dy not removed:\n{reset}");
+    assert_eq!(reset, ROW_SCENE, "reset should restore original source");
+}
+
+#[test]
+fn horizontal_resize_writes_w_only_preserving_auto_height() {
+    let source = r#"export default function Scene() {
+  return (
+    <row id="row" gap={12} pad={12}>
+      <box id="a" w={80} />
+      <box id="b" w={80} h={40} />
+    </row>
+  );
+}
+"#;
+    let fixture = Fixture::new("resize");
+    let mut rt = setup(&fixture, source);
+    let a = node_rect(&rt, "a");
+    let a_center = screen_of(&rt, center(a));
+    rt.pointer_move(a_center[0], a_center[1]);
+    rt.pointer_down(a_center[0], a_center[1]);
+    rt.pointer_up(a_center[0], a_center[1]);
+    settle(&mut rt, 2);
+
+    let right_mid = Point::new(a.right(), a.y + a.h * 0.5);
+    let start = screen_of(&rt, right_mid);
+    let end = [start[0] + 40.0, start[1]];
+    drag(&mut rt, start, end);
+
+    let edited = fixture.read();
+    assert!(edited.contains("w={120}"), "horizontal resize should update w:\n{edited}");
+    let a_line = edited
+        .lines()
+        .find(|line| line.contains("id=\"a\""))
+        .unwrap();
+    assert!(!a_line.contains("h="), "horizontal resize must not add h: {a_line}");
+    assert_eq!(rt.state.error(), None);
+}
+
+#[test]
+fn corner_resize_writes_w_and_h() {
+    let source = r#"export default function Scene() {
+  return (
+    <row id="row" gap={12} pad={12}>
+      <box id="a" w={80} h={40} />
+      <box id="b" w={80} h={40} />
+    </row>
+  );
+}
+"#;
+    let fixture = Fixture::new("corner-resize");
+    let mut rt = setup(&fixture, source);
+    let a = node_rect(&rt, "a");
+    let a_center = screen_of(&rt, center(a));
+    rt.pointer_move(a_center[0], a_center[1]);
+    rt.pointer_down(a_center[0], a_center[1]);
+    rt.pointer_up(a_center[0], a_center[1]);
+    settle(&mut rt, 2);
+    let se = Point::new(a.right(), a.bottom());
+    let start = screen_of(&rt, se);
+    let end = [start[0] + 20.0, start[1] + 15.0];
+    drag(&mut rt, start, end);
+    let edited = fixture.read();
+    assert!(edited.contains("w={100}"), "corner resize w:\n{edited}");
+    assert!(edited.contains("h={55}"), "corner resize h:\n{edited}");
+}
+
+#[test]
+fn arrow_end_handle_snaps_to_another_box_and_rewrites_to() {
+    let source = r#"export default function Scene() {
+  return (
+    <canvas id="board" w={520} h={260}>
+      <box id="a" x={20} y={20} w={80} h={40} />
+      <box id="b" x={200} y={20} w={80} h={40} />
+      <box id="c" x={200} y={150} w={80} h={40} />
+      <arrow id="edge" from="a" to="b" route="curve" />
+    </canvas>
+  );
+}
+"#;
+    let fixture = Fixture::new("arrow");
+    let mut rt = setup(&fixture, source);
+    let edge = rt.state.node_by_public_id("edge").expect("arrow");
+    let (mid, end) = {
+        let arrow = rt.state.layout().arrow(edge).expect("routed arrow");
+        let end = match *arrow.path.segments.last().expect("segment") {
+            PathSegment::Line { to } | PathSegment::Cubic { to, .. } => to,
+        };
+        let mid = {
+            let first = arrow.path.segments.first().copied().unwrap();
+            match first {
+                PathSegment::Line { to } => Point::new(
+                    (arrow.path.start.x + to.x) * 0.5,
+                    (arrow.path.start.y + to.y) * 0.5,
+                ),
+                PathSegment::Cubic { c1, c2, to } => {
+                    solidraw_core::CubicBezier::new(arrow.path.start, c1, c2, to).point_at(0.5)
+                }
+            }
+        };
+        (mid, end)
+    };
+    let mid_screen = screen_of(&rt, mid);
+    rt.pointer_move(mid_screen[0], mid_screen[1]);
+    rt.pointer_down(mid_screen[0], mid_screen[1]);
+    rt.pointer_up(mid_screen[0], mid_screen[1]);
+    settle(&mut rt, 2);
+    assert!(
+        rt.state.selected().iter().any(|loc| loc.file.ends_with("scene.tsx")),
+        "arrow should be selected"
+    );
+
+    let start = screen_of(&rt, end);
+    let c = center(node_rect(&rt, "c"));
+    let target = screen_of(&rt, c);
+    drag(&mut rt, start, target);
+
+    let edited = fixture.read();
+    let edge_line = edited
+        .lines()
+        .find(|line| line.contains("id=\"edge\""))
+        .unwrap();
+    assert!(
+        edge_line.contains("to=\"c\""),
+        "arrow to should rebind to c: {edge_line}\n{edited}"
+    );
+    assert!(edge_line.contains("from=\"a\""), "from should stay a: {edge_line}");
+}
+
+#[test]
+fn double_click_opens_inline_text_editor_and_commit_writes_text() {
+    let source = r#"export default function Scene() {
+  return (
+    <row id="row" gap={12} pad={12}>
+      <text id="label">Alpha</text>
+    </row>
+  );
+}
+"#;
+    let fixture = Fixture::new("inline-text");
+    let mut rt = setup(&fixture, source);
+    let label_center = screen_of(&rt, center(node_rect(&rt, "label")));
+    rt.pointer_move(label_center[0], label_center[1]);
+    rt.pointer_down(label_center[0], label_center[1]);
+    rt.pointer_up(label_center[0], label_center[1]);
+    settle(&mut rt, 1);
+    rt.pointer_down(label_center[0], label_center[1]);
+    rt.pointer_up(label_center[0], label_center[1]);
+    settle(&mut rt, 3);
+
+    assert!(
+        rt.elements()
+            .iter()
+            .any(|element| element.key.as_deref() == Some("inline-text-input")),
+        "double-click should mount inline text input"
+    );
+    rt.key(KeyEvent {
+        key: Key::Text("Beta".into()),
+        mods: Mods::default(),
+    });
+    settle(&mut rt, 2);
+    rt.key(KeyEvent {
+        key: Key::Enter,
+        mods: Mods::default(),
+    });
+    settle(&mut rt, 3);
+
+    let edited = fixture.read();
+    assert!(edited.contains(">Beta</text>"), "expected committed text:\n{edited}");
+    let label = rt.state.node_by_public_id("label").unwrap();
+    assert_eq!(rt.state.scene().text_content(label), "Beta");
+    assert!(
+        !rt.elements()
+            .iter()
+            .any(|element| element.key.as_deref() == Some("inline-text-input")),
+        "editor should close after commit"
+    );
+}
+
+#[test]
+fn dynamic_for_edit_is_refused_with_toast_and_scene_restores() {
+    let source = r#"export default function Scene() {
+  const items = [1, 2];
+  return (
+    <row id="row" gap={12} pad={12}>
+      {items.map((item) => <box id="item" w={80} h={40} />)}
+    </row>
+  );
+}
+"#;
+    let fixture = Fixture::new("dynamic");
+    let mut rt = setup(&fixture, source);
+    let node = rt.state.node_by_public_id("item").unwrap();
+    let before = rt.state.layout().get(node).unwrap().rect;
+    let start = screen_of(&rt, center(before));
+    let end = [start[0], start[1] + 30.0];
+    drag(&mut rt, start, end);
+
+    let after = rt.state.layout().get(node).unwrap().rect;
+    assert!((after.y - before.y).abs() < 1e-6, "preview should snap back after refusal");
+    assert_eq!(fixture.read(), source, "dynamic edit must not change the file");
+    assert!(rt.state.toast().is_some(), "a toast should explain the refusal");
+    assert!(
+        rt.elements().iter().any(|element| element.key.as_deref() == Some("toast")),
+        "toast should be rendered"
+    );
+    let toast = rt.state.toast().unwrap().to_ascii_lowercase();
+    assert!(toast.contains("dynamic") || toast.contains("expression"), "toast: {toast}");
+}
+
+#[test]
+fn undo_and_redo_shortcuts_revert_and_reapply_tsx() {
+    let fixture = Fixture::new("undo-redo");
+    let mut rt = setup(&fixture, ROW_SCENE);
+    let a = center(node_rect(&rt, "a"));
+    let start = screen_of(&rt, a);
+    let end = [start[0] + 20.0, start[1] + 8.0];
+    drag(&mut rt, start, end);
+    let edited = fixture.read();
+    assert_ne!(edited, ROW_SCENE);
+
+    rt.key(KeyEvent {
+        key: Key::Command('z'),
+        mods: Mods { cmd: true, ..Mods::default() },
+    });
+    settle(&mut rt, 3);
+    assert_eq!(fixture.read(), ROW_SCENE, "undo should restore exact original TSX");
+    assert_eq!(rt.state.error(), None);
+
+    rt.key(KeyEvent {
+        key: Key::Command('z'),
+        mods: Mods {
+            cmd: true,
+            shift: true,
+            ..Mods::default()
+        },
+    });
+    settle(&mut rt, 3);
+    assert_eq!(fixture.read(), edited, "redo should reapply the exact edit");
+    assert_eq!(rt.state.error(), None);
+}
+
+#[test]
+fn toolbar_creates_nodes_with_readable_ids_and_delete_key_removes_selected() {
+    let source = r#"export default function Scene() {
+  return (
+    <row id="row" gap={12} pad={12}>
+      <box id="a" w={80} h={40} />
+      <box id="b" w={80} h={40} />
+    </row>
+  );
+}
+"#;
+    let fixture = Fixture::new("toolbar");
+    let mut rt = setup(&fixture, source);
+    // Select a so the arrow binds a -> b and new nodes append to its parent row.
+    let a = screen_of(&rt, center(node_rect(&rt, "a")));
+    rt.pointer_move(a[0], a[1]);
+    rt.pointer_down(a[0], a[1]);
+    rt.pointer_up(a[0], a[1]);
+    settle(&mut rt, 2);
+
+    for key in ["toolbar-box", "toolbar-note", "toolbar-frame", "toolbar-arrow"] {
+        rt.try_click(key).unwrap_or_else(|error| panic!("{key}: {error}"));
+        settle(&mut rt, 3);
+    }
+    let created = fixture.read();
+    for needle in ["<box w={120} h={80}", "<note title=\"Note\"", "<frame title=\"Frame\"", "<arrow id=\""] {
+        assert!(created.contains(needle), "missing `{needle}` in:\n{created}");
+    }
+    assert!(created.contains("from=\"a\""), "arrow should bind selected node:\n{created}");
+    assert!(rt.state.error().is_none(), "error: {:?}", rt.state.error());
+
+    // Select the newly created/last arrow, then delete it with the Delete key.
+    let arrow_id = created
+        .split("<arrow id=\"")
+        .nth(1)
+        .and_then(|rest| rest.split('"').next())
+        .unwrap()
+        .to_owned();
+    let arrow_node = rt.state.node_by_public_id(&arrow_id).expect("created arrow");
+    let arrow_point = {
+        let arrow = rt.state.layout().arrow(arrow_node).expect("routed arrow");
+        match *arrow.path.segments.first().unwrap() {
+            PathSegment::Line { to } => Point::new(
+                (arrow.path.start.x + to.x) * 0.5,
+                (arrow.path.start.y + to.y) * 0.5,
+            ),
+            PathSegment::Cubic { c1, c2, to } => {
+                solidraw_core::CubicBezier::new(arrow.path.start, c1, c2, to).point_at(0.5)
+            }
+        }
+    };
+    let arrow_screen = screen_of(&rt, arrow_point);
+    rt.pointer_move(arrow_screen[0], arrow_screen[1]);
+    rt.pointer_down(arrow_screen[0], arrow_screen[1]);
+    rt.pointer_up(arrow_screen[0], arrow_screen[1]);
+    settle(&mut rt, 2);
+    rt.key(KeyEvent {
+        key: Key::Delete,
+        mods: Mods::default(),
+    });
+    settle(&mut rt, 3);
+    let deleted = fixture.read();
+    assert!(
+        !deleted.contains(&format!("id=\"{arrow_id}\"")),
+        "Delete key should remove the selected arrow:\n{deleted}"
+    );
+}
+
+#[test]
+fn detach_child_onto_canvas_sets_explicit_xy() {
+    let source = r#"export default function Scene() {
+  return (
+    <canvas id="board" w={520} h={320}>
+      <row id="row" gap={8} pad={12}>
+        <box id="a" w={80} h={40} />
+        <box id="b" w={80} h={40} />
+      </row>
+    </canvas>
+  );
+}
+"#;
+    let fixture = Fixture::new("detach");
+    let mut rt = setup(&fixture, source);
+    let a = center(node_rect(&rt, "a"));
+    let start = screen_of(&rt, a);
+    let board = node_rect(&rt, "board");
+    let target_world = Point::new(board.right() - 60.0, board.bottom() - 60.0);
+    let end = screen_of(&rt, target_world);
+    drag(&mut rt, start, end);
+
+    let edited = fixture.read();
+    let row_start = edited.find("<row").unwrap();
+    let row_end = edited.find("</row>").unwrap();
+    let row_slice = &edited[row_start..row_end];
+    assert!(!row_slice.contains("id=\"a\""), "a should leave the row:\n{edited}");
+    let a_line = edited
+        .lines()
+        .find(|line| line.contains("id=\"a\""))
+        .unwrap();
+    assert!(a_line.contains("x={"), "detach should write x: {a_line}");
+    assert!(a_line.contains("y={"), "detach should write y: {a_line}");
+    assert!(!a_line.contains("dx="), "detach should drop dx: {a_line}");
+}
