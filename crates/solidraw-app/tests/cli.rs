@@ -629,6 +629,13 @@ fn skill_prints_manual_and_example_checks_clean() {
     assert!(manual.contains("solidraw check"));
     assert!(manual.contains("solidraw export"));
     assert!(manual.contains("pages/_meta.ts"));
+    let skill_path =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/solidraw/SKILL.md");
+    assert_eq!(
+        manual,
+        fs::read_to_string(&skill_path).unwrap(),
+        "`solidraw skill` output drifted from skills/solidraw/SKILL.md"
+    );
 
     let start = manual
         .find("```tsx\nexport const name = \"Overview\";\n\nexport default function")
@@ -654,4 +661,81 @@ fn open_is_a_clean_stub() {
     let output = env.run(temp.path(), &["open"]);
     assert_eq!(output.status.code(), Some(1));
     assert!(stderr(&output).contains("desktop viewer coming in next task"));
+}
+
+fn copy_examples(source: &Path, destination: &Path) {
+    fs::create_dir_all(destination).unwrap();
+    for entry in fs::read_dir(source).unwrap() {
+        let entry = entry.unwrap();
+        let name = entry.file_name();
+        if name == "node_modules" || name == "dist" {
+            continue;
+        }
+        let target = destination.join(name);
+        if entry.file_type().unwrap().is_dir() {
+            copy_examples(&entry.path(), &target);
+        } else {
+            fs::copy(entry.path(), target).unwrap();
+        }
+    }
+}
+
+#[test]
+fn examples_check_and_export_cleanly_with_matching_typings() {
+    let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
+    assert_eq!(
+        fs::read_to_string(examples.join("solidraw-jsx.d.ts")).unwrap(),
+        solidraw_core::jsx_dts(),
+        "examples/solidraw-jsx.d.ts must match the bundled jsx.d.ts"
+    );
+
+    let temp = TempDir::new("examples");
+    let env = Env::new(temp.path());
+    let root = temp.join("examples");
+    copy_examples(&examples, &root);
+    copy_dir(&vendor_dir(), &root.join("node_modules"));
+
+    let mut scenes = 0usize;
+    for entry in fs::read_dir(&root).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().and_then(|extension| extension.to_str()) != Some("tsx") {
+            continue;
+        }
+        scenes += 1;
+        let name = path.file_stem().unwrap().to_string_lossy().into_owned();
+        let path_text = path.to_str().unwrap().to_owned();
+
+        let check = env.run(&root, &["check", &path_text, "--json"]);
+        assert_success(&check, &["check", &path_text, "--json"]);
+        let report: Value = serde_json::from_str(&stdout(&check)).unwrap();
+        assert_eq!(report["ok"], true, "{name}: {report}");
+        assert_eq!(report["summary"]["errors"], 0, "{name}: {report}");
+        assert_eq!(report["summary"]["warnings"], 0, "{name}: {report}");
+        assert_eq!(report["diagnostics"].as_array().unwrap().len(), 0);
+        assert!(report["bounds"]["w"].as_f64().unwrap() > 0.0, "{name}: {report}");
+        assert!(report["bounds"]["h"].as_f64().unwrap() > 0.0, "{name}: {report}");
+
+        let svg_path = temp.join(format!("{name}.svg"));
+        let svg_text = svg_path.to_str().unwrap().to_owned();
+        let svg = env.run(
+            &root,
+            &["export", &path_text, "--format", "svg", "--out", &svg_text],
+        );
+        assert_success(&svg, &["export", &path_text, "--format", "svg"]);
+        roxmltree::Document::parse(&fs::read_to_string(&svg_path).unwrap())
+            .unwrap_or_else(|error| panic!("{name}: invalid SVG: {error}"));
+
+        let png_path = temp.join(format!("{name}.png"));
+        let png_text = png_path.to_str().unwrap().to_owned();
+        let png = env.run(
+            &root,
+            &["export", &path_text, "--format", "png", "--out", &png_text],
+        );
+        assert_success(&png, &["export", &path_text, "--format", "png"]);
+        let bytes = fs::read(&png_path).unwrap();
+        assert_eq!(&bytes[..8], b"\x89PNG\r\n\x1a\n", "{name}: invalid PNG");
+        let (width, height) = png_dimensions(&bytes);
+        assert!(width > 0 && height > 0, "{name}: empty PNG");
+    }
+    assert!(scenes >= 3, "expected at least three example scenes, found {scenes}");
 }

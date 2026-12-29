@@ -48,6 +48,9 @@ unused_workspace_dependencies = "allow"
 [workspace.lints.rust]
 unsafe_code = "forbid"
 
+[profile.release]
+strip = "symbols"
+
 [profile.dev.package.resvg]
 opt-level = 3
 

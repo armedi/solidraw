@@ -4,7 +4,7 @@ use std::io::{self, Write};
 
 use crate::error::{AppError, AppResult};
 
-pub const SKILL: &str = include_str!("../SKILL.md");
+pub const SKILL: &str = include_str!("../../../skills/solidraw/SKILL.md");
 
 pub fn run_skill() -> AppResult<i32> {
     let mut stdout = io::stdout().lock();

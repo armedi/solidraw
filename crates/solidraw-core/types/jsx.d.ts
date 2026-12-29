@@ -104,6 +104,18 @@ export type EventProps = {
   onPointerLeave?: SolidrawEventHandler;
   onpointerleave?: SolidrawEventHandler;
   "on:pointerleave"?: SolidrawEventHandler;
+  onPointerOver?: SolidrawEventHandler;
+  onpointerover?: SolidrawEventHandler;
+  "on:pointerover"?: SolidrawEventHandler;
+  onPointerOut?: SolidrawEventHandler;
+  onpointerout?: SolidrawEventHandler;
+  "on:pointerout"?: SolidrawEventHandler;
+  onPointerCancel?: SolidrawEventHandler;
+  onpointercancel?: SolidrawEventHandler;
+  "on:pointercancel"?: SolidrawEventHandler;
+  onContextMenu?: SolidrawEventHandler;
+  oncontextmenu?: SolidrawEventHandler;
+  "on:contextmenu"?: SolidrawEventHandler;
   onDragStart?: SolidrawEventHandler;
   ondragstart?: SolidrawEventHandler;
   "on:dragstart"?: SolidrawEventHandler;
@@ -127,6 +139,8 @@ export interface LayoutCommon extends EventProps {
   opacity?: number;
   rotation?: number;
   ref?: unknown;
+  /** Marks an intended overlap so `solidraw check` does not warn about it. */
+  "data-overlay"?: boolean | string;
   "data-solidraw-id"?: string;
 }
 
@@ -165,10 +179,18 @@ export type CanvasProps = ContainerProps;
 export type BoxProps = TexturedProps & {
   shape?: Shape;
   label?: string;
+  gap?: number;
+  pad?: Padding;
+  align?: Align;
+  justify?: Justify;
   children?: unknown;
 };
 
-export type TextProps = TexturedProps & { children?: unknown };
+export type TextProps = TexturedProps & {
+  /** Alignment inside a table cell; ignored on standalone text. */
+  align?: Align;
+  children?: unknown;
+};
 
 export type ArrowProps = StyledProps & {
   from: Endpoint;
@@ -184,7 +206,11 @@ export type ArrowProps = StyledProps & {
   children?: never;
 };
 
-export type TableProps = TexturedProps & { title?: string; children?: unknown };
+export type TableProps = TexturedProps & {
+  title?: string;
+  pad?: Padding;
+  children?: unknown;
+};
 export type TableSectionProps = EventProps & { id?: string; children?: unknown };
 export type TableRowProps = TableSectionProps;
 export type CellProps = EventProps & {
@@ -204,6 +230,11 @@ export type NoteProps = TexturedProps & {
   title?: string;
   anchor?: string;
   side?: Side;
+  gap?: number;
+  pad?: Padding;
+  align?: Align;
+  justify?: Justify;
+  wrap?: boolean;
   children?: unknown;
 };
 
