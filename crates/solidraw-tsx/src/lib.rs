@@ -1,0 +1,21 @@
+//! Oxc-based TSX transform and module resolver for SoliDraw v2.
+//!
+//! This crate is pure Rust and never executes JavaScript. It strips TypeScript
+//! types, lowers SolidJS JSX to `@solidjs/universal` runtime calls with exact
+//! original-source `SourceLoc` spans on intrinsic elements, resolves project and
+//! `node_modules` imports through `oxc_resolver`, and prepares a module graph
+//! consumed by `solidraw-js`.
+
+mod error;
+mod graph;
+mod jsx;
+mod loc;
+mod resolver;
+mod text;
+mod transform;
+
+pub use error::TsxError;
+pub use graph::{GraphOptions, ModuleGraph, ModuleId, PreparedModule, prepare_module_graph};
+pub use loc::format_source_loc;
+pub use resolver::{ModuleKind, ModuleResolver, ResolvedModule};
+pub use transform::{ImportKind, ImportRequest, TransformOptions, TransformOutput, transform_tsx};
