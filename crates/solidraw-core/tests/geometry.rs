@@ -127,6 +127,37 @@ fn cubic_bezier_loop_finds_all_local_minima() {
 }
 
 #[test]
+fn cubic_bezier_refines_endpoint_minima() {
+    let line = CubicBezier::new(
+        Point::new(0.0, 0.0),
+        Point::new(400.0, 0.0),
+        Point::new(800.0, 0.0),
+        Point::new(1200.0, 0.0),
+    );
+    for (query, expected_t) in [
+        (Point::new(6.0, 0.0), 0.005),
+        (Point::new(1194.0, 0.0), 0.995),
+    ] {
+        let hit = line.nearest(query);
+        assert!(
+            hit.distance < 1e-4,
+            "endpoint hit distance {}",
+            hit.distance
+        );
+        assert!((hit.t - expected_t).abs() < 1e-4, "t {}", hit.t);
+    }
+
+    let mut path = Path::new(Point::new(0.0, 0.0));
+    path.segments.push(PathSegment::Cubic {
+        c1: Point::new(400.0, 0.0),
+        c2: Point::new(800.0, 0.0),
+        to: Point::new(1200.0, 0.0),
+    });
+    assert!(path.hit_test(Point::new(6.0, 0.0), 4.0).is_some());
+    assert!(path.hit_test(Point::new(1194.0, 0.0), 4.0).is_some());
+}
+
+#[test]
 fn composite_path_hit_testing_and_bounds() {
     let mut path = Path::new(Point::new(0.0, 0.0));
     path.segments.push(PathSegment::Line {

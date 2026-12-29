@@ -58,7 +58,7 @@ impl SceneGraph {
         &mut self,
         parent: NodeId,
         snapshot: SceneSnapshot,
-    ) -> Result<NodeId, SceneError> {
+    ) -> Result<(), SceneError> {
         if snapshot.kind == ElementKind::Root {
             return Err(SceneError::InvalidKind(snapshot.kind));
         }
@@ -75,11 +75,10 @@ impl SceneGraph {
             self.set_prop(id, name, value)?;
         }
         for child in snapshot.children {
-            let child_id = self.insert_child_snapshot(id, child)?;
-            self.insert_before(id, child_id, None)?;
+            self.insert_child_snapshot(id, child)?;
         }
         self.insert_before(parent, id, None)?;
-        Ok(id)
+        Ok(())
     }
 }
 

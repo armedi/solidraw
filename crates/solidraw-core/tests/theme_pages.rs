@@ -58,6 +58,11 @@ fn light_and_dark_themes_have_distinct_crisp_tokens() {
     assert_eq!(Rgba::rgb(0x0a, 0xbc, 0xde).to_hex(), "#0abcde");
     assert_eq!(Rgba::rgba(1, 2, 3, 4).to_hex(), "#01020304");
     assert_eq!(Rgba::from_hex("not-hex"), None);
+    assert_eq!(Rgba::from_hex("#éa"), None);
+    assert_eq!(Rgba::from_hex("#+10000"), None);
+    assert_eq!(Rgba::from_hex("#12g"), None);
+    assert_eq!(Theme::Light.resolve("#éa", ColorRole::Fill), None);
+    assert_eq!(Rgba::from_hex("#ABC"), Some(Rgba::rgb(0xaa, 0xbb, 0xcc)));
 }
 
 #[test]
@@ -125,4 +130,42 @@ fn page_entries_keep_name_and_module_path_metadata() {
     assert_eq!(ordered[0].display_name(), "a");
     assert_eq!(ordered[1].display_name(), "Bee");
     assert_eq!(ordered[1].module_path, "pages/b.tsx");
+
+    // Duplicate slugs keep the first entry and are emitted once, with or
+    // without explicit metadata order.
+    let duplicated = vec![
+        PageEntry {
+            slug: "home".to_owned(),
+            name: Some("First".to_owned()),
+            module_path: "pages/home.tsx".to_owned(),
+        },
+        PageEntry {
+            slug: "home".to_owned(),
+            name: Some("Second".to_owned()),
+            module_path: "pages/home/index.tsx".to_owned(),
+        },
+        PageEntry {
+            slug: "about".to_owned(),
+            name: None,
+            module_path: "pages/about.tsx".to_owned(),
+        },
+    ];
+    let ordered = order_pages(&duplicated, &PagesMeta::default());
+    assert_eq!(
+        ordered
+            .iter()
+            .map(|page| page.slug.as_str())
+            .collect::<Vec<_>>(),
+        vec!["about", "home"]
+    );
+    assert_eq!(ordered[1].name.as_deref(), Some("First"));
+    let ordered = order_pages(
+        &duplicated,
+        &PagesMeta {
+            order: Some(vec!["home".to_owned()]),
+        },
+    );
+    assert_eq!(ordered.len(), 2);
+    assert_eq!(ordered[0].slug, "home");
+    assert_eq!(ordered[0].name.as_deref(), Some("First"));
 }

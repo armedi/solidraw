@@ -188,6 +188,21 @@ fn props_typed_round_trip_and_finite_validation() {
     let handler: PropValue = serde_json::from_str("{\"$handler\": 9}").unwrap();
     assert_eq!(handler, PropValue::Handler(HandlerRef::new(9)));
     assert_eq!(
+        PropValue::from(serde_json::json!({"$handler": 7})),
+        PropValue::Handler(HandlerRef::new(7))
+    );
+    assert!(matches!(
+        PropValue::from(serde_json::json!({"$handler": 7, "extra": 1})),
+        PropValue::Object(_)
+    ));
+    assert_eq!(
+        PropValue::from(serde_json::json!({"nested": [{"$handler": 8}]})),
+        PropValue::from(BTreeMap::from([(
+            "nested".to_owned(),
+            PropValue::Array(vec![PropValue::Handler(HandlerRef::new(8))]),
+        )]))
+    );
+    assert_eq!(
         graph.set_prop(NodeId(999), "x", 1.0),
         Err(SceneError::UnknownNode(NodeId(999)))
     );
@@ -530,6 +545,7 @@ fn snapshot_round_trip_and_from_snapshot_validation() {
         .create_element(ElementKind::Row, Some(key("pages/home.tsx", 3)))
         .unwrap();
     graph.set_prop(row, "gap", 12).unwrap();
+    graph.set_prop(row, "ratio", 90.28571428571429_f64).unwrap();
     let text = graph.create_text("hello").unwrap();
     let note = graph
         .create_element(ElementKind::Note, Some(key("pages/home.tsx", 5)))
@@ -547,6 +563,7 @@ fn snapshot_round_trip_and_from_snapshot_validation() {
     let rebuilt = SceneGraph::from_snapshot(snapshot.clone()).unwrap();
     assert_eq!(rebuilt.snapshot(), snapshot);
     assert_eq!(rebuilt.text_content(rebuilt.root().children()[0]), "hello");
+    assert!(solidraw_core::diff(&rebuilt, &graph).unwrap().is_empty());
 
     let mut bad = snapshot;
     bad.kind = ElementKind::Box;

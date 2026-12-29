@@ -191,7 +191,7 @@ pub fn nearest_on_segment(point: Point, a: Point, b: Point) -> PathHit {
 }
 
 /// Closest point on a polyline. Returns `None` for an empty point list and a
-/// zero-distance point hit for a single point.
+/// point hit at that point for a single point.
 pub fn nearest_on_polyline(point: Point, points: &[Point]) -> Option<PathHit> {
     let first = *points.first()?;
     if points.len() == 1 {
@@ -275,22 +275,33 @@ impl CubicBezier {
             consider(index as f64 / SAMPLES as f64, d2, &mut best_t, &mut best_d2);
         }
 
-        for index in 1..SAMPLES {
-            if samples[index] <= samples[index - 1] && samples[index] <= samples[index + 1] {
-                let mut lo = (index - 1) as f64 / SAMPLES as f64;
-                let mut hi = (index + 1) as f64 / SAMPLES as f64;
-                for _ in 0..40 {
-                    let m1 = lo + (hi - lo) / 3.0;
-                    let m2 = hi - (hi - lo) / 3.0;
-                    if eval(m1) <= eval(m2) {
-                        hi = m2;
-                    } else {
-                        lo = m1;
-                    }
-                }
-                let t = (lo + hi) / 2.0;
-                consider(t, eval(t), &mut best_t, &mut best_d2);
+        for index in 0..=SAMPLES {
+            let is_minimum = (index == 0 || samples[index] <= samples[index - 1])
+                && (index == SAMPLES || samples[index] <= samples[index + 1]);
+            if !is_minimum {
+                continue;
             }
+            let mut lo = if index == 0 {
+                0.0
+            } else {
+                (index - 1) as f64 / SAMPLES as f64
+            };
+            let mut hi = if index == SAMPLES {
+                1.0
+            } else {
+                (index + 1) as f64 / SAMPLES as f64
+            };
+            for _ in 0..40 {
+                let m1 = lo + (hi - lo) / 3.0;
+                let m2 = hi - (hi - lo) / 3.0;
+                if eval(m1) <= eval(m2) {
+                    hi = m2;
+                } else {
+                    lo = m1;
+                }
+            }
+            let t = (lo + hi) / 2.0;
+            consider(t, eval(t), &mut best_t, &mut best_d2);
         }
 
         PathHit {

@@ -26,6 +26,9 @@ impl Rgba {
     /// Parse `#rgb`, `#rrggbb` or `#rrggbbaa`.
     pub fn from_hex(value: &str) -> Option<Self> {
         let hex = value.strip_prefix('#')?;
+        if !hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            return None;
+        }
         match hex.len() {
             3 => {
                 let r = u8::from_str_radix(&hex[0..1], 16).ok()? * 17;

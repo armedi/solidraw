@@ -128,28 +128,36 @@ pub fn natural_cmp(a: &str, b: &str) -> Ordering {
 /// Order page slugs using `_meta.ts` order first, then natural case-insensitive
 /// order. Unknown and duplicate `order` entries are ignored.
 pub fn order_slugs(slugs: &[String], meta: &PagesMeta) -> Vec<String> {
-    let mut ordered: Vec<String> = Vec::with_capacity(slugs.len());
+    let mut unique_slugs: Vec<&String> = Vec::with_capacity(slugs.len());
+    for slug in slugs {
+        if !unique_slugs.contains(&slug) {
+            unique_slugs.push(slug);
+        }
+    }
+    let mut ordered: Vec<String> = Vec::with_capacity(unique_slugs.len());
     if let Some(order) = &meta.order {
         for wanted in order {
             if ordered.iter().any(|slug| slug == wanted) {
                 continue;
             }
-            if let Some(found) = slugs.iter().find(|slug| *slug == wanted) {
+            if let Some(found) = unique_slugs.iter().copied().find(|slug| *slug == wanted) {
                 ordered.push(found.clone());
             }
         }
     }
-    let mut remaining: Vec<String> = slugs
+    let mut remaining: Vec<String> = unique_slugs
         .iter()
-        .filter(|slug| !ordered.contains(slug))
-        .cloned()
+        .copied()
+        .filter(|slug| !ordered.iter().any(|ordered_slug| ordered_slug == *slug))
+        .map(|slug| (*slug).clone())
         .collect();
     remaining.sort_by(|a, b| natural_cmp(a, b));
     ordered.extend(remaining);
     ordered
 }
 
-/// Order page entries by the same rules as [`order_slugs`].
+/// Order page entries by the same rules as [`order_slugs`]. Duplicate slugs
+/// keep the first entry in input order.
 pub fn order_pages(pages: &[PageEntry], meta: &PagesMeta) -> Vec<PageEntry> {
     let slugs: Vec<String> = pages.iter().map(|page| page.slug.clone()).collect();
     order_slugs(&slugs, meta)

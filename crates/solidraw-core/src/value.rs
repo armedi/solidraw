@@ -186,12 +186,21 @@ impl From<serde_json::Value> for PropValue {
             serde_json::Value::Array(values) => {
                 PropValue::Array(values.into_iter().map(PropValue::from).collect())
             }
-            serde_json::Value::Object(values) => PropValue::Object(
-                values
-                    .into_iter()
-                    .map(|(key, value)| (key, PropValue::from(value)))
-                    .collect(),
-            ),
+            serde_json::Value::Object(values) => {
+                if values.len() == 1
+                    && let Some(serde_json::Value::Number(number)) = values.get("$handler")
+                    && let Some(id) = number.as_u64()
+                    && let Ok(id) = u32::try_from(id)
+                {
+                    return PropValue::Handler(HandlerRef::new(id));
+                }
+                PropValue::Object(
+                    values
+                        .into_iter()
+                        .map(|(key, value)| (key, PropValue::from(value)))
+                        .collect(),
+                )
+            }
         }
     }
 }

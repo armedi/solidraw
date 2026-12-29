@@ -281,6 +281,46 @@ fn explicit_key_conflicts_and_instance_disambiguators() {
         graph.nodes_by_key(graph.node(a).unwrap().source().unwrap()),
         vec![a, b]
     );
+
+    // Two different explicit instance keys with no public ids still conflict.
+    let mut old_keys = SceneGraph::new();
+    let old_keyed = old_keys
+        .create_element(
+            ElementKind::Note,
+            Some(StructuralKey::with_instance(
+                loc(7, 0, 10),
+                InstanceKey::Key("a".to_owned()),
+            )),
+        )
+        .unwrap();
+    old_keys
+        .insert_before(NodeId::ROOT, old_keyed, None)
+        .unwrap();
+    let mut new_keys = SceneGraph::new();
+    let new_keyed = new_keys
+        .create_element(
+            ElementKind::Note,
+            Some(StructuralKey::with_instance(
+                loc(7, 0, 10),
+                InstanceKey::Key("b".to_owned()),
+            )),
+        )
+        .unwrap();
+    new_keys
+        .insert_before(NodeId::ROOT, new_keyed, None)
+        .unwrap();
+    let key_ops = diff(&old_keys, &new_keys).unwrap();
+    assert!(
+        key_ops
+            .iter()
+            .any(|op| matches!(op, SceneOp::DestroyNode { id } if *id == old_keyed))
+    );
+    assert!(
+        key_ops
+            .iter()
+            .any(|op| matches!(op, SceneOp::CreateElement { .. }))
+    );
+    assert_diff_roundtrip(&old_keys, &new_keys);
 }
 
 #[test]
