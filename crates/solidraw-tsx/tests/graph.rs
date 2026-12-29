@@ -5,6 +5,9 @@ use std::{
     sync::atomic::{AtomicU64, Ordering},
 };
 
+use oxc_allocator::Allocator;
+use oxc_parser::Source;
+use oxc_span::SourceType;
 use solidraw_tsx::{GraphOptions, ModuleId, ModuleKind, TsxError, prepare_module_graph};
 
 static NEXT_ID: AtomicU64 = AtomicU64::new(0);
@@ -328,6 +331,171 @@ fn rejects_dynamic_require_in_commonjs_package_with_structured_error() {
             assert_eq!(package.as_deref(), Some("badpkg"));
             assert!(path.contains("node_modules/badpkg/index.js"), "{path}");
             assert!(reason.contains("string literal"), "{reason}");
+        }
+        other => panic!("expected UnsupportedCommonJs, got {other:?}"),
+    }
+}
+
+#[test]
+fn absent_or_external_runtime_is_treated_as_host_provided() {
+    let dir = TempDir::new("host-runtime");
+    dir.write("package.json", r#"{"name":"app","type":"module"}"#);
+    dir.write("src/entry.tsx", "export default () => <box />;\n");
+
+    let opts = GraphOptions {
+        project_root: dir.0.clone(),
+        runtime_module: "solidraw:runtime".to_owned(),
+        virtual_modules: BTreeMap::new(),
+        externals: BTreeSet::new(),
+    };
+    let graph = prepare_module_graph(Path::new("src/entry.tsx"), &opts).unwrap();
+    let entry_id = ModuleId::from("src/entry.tsx");
+    let entry = graph.get(&entry_id).unwrap();
+    assert!(
+        entry
+            .code
+            .contains("import * as __rt from \"solidraw:runtime\""),
+        "{}",
+        entry.code
+    );
+    assert!(!entry.imports.contains_key("solidraw:runtime"));
+    assert!(
+        !graph
+            .modules
+            .contains_key(&ModuleId::from("solidraw:runtime"))
+    );
+
+    let mut opts = opts;
+    opts.virtual_modules.insert(
+        "solidraw:runtime".to_owned(),
+        "export const createElement = () => ({});".to_owned(),
+    );
+    opts.externals.insert("solidraw:runtime".to_owned());
+    let graph = prepare_module_graph(Path::new("src/entry.tsx"), &opts).unwrap();
+    assert!(
+        !graph
+            .modules
+            .contains_key(&ModuleId::from("solidraw:runtime"))
+    );
+    assert!(
+        !graph
+            .get(&entry_id)
+            .unwrap()
+            .imports
+            .contains_key("solidraw:runtime")
+    );
+}
+
+#[test]
+fn commonjs_wrapper_handles_hashbang_jsx_dynamic_import_and_cjs_cache_clear() {
+    let dir = TempDir::new("cjs-jsx");
+    dir.write("package.json", r#"{"name":"app","type":"module"}"#);
+    dir.write(
+        "src/entry.ts",
+        "import pkg from \"pkg-jsx-cjs\";\nexport const value = pkg;\n",
+    );
+    dir.write(
+        "node_modules/pkg-jsx-cjs/package.json",
+        r#"{"name":"pkg-jsx-cjs","main":"index.cjs","exports":{".":"./index.cjs"}}"#,
+    );
+    dir.write(
+        "node_modules/pkg-jsx-cjs/index.cjs",
+        r#"#!/usr/bin/env node
+module.exports = <box />;
+import("./lazy.js").then(() => {});
+module.exports.nested = function (require) { return require(name); };
+"#,
+    );
+    dir.write("node_modules/pkg-jsx-cjs/lazy.js", "module.exports = 1;\n");
+    dir.write(
+        "node_modules/solid-js/package.json",
+        r#"{"name":"solid-js","type":"module","exports":{".":{"browser":"./browser.js","default":"./default.js"}}}"#,
+    );
+    dir.write(
+        "node_modules/solid-js/browser.js",
+        "export const Show = () => null;\n",
+    );
+    dir.write(
+        "node_modules/solid-js/default.js",
+        "export const Show = () => null;\n",
+    );
+
+    let opts = graph_options(&dir.0);
+    let graph = prepare_module_graph(Path::new("src/entry.ts"), &opts).unwrap();
+    let lazy_id = ModuleId::from("node_modules/pkg-jsx-cjs/index.cjs?cjs");
+    let lazy = graph.get(&lazy_id).unwrap();
+    assert!(!lazy.code.contains("#!"), "{}", lazy.code);
+    assert!(lazy.code.contains("catch (error)"), "{}", lazy.code);
+    assert!(lazy.code.contains("_m = undefined;"), "{}", lazy.code);
+    assert!(
+        lazy.code
+            .contains("const __rt = require(\"solidraw:runtime\")"),
+        "{}",
+        lazy.code
+    );
+    assert!(lazy.code.contains("import(\"./lazy.js\")"), "{}", lazy.code);
+    assert!(lazy.imports.contains_key("./lazy.js"), "{:?}", lazy.imports);
+    assert!(
+        lazy.imports.contains_key("solidraw:runtime"),
+        "{:?}",
+        lazy.imports
+    );
+    for module in graph.modules.values() {
+        let allocator = Allocator::default();
+        let parsed =
+            Source::from_str(&module.code, SourceType::mjs().with_jsx(false), &allocator).parse();
+        assert!(
+            parsed.diagnostics.is_empty(),
+            "module {} failed to parse:\n{}\n{:?}",
+            module.id,
+            module.code,
+            parsed.diagnostics
+        );
+    }
+}
+
+#[test]
+fn rejects_module_require_and_free_require_in_esm() {
+    let dir = TempDir::new("bad-require");
+    dir.write("package.json", r#"{"name":"app","type":"module"}"#);
+    dir.write(
+        "src/entry.ts",
+        "import pkg from \"bad-require-pkg\";\nexport const value = pkg;\n",
+    );
+    dir.write(
+        "node_modules/bad-require-pkg/package.json",
+        r#"{"name":"bad-require-pkg","main":"index.js"}"#,
+    );
+    dir.write(
+        "node_modules/bad-require-pkg/index.js",
+        "module.exports = module.require(name);\n",
+    );
+    let opts = graph_options(&dir.0);
+    let error = prepare_module_graph(Path::new("src/entry.ts"), &opts).unwrap_err();
+    match error {
+        TsxError::UnsupportedCommonJs {
+            package, reason, ..
+        } => {
+            assert_eq!(package.as_deref(), Some("bad-require-pkg"));
+            assert!(reason.contains("module.require"), "{reason}");
+        }
+        other => panic!("expected UnsupportedCommonJs, got {other:?}"),
+    }
+
+    let dir = TempDir::new("esm-require");
+    dir.write("package.json", r#"{"name":"app","type":"module"}"#);
+    dir.write(
+        "src/entry.ts",
+        "const name = \"./x\";\nexport const value = require(name);\n",
+    );
+    let opts = graph_options(&dir.0);
+    let error = prepare_module_graph(Path::new("src/entry.ts"), &opts).unwrap_err();
+    match error {
+        TsxError::UnsupportedCommonJs { reason, .. } => {
+            assert!(
+                reason.contains("require is not supported in ESM"),
+                "{reason}"
+            );
         }
         other => panic!("expected UnsupportedCommonJs, got {other:?}"),
     }

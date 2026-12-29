@@ -1,6 +1,6 @@
 //! TSX parsing, TypeScript stripping, JSX lowering, and code generation.
 
-use std::{borrow::Cow, path::Path};
+use std::{borrow::Cow, collections::BTreeSet, path::Path};
 
 use oxc_allocator::Allocator;
 use oxc_ast::{ast::*, builder::AstBuilder};
@@ -68,6 +68,8 @@ pub struct TransformOutput {
     pub imports: Vec<ImportRequest>,
     /// Whether any JSX was lowered (and thus the runtime import was added).
     pub has_jsx: bool,
+    /// The generated runtime namespace binding name, when JSX was lowered.
+    pub runtime_name: Option<String>,
 }
 
 /// Transform TSX/TS/JSX/JS source into JavaScript targeting the Solid-universal
@@ -117,11 +119,19 @@ pub fn transform_tsx(source: &str, opts: &TransformOptions) -> Result<TransformO
         return Err(TsxError::parse(&opts.file, message));
     }
     let scoping = transformed.scoping;
+    let runtime_name = choose_runtime_name(&program, &scoping);
 
     let lines = LineIndex::new(source);
     let lowering = {
         let builder = AstBuilder::from_program(&allocator, &program);
-        let mut lowering = JsxLowering::new(builder, &opts.file, source, &lines, &scoping);
+        let mut lowering = JsxLowering::new(
+            builder,
+            &opts.file,
+            source,
+            &lines,
+            &scoping,
+            runtime_name.clone(),
+        );
         lowering.visit_program(&mut program);
         lowering.finish()
     };
@@ -145,18 +155,60 @@ pub fn transform_tsx(source: &str, opts: &TransformOptions) -> Result<TransformO
         ));
     }
 
+    let hashbang = program
+        .hashbang
+        .take()
+        .map(|hashbang| format!("#!{}", hashbang.value.as_str()));
     let mut code = Codegen::new().build(&program).code;
     if has_jsx {
         let runtime = serde_json::to_string(&opts.runtime_module)
             .unwrap_or_else(|_| "\"solidraw:runtime\"".to_owned());
-        code = format!("import * as __rt from {runtime};\n{code}");
+        code = format!("import * as {runtime_name} from {runtime};\n{code}");
+    }
+    if let Some(hashbang) = hashbang {
+        code = format!("{hashbang}\n{code}");
     }
 
     Ok(TransformOutput {
         code,
         imports: collector.imports,
         has_jsx,
+        runtime_name: has_jsx.then_some(runtime_name),
     })
+}
+
+struct IdentifierCollector {
+    names: BTreeSet<String>,
+}
+
+impl<'a> Visit<'a> for IdentifierCollector {
+    fn visit_identifier_reference(&mut self, ident: &IdentifierReference<'a>) {
+        self.names.insert(ident.name.as_str().to_owned());
+    }
+
+    fn visit_binding_identifier(&mut self, ident: &BindingIdentifier<'a>) {
+        self.names.insert(ident.name.as_str().to_owned());
+    }
+}
+
+fn choose_runtime_name(program: &Program<'_>, scoping: &oxc_semantic::Scoping) -> String {
+    let mut used: BTreeSet<String> = scoping.symbol_names().map(str::to_owned).collect();
+    let mut collector = IdentifierCollector {
+        names: BTreeSet::new(),
+    };
+    collector.visit_program(program);
+    used.extend(collector.names);
+    if !used.contains("__rt") {
+        return "__rt".to_owned();
+    }
+    let mut index = 1usize;
+    loop {
+        let candidate = format!("__rt${index}");
+        if !used.contains(&candidate) {
+            return candidate;
+        }
+        index += 1;
+    }
 }
 
 pub(crate) fn render_diagnostics(

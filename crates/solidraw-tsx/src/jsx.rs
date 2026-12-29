@@ -46,6 +46,13 @@ enum ChildItem<'a> {
 enum PropEntry<'a> {
     Named { key: String, value: Expression<'a> },
     Spread(Expression<'a>),
+    Ref(Expression<'a>),
+}
+
+struct RefCapture<'a> {
+    decls: Vec<Statement<'a>>,
+    read: Expression<'a>,
+    target: AssignmentTarget<'a>,
 }
 
 /// Lowers every JSX element/fragment in a program, recording diagnostics
@@ -60,6 +67,7 @@ pub(crate) struct JsxLowering<'a, 's> {
     has_jsx: bool,
     temp_counter: u32,
     scope_stack: Vec<ScopeId>,
+    runtime_name: String,
 }
 
 impl<'a, 's> JsxLowering<'a, 's> {
@@ -69,6 +77,7 @@ impl<'a, 's> JsxLowering<'a, 's> {
         source_text: &'s str,
         lines: &'s LineIndex,
         scoping: &'s Scoping,
+        runtime_name: String,
     ) -> Self {
         Self {
             builder,
@@ -80,6 +89,7 @@ impl<'a, 's> JsxLowering<'a, 's> {
             has_jsx: false,
             temp_counter: 0,
             scope_stack: Vec::new(),
+            runtime_name,
         }
     }
 
@@ -137,7 +147,7 @@ impl<'a, 's> JsxLowering<'a, 's> {
     }
 
     fn rt_call(&self, method: &str, args: Vec<Expression<'a>>) -> Expression<'a> {
-        let rt = self.ident("__rt");
+        let rt = self.ident(&self.runtime_name);
         let callee = self.member(rt, method);
         self.call(callee, args)
     }
@@ -348,42 +358,117 @@ impl<'a, 's> JsxLowering<'a, 's> {
                     flags.is_variable() && !flags.is_const_variable() && !flags.is_import()
                 })
             }
-            Expression::StaticMemberExpression(_)
-            | Expression::ComputedMemberExpression(_)
-            | Expression::PrivateFieldExpression(_) => true,
+            Expression::StaticMemberExpression(member) => !member.optional,
+            Expression::ComputedMemberExpression(member) => !member.optional,
+            Expression::PrivateFieldExpression(member) => !member.optional,
             _ => false,
         }
     }
 
-    fn to_assignment_target(&self, expr: &Expression<'a>) -> Option<AssignmentTarget<'a>> {
+    fn capture_ref_target(&mut self, expr: &Expression<'a>) -> Option<RefCapture<'a>> {
         match expr {
             Expression::Identifier(ident) => {
-                if let Some(rid) = ident.reference_id.get() {
-                    Some(
-                        AssignmentTarget::new_assignment_target_identifier_with_reference_id(
-                            ident.span,
-                            ident.name,
-                            rid,
-                            &self.builder,
-                        ),
+                let target = if let Some(rid) = ident.reference_id.get() {
+                    AssignmentTarget::new_assignment_target_identifier_with_reference_id(
+                        ident.span,
+                        ident.name,
+                        rid,
+                        &self.builder,
                     )
                 } else {
-                    Some(AssignmentTarget::new_assignment_target_identifier(
+                    AssignmentTarget::new_assignment_target_identifier(
                         ident.span,
                         ident.name,
                         &self.builder,
-                    ))
-                }
+                    )
+                };
+                let read = Expression::Identifier(ident.clone_in(self.allocator()));
+                Some(RefCapture {
+                    decls: Vec::new(),
+                    read,
+                    target,
+                })
             }
-            Expression::StaticMemberExpression(member) => Some(
-                AssignmentTarget::StaticMemberExpression(member.clone_in(self.allocator())),
-            ),
-            Expression::ComputedMemberExpression(member) => Some(
-                AssignmentTarget::ComputedMemberExpression(member.clone_in(self.allocator())),
-            ),
-            Expression::PrivateFieldExpression(member) => Some(
-                AssignmentTarget::PrivateFieldExpression(member.clone_in(self.allocator())),
-            ),
+            Expression::StaticMemberExpression(member) if !member.optional => {
+                let object_name = self.fresh_name("_obj$");
+                let object_decl =
+                    self.const_decl(&object_name, member.object.clone_in(self.allocator()));
+                let object_read = self.ident(&object_name);
+                let object_target = self.ident(&object_name);
+                let read = Expression::new_static_member_expression(
+                    member.span,
+                    object_read,
+                    member.property.clone(),
+                    false,
+                    &self.builder,
+                );
+                let target =
+                    AssignmentTarget::StaticMemberExpression(StaticMemberExpression::boxed(
+                        member.span,
+                        object_target,
+                        member.property.clone(),
+                        false,
+                        &self.builder,
+                    ));
+                Some(RefCapture {
+                    decls: vec![object_decl],
+                    read,
+                    target,
+                })
+            }
+            Expression::ComputedMemberExpression(member) if !member.optional => {
+                let object_name = self.fresh_name("_obj$");
+                let key_name = self.fresh_name("_key$");
+                let object_decl =
+                    self.const_decl(&object_name, member.object.clone_in(self.allocator()));
+                let key_decl =
+                    self.const_decl(&key_name, member.expression.clone_in(self.allocator()));
+                let read = Expression::new_computed_member_expression(
+                    member.span,
+                    self.ident(&object_name),
+                    self.ident(&key_name),
+                    false,
+                    &self.builder,
+                );
+                let target =
+                    AssignmentTarget::ComputedMemberExpression(ComputedMemberExpression::boxed(
+                        member.span,
+                        self.ident(&object_name),
+                        self.ident(&key_name),
+                        false,
+                        &self.builder,
+                    ));
+                Some(RefCapture {
+                    decls: vec![object_decl, key_decl],
+                    read,
+                    target,
+                })
+            }
+            Expression::PrivateFieldExpression(member) if !member.optional => {
+                let object_name = self.fresh_name("_obj$");
+                let object_decl =
+                    self.const_decl(&object_name, member.object.clone_in(self.allocator()));
+                let read = Expression::new_private_field_expression(
+                    member.span,
+                    self.ident(&object_name),
+                    member.field.clone(),
+                    false,
+                    &self.builder,
+                );
+                let target =
+                    AssignmentTarget::PrivateFieldExpression(PrivateFieldExpression::boxed(
+                        member.span,
+                        self.ident(&object_name),
+                        member.field.clone(),
+                        false,
+                        &self.builder,
+                    ));
+                Some(RefCapture {
+                    decls: vec![object_decl],
+                    read,
+                    target,
+                })
+            }
             _ => None,
         }
     }
@@ -421,12 +506,11 @@ impl<'a, 's> JsxLowering<'a, 's> {
     ) -> Vec<Statement<'a>> {
         let el = self.ident(el_name);
         if self.is_assignable(&ref_expr) {
-            let target = self
-                .to_assignment_target(&ref_expr)
+            let capture = self
+                .capture_ref_target(&ref_expr)
                 .expect("assignable ref target");
-            let read = ref_expr.clone_in(self.allocator());
             let ref_name = self.fresh_name("_ref$");
-            let decl = self.const_decl(&ref_name, read);
+            let decl = self.const_decl(&ref_name, capture.read);
             let test = self.ref_check_test(&ref_name);
             let call = self.rt_call(
                 "ref",
@@ -438,13 +522,16 @@ impl<'a, 's> JsxLowering<'a, 's> {
             let assign = Expression::new_assignment_expression(
                 SPAN,
                 AssignmentOperator::Assign,
-                target,
+                capture.target,
                 el,
                 &self.builder,
             );
             let conditional =
                 Expression::new_conditional_expression(SPAN, test, call, assign, &self.builder);
-            vec![decl, self.expression_statement(conditional)]
+            let mut statements = capture.decls;
+            statements.push(decl);
+            statements.push(self.expression_statement(conditional));
+            statements
         } else {
             let call = self.rt_call("ref", vec![self.thunk(ref_expr), el]);
             vec![self.expression_statement(call)]
@@ -453,13 +540,12 @@ impl<'a, 's> JsxLowering<'a, 's> {
 
     fn component_ref_property(&mut self, ref_expr: Expression<'a>) -> ObjectPropertyKind<'a> {
         if self.is_assignable(&ref_expr) {
-            let target = self
-                .to_assignment_target(&ref_expr)
+            let capture = self
+                .capture_ref_target(&ref_expr)
                 .expect("assignable ref target");
-            let read = ref_expr.clone_in(self.allocator());
             let ref_name = self.fresh_name("_ref$");
             let param_name = self.fresh_name("r$");
-            let decl = self.const_decl(&ref_name, read);
+            let decl = self.const_decl(&ref_name, capture.read);
             let test = self.ref_check_test(&ref_name);
             let apply = self.rt_call(
                 "applyRef",
@@ -468,13 +554,15 @@ impl<'a, 's> JsxLowering<'a, 's> {
             let assign = Expression::new_assignment_expression(
                 SPAN,
                 AssignmentOperator::Assign,
-                target,
+                capture.target,
                 self.ident(&param_name),
                 &self.builder,
             );
             let conditional =
                 Expression::new_conditional_expression(SPAN, test, apply, assign, &self.builder);
-            let body = vec![decl, self.expression_statement(conditional)];
+            let mut body = capture.decls;
+            body.push(decl);
+            body.push(self.expression_statement(conditional));
             let function = self.function_method(&[&param_name], body);
             ObjectPropertyKind::new_method_property(
                 SPAN,
@@ -514,9 +602,8 @@ impl<'a, 's> JsxLowering<'a, 's> {
     fn parse_attributes(
         &mut self,
         attributes: ArenaVec<'a, JSXAttributeItem<'a>>,
-    ) -> (Vec<PropEntry<'a>>, Option<Expression<'a>>) {
+    ) -> Vec<PropEntry<'a>> {
         let mut entries = Vec::new();
-        let mut ref_attr = None;
         for item in attributes {
             match item {
                 JSXAttributeItem::SpreadAttribute(spread) => {
@@ -540,14 +627,15 @@ impl<'a, 's> JsxLowering<'a, 's> {
                         None => self.bool_expr(true),
                     };
                     if key == "ref" {
-                        ref_attr = Some(value);
+                        entries.retain(|entry| !matches!(entry, PropEntry::Ref(_)));
+                        entries.push(PropEntry::Ref(value));
                     } else {
                         entries.push(PropEntry::Named { key, value });
                     }
                 }
             }
         }
-        (entries, ref_attr)
+        entries
     }
 
     fn lower_children(
@@ -641,13 +729,6 @@ impl<'a, 's> JsxLowering<'a, 's> {
     fn static_text_expr(&self, expr: &Expression<'a>) -> Option<JSStr<'a>> {
         match expr {
             Expression::StringLiteral(lit) => Some(lit.value),
-            Expression::NumericLiteral(lit) => {
-                let text = lit
-                    .raw
-                    .map(|raw| raw.as_str().to_owned())
-                    .unwrap_or_else(|| lit.value.to_string());
-                Some(JSStr::from_str_in(&text, &self.allocator()))
-            }
             Expression::TemplateLiteral(template) if template.expressions.is_empty() => {
                 if template.quasis.len() == 1 {
                     template.quasis[0].value.cooked
@@ -730,7 +811,7 @@ impl<'a, 's> JsxLowering<'a, 's> {
         let mut child_items = self.lower_children(element.children).unwrap_or_default();
 
         // Collect attributes and handle explicit children.
-        let (parsed_entries, ref_attr) = self.parse_attributes(attributes);
+        let parsed_entries = self.parse_attributes(attributes);
         let children_attr = parsed_entries
             .iter()
             .position(|entry| matches!(entry, PropEntry::Named { key, .. } if key == "children"));
@@ -780,18 +861,22 @@ impl<'a, 's> JsxLowering<'a, 's> {
             .any(|entry| matches!(entry, PropEntry::Spread(_)));
 
         let mut entries = parsed_entries;
-        if child_items.is_empty() {
-            if let Some(index) = children_attr
-                && index < entries.len()
-            {
-                let removed = entries.remove(index);
-                if let PropEntry::Named { value, .. } = removed {
-                    if is_component {
-                        entries.push(PropEntry::Named {
-                            key: "children".to_owned(),
-                            value,
-                        });
-                    } else {
+        if let Some(index) = children_attr
+            && index < entries.len()
+        {
+            match (is_component, child_items.is_empty()) {
+                // Explicit `children` on a component without nested JSX stays
+                // in its attribute position so spread precedence is preserved.
+                (true, true) => {}
+                (true, false) => {
+                    entries.remove(index);
+                }
+                (false, false) => {
+                    entries.remove(index);
+                }
+                (false, true) => {
+                    let removed = entries.remove(index);
+                    if let PropEntry::Named { value, .. } = removed {
                         let dynamic = self.is_dynamic(&value);
                         child_items.push(ChildItem::Expr {
                             expr: value,
@@ -800,24 +885,12 @@ impl<'a, 's> JsxLowering<'a, 's> {
                     }
                 }
             }
-        } else if let Some(index) = children_attr
-            && index < entries.len()
-        {
-            entries.remove(index);
         }
 
         if is_component {
-            self.lower_component(tag_name, span, entries, child_items, ref_attr, has_spread)
+            self.lower_component(tag_name, span, entries, child_items, has_spread)
         } else {
-            self.lower_intrinsic(
-                tag_name,
-                tag_span,
-                span,
-                entries,
-                child_items,
-                ref_attr,
-                has_spread,
-            )
+            self.lower_intrinsic(tag_name, tag_span, span, entries, child_items, has_spread)
         }
     }
 
@@ -865,7 +938,6 @@ impl<'a, 's> JsxLowering<'a, 's> {
         span: Span,
         mut entries: Vec<PropEntry<'a>>,
         mut child_items: Vec<ChildItem<'a>>,
-        ref_attr: Option<Expression<'a>>,
         has_spread: bool,
     ) -> LoweredElement<'a> {
         let tag = match tag_name {
@@ -877,6 +949,59 @@ impl<'a, 's> JsxLowering<'a, 's> {
         };
         let tag_str = tag.as_str();
         let loc = self.loc_for_span(span);
+
+        let ref_position = entries
+            .iter()
+            .position(|entry| matches!(entry, PropEntry::Ref(_)));
+        let ref_expr = ref_position.map(|index| match entries.remove(index) {
+            PropEntry::Ref(value) => value,
+            _ => unreachable!(),
+        });
+        let spreads_before_ref = ref_position.is_some_and(|ref_index| {
+            entries
+                .iter()
+                .enumerate()
+                .all(|(index, entry)| !matches!(entry, PropEntry::Spread(_)) || index < ref_index)
+        });
+
+        // Getters generated for spread attributes introduce a new `this` and
+        // `arguments` receiver, so capture lexical values when needed.
+        let (self_name, args_name, used_self, used_args) = if has_spread {
+            let mut usage = LexicalUsage::default();
+            for entry in &entries {
+                match entry {
+                    PropEntry::Named { value, .. } => usage.visit_expression(value),
+                    PropEntry::Spread(value) | PropEntry::Ref(value) => {
+                        usage.visit_expression(value)
+                    }
+                }
+            }
+            let self_name = usage.used_self.then(|| self.fresh_name("_self$"));
+            let args_name = usage.used_args.then(|| self.fresh_name("_args$"));
+            let (used_self, used_args) = if usage.used_self || usage.used_args {
+                let mut rewrite = LexicalRewriter {
+                    builder: &self.builder,
+                    self_name: self_name.clone().unwrap_or_default(),
+                    args_name: args_name.clone().unwrap_or_default(),
+                    used_self: false,
+                    used_args: false,
+                };
+                for entry in &mut entries {
+                    match entry {
+                        PropEntry::Named { value, .. } => rewrite.visit_expression(value),
+                        PropEntry::Spread(value) | PropEntry::Ref(value) => {
+                            rewrite.visit_expression(value)
+                        }
+                    }
+                }
+                (rewrite.used_self, rewrite.used_args)
+            } else {
+                (false, false)
+            };
+            (self_name, args_name, used_self, used_args)
+        } else {
+            (None, None, false, false)
+        };
 
         if !has_spread {
             // Last duplicate attribute wins.
@@ -891,7 +1016,7 @@ impl<'a, 's> JsxLowering<'a, 's> {
                 .enumerate()
                 .filter(|(index, entry)| match entry {
                     PropEntry::Named { key, .. } => last.get(key) == Some(index),
-                    PropEntry::Spread(_) => true,
+                    PropEntry::Spread(_) | PropEntry::Ref(_) => true,
                 })
                 .map(|(_, entry)| entry)
                 .collect();
@@ -919,13 +1044,14 @@ impl<'a, 's> JsxLowering<'a, 's> {
                             self.object_expr(vec![self.static_property(&key, value, dynamic)]),
                         );
                     }
+                    PropEntry::Ref(_) => {}
                 }
             }
             spread_props = Some(self.rt_call("mergeProps", args));
         } else {
             for entry in entries {
                 match entry {
-                    PropEntry::Spread(_) => {}
+                    PropEntry::Spread(_) | PropEntry::Ref(_) => {}
                     PropEntry::Named { key, value } => {
                         if self.is_dynamic(&value) {
                             dynamic_props.push((key, value));
@@ -949,7 +1075,7 @@ impl<'a, 's> JsxLowering<'a, 's> {
 
         let has_children = !child_items.is_empty();
         let needs_iife = has_children
-            || ref_attr.is_some()
+            || ref_expr.is_some()
             || spread_props.is_some()
             || !dynamic_props.is_empty();
 
@@ -1025,15 +1151,28 @@ impl<'a, 's> JsxLowering<'a, 's> {
             statements.push(self.expression_statement(insert));
         }
 
-        if let Some(ref_expr) = ref_attr {
-            statements.extend(self.intrinsic_ref_statements(&el_name, ref_expr));
-        }
-        if let Some(spread) = spread_props {
-            let spread_call = self.rt_call(
+        let mut ref_statements = ref_expr.map(|expr| self.intrinsic_ref_statements(&el_name, expr));
+        let mut spread_statement = spread_props.map(|spread| {
+            let call = self.rt_call(
                 "spread",
                 vec![self.ident(&el_name), spread, self.bool_expr(has_children)],
             );
-            statements.push(self.expression_statement(spread_call));
+            self.expression_statement(call)
+        });
+        if spreads_before_ref {
+            if let Some(statement) = spread_statement.take() {
+                statements.push(statement);
+            }
+            if let Some(ref_statements) = ref_statements.take() {
+                statements.extend(ref_statements);
+            }
+        } else {
+            if let Some(ref_statements) = ref_statements.take() {
+                statements.extend(ref_statements);
+            }
+            if let Some(statement) = spread_statement.take() {
+                statements.push(statement);
+            }
         }
         for (key, value) in dynamic_props {
             let thunk = self.thunk(value);
@@ -1057,8 +1196,18 @@ impl<'a, 's> JsxLowering<'a, 's> {
             &self.builder,
         ));
 
-        let iife = self.arrow_block(&[], statements);
-        let call = self.call(iife, Vec::new());
+        let mut param_names = Vec::new();
+        let mut arg_exprs = Vec::new();
+        if used_self {
+            param_names.push(self_name.as_deref().unwrap_or("_self$"));
+            arg_exprs.push(Expression::new_this_expression(SPAN, &self.builder));
+        }
+        if used_args {
+            param_names.push(args_name.as_deref().unwrap_or("_args$"));
+            arg_exprs.push(self.ident("arguments"));
+        }
+        let iife = self.arrow_block(&param_names, statements);
+        let call = self.call(iife, arg_exprs);
         LoweredElement {
             expr: call,
             concrete: true,
@@ -1135,8 +1284,11 @@ impl<'a, 's> JsxLowering<'a, 's> {
         let LogicalExpression {
             left, right, span, ..
         } = logical.unbox();
-        let test_name = self.fresh_name("_c$");
-        let test_left = left.clone_in(self.allocator());
+        let value_name = self.fresh_name("_c$");
+        let test_name = self.fresh_name("_v$");
+        let mem_value = self.rt_call("memo", vec![self.thunk(left)]);
+        let value_decl = self.const_decl(&value_name, mem_value);
+        let call_value = self.call(self.ident(&value_name), Vec::new());
         let mem_test = self.rt_call(
             "memo",
             vec![self.thunk(Expression::new_unary_expression(
@@ -1145,19 +1297,24 @@ impl<'a, 's> JsxLowering<'a, 's> {
                 Expression::new_unary_expression(
                     SPAN,
                     UnaryOperator::LogicalNot,
-                    test_left,
+                    call_value.clone_in(self.allocator()),
                     &self.builder,
                 ),
                 &self.builder,
             ))],
         );
-        let decl = self.const_decl(&test_name, mem_test);
+        let test_decl = self.const_decl(&test_name, mem_test);
         let call_test = self.call(self.ident(&test_name), Vec::new());
-        let conditional =
-            Expression::new_conditional_expression(SPAN, call_test, right, left, &self.builder);
+        let conditional = Expression::new_conditional_expression(
+            SPAN,
+            call_test,
+            right,
+            self.call(self.ident(&value_name), Vec::new()),
+            &self.builder,
+        );
         let return_accessor =
             Statement::new_return_statement(SPAN, Some(self.thunk(conditional)), &self.builder);
-        let iife = self.arrow_block(&[], vec![decl, return_accessor]);
+        let iife = self.arrow_block(&[], vec![value_decl, test_decl, return_accessor]);
         let _ = span;
         self.call(iife, Vec::new())
     }
@@ -1168,7 +1325,6 @@ impl<'a, 's> JsxLowering<'a, 's> {
         span: Span,
         entries: Vec<PropEntry<'a>>,
         child_items: Vec<ChildItem<'a>>,
-        mut ref_attr: Option<Expression<'a>>,
         has_spread: bool,
     ) -> LoweredElement<'a> {
         let tag_expr = self.tag_name_expression(tag_name);
@@ -1187,17 +1343,15 @@ impl<'a, 's> JsxLowering<'a, 's> {
         let mut usage = LexicalUsage::default();
         for entry in &entries {
             match entry {
-                PropEntry::Named { value, .. } => usage.visit_expression(value),
-                PropEntry::Spread(expr) => usage.visit_expression(expr),
+                PropEntry::Named { value, .. }
+                | PropEntry::Spread(value)
+                | PropEntry::Ref(value) => usage.visit_expression(value),
             }
         }
         for entry in &child_entries {
             if let PropEntry::Named { value, .. } = entry {
                 usage.visit_expression(value);
             }
-        }
-        if let Some(ref_expr) = &ref_attr {
-            usage.visit_expression(ref_expr);
         }
 
         let self_name = usage.used_self.then(|| self.fresh_name("_self$"));
@@ -1212,8 +1366,9 @@ impl<'a, 's> JsxLowering<'a, 's> {
             };
             for entry in &mut entries {
                 match entry {
-                    PropEntry::Named { value, .. } => rewrite.visit_expression(value),
-                    PropEntry::Spread(expr) => rewrite.visit_expression(expr),
+                    PropEntry::Named { value, .. }
+                    | PropEntry::Spread(value)
+                    | PropEntry::Ref(value) => rewrite.visit_expression(value),
                 }
             }
             for entry in &mut child_entries {
@@ -1221,17 +1376,17 @@ impl<'a, 's> JsxLowering<'a, 's> {
                     rewrite.visit_expression(value);
                 }
             }
-            if let Some(ref_expr) = ref_attr.as_mut() {
-                rewrite.visit_expression(ref_expr);
-            }
             (rewrite.used_self, rewrite.used_args)
         } else {
             (false, false)
         };
 
+        let mut ordered = entries;
+        ordered.extend(child_entries);
+
         let props_obj = if has_spread {
             let mut args = Vec::new();
-            for entry in entries.into_iter().chain(child_entries) {
+            for entry in ordered {
                 match entry {
                     PropEntry::Spread(expr) => {
                         let arg = if self.is_dynamic(&expr) {
@@ -1247,26 +1402,26 @@ impl<'a, 's> JsxLowering<'a, 's> {
                             self.object_expr(vec![self.static_property(&key, value, dynamic)]),
                         );
                     }
+                    PropEntry::Ref(expr) => {
+                        let property = self.component_ref_property(expr);
+                        args.push(self.object_expr(vec![property]));
+                    }
                 }
-            }
-            if let Some(ref_expr) = ref_attr {
-                let property = self.component_ref_property(ref_expr);
-                args.push(self.object_expr(vec![property]));
             }
             self.rt_call("mergeProps", args)
         } else {
             let mut properties = Vec::new();
-            for entry in entries.into_iter().chain(child_entries) {
+            for entry in ordered {
                 match entry {
                     PropEntry::Spread(_) => {}
                     PropEntry::Named { key, value } => {
                         let dynamic = self.is_dynamic(&value);
                         properties.push(self.static_property(&key, value, dynamic));
                     }
+                    PropEntry::Ref(expr) => {
+                        properties.push(self.component_ref_property(expr));
+                    }
                 }
-            }
-            if let Some(ref_expr) = ref_attr {
-                properties.push(self.component_ref_property(ref_expr));
             }
             self.object_expr(properties)
         };
@@ -1370,6 +1525,10 @@ struct DynamicChecker {
 }
 
 impl<'a> Visit<'a> for DynamicChecker {
+    fn visit_function(&mut self, _it: &Function<'a>, _flags: ScopeFlags) {}
+
+    fn visit_class(&mut self, _it: &Class<'a>) {}
+
     fn visit_expression(&mut self, expr: &Expression<'a>) {
         if self.dynamic {
             return;
@@ -1402,6 +1561,10 @@ struct ForbiddenAwaitYield {
 }
 
 impl<'a> Visit<'a> for ForbiddenAwaitYield {
+    fn visit_function(&mut self, _it: &Function<'a>, _flags: ScopeFlags) {}
+
+    fn visit_class(&mut self, _it: &Class<'a>) {}
+
     fn visit_expression(&mut self, expr: &Expression<'a>) {
         if self.span.is_some() {
             return;

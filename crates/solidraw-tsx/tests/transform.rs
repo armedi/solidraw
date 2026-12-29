@@ -357,15 +357,126 @@ function D() {
 }
 
 #[test]
-fn logical_and_conditional_false_branch_uses_original_test_expression() {
+fn logical_and_evaluates_falsy_left_operand_once() {
     let output = transform("const x = <row>{a() && <box />}</row>;");
     let code = &output.code;
+    assert!(code.contains("__rt.memo(() => a())"), "{code}");
     assert!(code.contains("__rt.memo(() => !!"), "{code}");
     assert!(code.contains("? __rt.createElement(\"box\""), "{code}");
-    assert!(code.contains(": a()"), "{code}");
+    assert!(code.contains(": _c$"), "{code}");
+    assert_eq!(code.matches("a()").count(), 1, "{code}");
+    assert_parses(code);
+}
+
+#[test]
+fn runtime_binding_avoids_user_bindings_and_hashbang_stays_first() {
+    let output = transform("const __rt = 1; const x = <box />;");
     assert!(
-        !code.contains("? __rt.createElement(\"box\"") || !code.contains(": _c$"),
+        output.code.contains("import * as __rt$1 from"),
+        "{}",
+        output.code
+    );
+    assert!(
+        output.code.contains("__rt$1.createElement"),
+        "{}",
+        output.code
+    );
+    assert!(
+        !output.code.contains("import * as __rt from"),
+        "{}",
+        output.code
+    );
+    assert!(output.code.contains("const __rt = 1;"), "{}", output.code);
+    assert_parses(&output.code);
+
+    let output = transform("#!/usr/bin/env node\nconst x = <box />;");
+    assert!(
+        output
+            .code
+            .starts_with("#!/usr/bin/env node\nimport * as __rt from"),
+        "{}",
+        output.code
+    );
+    assert_parses(&output.code);
+}
+
+#[test]
+fn numeric_children_keep_value_semantics() {
+    let output = transform(
+        r#"const a = <text>{1_000} {0x10} {2e3}</text>;
+const b = <Foo>{42}</Foo>;
+const c = <>{7}</>;"#,
+    );
+    let code = &output.code;
+    assert!(!code.contains("\"1_000"), "{code}");
+    assert!(!code.contains("0x10\""), "{code}");
+    assert!(!code.contains("2e3\""), "{code}");
+    assert!(code.contains("children: 42"), "{code}");
+    assert!(!code.contains("children: \"42\""), "{code}");
+    assert_parses(code);
+}
+
+#[test]
+fn intrinsic_spread_getters_capture_lexical_this_and_arguments() {
+    let output = transform(
+        r#"function render() {
+  return <box {...props} w={this.w} h={arguments[0]} />;
+}"#,
+    );
+    let code = &output.code;
+    assert!(code.contains("_self$1"), "{code}");
+    assert!(code.contains("_args$2"), "{code}");
+    assert!(code.contains("this, arguments"), "{code}");
+    assert!(code.contains("return _self$1.w"), "{code}");
+    assert!(code.contains("return _args$2[0]"), "{code}");
+    assert_parses(code);
+}
+
+#[test]
+fn explicit_children_and_ref_preserve_spread_order() {
+    let output = transform(
+        r#"
+const a = <Foo children={children()} {...props} />;
+const b = <Foo {...props} children={children()} />;
+const c = <Foo ref={fn} {...props} />;
+const d = <Foo {...props} ref={fn} />;
+"#,
+    );
+    let code = &output.code;
+    let a = code.find("const a = ").unwrap();
+    let b = code.find("const b = ").unwrap();
+    assert!(code[a..b].contains("mergeProps({"), "{code}");
+    assert!(
+        code[a..b].find("get children()").unwrap() < code[a..b].find(", props)").unwrap(),
         "{code}"
     );
+    assert!(
+        code[b..].find("mergeProps(props, {").unwrap() < code[b..].find("get children()").unwrap(),
+        "{code}"
+    );
+    assert!(code.contains("mergeProps({ ref: fn }, props)"), "{code}");
+    assert!(code.contains("mergeProps(props, { ref: fn })"), "{code}");
     assert_parses(code);
+}
+
+#[test]
+fn complex_ref_targets_are_evaluated_once() {
+    let output = transform("const x = <Foo ref={refs[i++]} />;");
+    let code = &output.code;
+    assert_eq!(code.matches("i++").count(), 1, "{code}");
+    assert!(code.contains("_key$"), "{code}");
+    assert_parses(code);
+
+    let output = transform("let a; const x = <box ref={refs[i++]} />;");
+    let code = &output.code;
+    assert_eq!(code.matches("i++").count(), 1, "{code}");
+    assert!(code.contains("_key$"), "{code}");
+    assert_parses(code);
+}
+
+#[test]
+fn object_methods_with_await_are_not_rejected() {
+    let output = transform(r#"const x = <box onClick={{ async handler() { await run(); } }} />;"#);
+    assert!(output.code.contains("async handler()"), "{}", output.code);
+    assert_parses(&output.code);
 }

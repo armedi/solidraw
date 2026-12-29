@@ -10,6 +10,7 @@ use oxc_allocator::Allocator;
 use oxc_ast::ast::*;
 use oxc_ast_visit::{Visit, walk};
 use oxc_parser::{ParseOptions, Source};
+use oxc_semantic::{Scoping, SemanticBuilder};
 use oxc_span::{SourceType, Span};
 use oxc_syntax::identifier::is_identifier_name;
 
@@ -256,10 +257,11 @@ impl GraphBuilder {
         let kind = classify_module(&path, &output.code, package_type.as_deref(), &file_id)?;
         match kind {
             ModuleKind::CommonJs => {
-                self.prepare_commonjs(&id, &path, package_hint, &output.code)?;
+                self.prepare_commonjs(&id, &path, package_hint, &output)?;
             }
             ModuleKind::Json => unreachable!("JSON handled above"),
             ModuleKind::Esm | ModuleKind::Virtual => {
+                reject_esm_requires(&output.code, package_hint.clone(), &file_id)?;
                 if let Some(module) = self.modules.get_mut(&id) {
                     module.kind = ModuleKind::Esm;
                     module.code = output.code.clone();
@@ -274,14 +276,27 @@ impl GraphBuilder {
         Ok(id)
     }
 
+    fn runtime_target(&mut self) -> Result<Option<ModuleId>, TsxError> {
+        if self.opts.externals.contains(&self.opts.runtime_module)
+            || !self
+                .opts
+                .virtual_modules
+                .contains_key(&self.opts.runtime_module)
+        {
+            return Ok(None);
+        }
+        Ok(Some(self.ensure_virtual(self.opts.runtime_module.clone())?))
+    }
+
     fn prepare_esm_imports(
         &mut self,
         importer_path: &Path,
         output: &TransformOutput,
     ) -> Result<BTreeMap<String, ModuleId>, TsxError> {
         let mut imports = BTreeMap::new();
-        if output.has_jsx {
-            let runtime_id = self.ensure_virtual(self.opts.runtime_module.clone())?;
+        if output.has_jsx
+            && let Some(runtime_id) = self.runtime_target()?
+        {
             imports.insert(self.opts.runtime_module.clone(), runtime_id);
         }
         for request in &output.imports {
@@ -319,9 +334,7 @@ impl GraphBuilder {
         importer_path: &Path,
         specifier: &str,
     ) -> Result<ModuleId, TsxError> {
-        if specifier == self.opts.runtime_module
-            || self.opts.virtual_modules.contains_key(specifier)
-        {
+        if self.opts.virtual_modules.contains_key(specifier) {
             return self.ensure_virtual(specifier.to_owned());
         }
         let resolved = self.resolver.resolve(importer_path, specifier)?;
@@ -339,7 +352,10 @@ impl GraphBuilder {
             .virtual_modules
             .get(&specifier)
             .cloned()
-            .unwrap_or_else(|| "export {};\n".to_owned());
+            .ok_or_else(|| TsxError::UnsupportedFile {
+                path: specifier.clone(),
+                message: "virtual module source was not provided".to_owned(),
+            })?;
         self.modules.insert(
             id.clone(),
             PreparedModule {
@@ -361,8 +377,9 @@ impl GraphBuilder {
         )?;
         let importer = self.virtual_importer();
         let mut imports = BTreeMap::new();
-        if output.has_jsx {
-            let runtime_id = self.ensure_virtual(self.opts.runtime_module.clone())?;
+        if output.has_jsx
+            && let Some(runtime_id) = self.runtime_target()?
+        {
             imports.insert(self.opts.runtime_module.clone(), runtime_id);
         }
         for request in &output.imports {
@@ -385,7 +402,7 @@ impl GraphBuilder {
         id: &ModuleId,
         path: &Path,
         package: Option<String>,
-        code: &str,
+        output: &TransformOutput,
     ) -> Result<(), TsxError> {
         if let Some(module) = self.modules.get_mut(id) {
             module.kind = ModuleKind::CommonJs;
@@ -405,15 +422,50 @@ impl GraphBuilder {
             },
         );
 
-        let scanned = scan_commonjs(code, package.clone(), &id.0)?;
+        let mut body = output.code.clone();
+        if body.starts_with("#!") {
+            body = body
+                .find('\n')
+                .map(|index| body[index + 1..].to_owned())
+                .unwrap_or_default();
+        }
+        if output.has_jsx {
+            let runtime_name = output.runtime_name.as_deref().unwrap_or("__rt");
+            let runtime_spec = js_string(&self.opts.runtime_module);
+            let import_line = format!("import * as {runtime_name} from {runtime_spec};\n");
+            if let Some(rest) = body.strip_prefix(&import_line) {
+                body = rest.to_owned();
+            }
+            let runtime_source = self
+                .opts
+                .virtual_modules
+                .contains_key(&self.opts.runtime_module);
+            if !runtime_source || self.opts.externals.contains(&self.opts.runtime_module) {
+                return Err(TsxError::UnsupportedCommonJs {
+                    package,
+                    path: id.0.clone(),
+                    reason: format!(
+                        "JSX in CommonJS requires virtual runtime module `{}`",
+                        self.opts.runtime_module
+                    ),
+                    loc: None,
+                });
+            }
+            body = format!("const {runtime_name} = require({runtime_spec});\n{body}");
+        }
+
+        let scanned = scan_commonjs(&body, package.clone(), &id.0)?;
         let mut imports_map = BTreeMap::new();
         let mut import_lines = String::new();
         let mut switch_cases = String::new();
-        let mut index = 0usize;
-
-        for specifier in scanned.requires {
+        for (index, specifier) in scanned.requires.into_iter().enumerate() {
             if self.opts.externals.contains(&specifier) {
-                continue;
+                return Err(TsxError::UnsupportedCommonJs {
+                    package,
+                    path: id.0.clone(),
+                    reason: format!("require of external module `{specifier}` is not supported"),
+                    loc: None,
+                });
             }
             let target_id = self.resolve_specifier(path, &specifier)?;
             let target_kind = self
@@ -441,11 +493,23 @@ impl GraphBuilder {
                 import_lines.push_str(&format!("import * as {var} from {spec_literal};\n"));
                 switch_cases.push_str(&format!("        case {spec_literal}: return {var};\n"));
             }
-            index += 1;
+        }
+
+        // Dynamic imports inside a CommonJS body are kept as-is and need a
+        // graph edge so the host loader can resolve them.
+        for request in &output.imports {
+            if self.opts.externals.contains(&request.specifier)
+                || imports_map.contains_key(&request.specifier)
+            {
+                continue;
+            }
+            let target_id = self.resolve_specifier(path, &request.specifier)?;
+            self.record_requested_names(&target_id, request);
+            imports_map.insert(request.specifier.clone(), target_id);
         }
 
         let wrapped = format!(
-            "{import_lines}var _m;\nexport function __cjsRequire() {{\n  if (!_m) {{\n    _m = {{ exports: {{}} }};\n    (function (exports, require, module) {{\n{code}\n    }}).call(_m.exports, _m.exports, (s) => {{\n      switch (s) {{\n{switch_cases}        default: throw new Error(\"Unsupported require: \" + s);\n      }}\n    }}, _m);\n  }}\n  return _m.exports;\n}}\n"
+            "{import_lines}var _m;\nexport function __cjsRequire() {{\n  if (!_m) {{\n    _m = {{ exports: {{}} }};\n    try {{\n      (function (exports, require, module) {{\n{body}\n      }}).call(_m.exports, _m.exports, (s) => {{\n        switch (s) {{\n{switch_cases}          default: throw new Error(\"Unsupported require: \" + s);\n        }}\n      }}, _m);\n    }} catch (error) {{\n      _m = undefined;\n      throw error;\n    }}\n  }}\n  return _m.exports;\n}}\n"
         );
         if let Some(module) = self.modules.get_mut(&lazy_id) {
             module.code = wrapped;
@@ -558,7 +622,12 @@ fn classify_module(
     if package_type == Some("module") {
         return Ok(ModuleKind::Esm);
     }
-    let mut checker = CjsIdentifiers { found: false };
+    let semantic = SemanticBuilder::new().build(&parsed.program);
+    let scoping = semantic.semantic.into_scoping();
+    let mut checker = CjsIdentifiers {
+        scoping: &scoping,
+        found: false,
+    };
     checker.visit_program(&parsed.program);
     if checker.found {
         return Ok(ModuleKind::CommonJs);
@@ -580,15 +649,91 @@ fn has_esm_syntax(program: &Program<'_>) -> bool {
     })
 }
 
-struct CjsIdentifiers {
+struct CjsIdentifiers<'s> {
+    scoping: &'s Scoping,
     found: bool,
 }
 
-impl<'a> Visit<'a> for CjsIdentifiers {
+impl<'a> Visit<'a> for CjsIdentifiers<'_> {
     fn visit_identifier_reference(&mut self, ident: &IdentifierReference<'a>) {
-        if matches!(ident.name.as_str(), "module" | "exports" | "require") {
+        if matches!(ident.name.as_str(), "module" | "exports" | "require")
+            && is_free_identifier(self.scoping, ident)
+        {
             self.found = true;
         }
+    }
+}
+
+fn is_free_identifier(scoping: &Scoping, ident: &IdentifierReference<'_>) -> bool {
+    if let Some(reference_id) = ident.reference_id.get() {
+        scoping.get_reference(reference_id).symbol_id().is_none()
+    } else {
+        scoping
+            .find_binding(scoping.root_scope_id(), ident.name)
+            .is_none()
+    }
+}
+
+fn reject_esm_requires(code: &str, package: Option<String>, file: &str) -> Result<(), TsxError> {
+    let allocator = Allocator::default();
+    let parsed =
+        Source::from_str(code, SourceType::mjs(), &allocator).parse_with_options(ParseOptions {
+            preserve_parens: false,
+            ..ParseOptions::default()
+        });
+    if !parsed.diagnostics.is_empty() {
+        let message = render_diagnostics(parsed.diagnostics, code);
+        return Err(TsxError::parse(file, message));
+    }
+    let semantic = SemanticBuilder::new().build(&parsed.program);
+    let scoping = semantic.semantic.into_scoping();
+    let mut checker = FreeRequireChecker {
+        scoping: &scoping,
+        error: None,
+    };
+    checker.visit_program(&parsed.program);
+    if let Some((reason, span)) = checker.error {
+        return Err(TsxError::UnsupportedCommonJs {
+            package,
+            path: file.to_owned(),
+            reason,
+            loc: span.map(|span| format!("{file}:{}..{}", span.start, span.end)),
+        });
+    }
+    Ok(())
+}
+
+struct FreeRequireChecker<'s> {
+    scoping: &'s Scoping,
+    error: Option<(String, Option<Span>)>,
+}
+
+impl<'a> Visit<'a> for FreeRequireChecker<'_> {
+    fn visit_identifier_reference(&mut self, ident: &IdentifierReference<'a>) {
+        if self.error.is_none()
+            && ident.name == "require"
+            && is_free_identifier(self.scoping, ident)
+        {
+            self.error = Some((
+                "require is not supported in ESM modules".to_owned(),
+                Some(ident.span),
+            ));
+        }
+    }
+
+    fn visit_static_member_expression(&mut self, member: &StaticMemberExpression<'a>) {
+        if self.error.is_none()
+            && let Expression::Identifier(object) = &member.object
+            && object.name == "module"
+            && member.property.name == "require"
+            && is_free_identifier(self.scoping, object)
+        {
+            self.error = Some((
+                "module.require is not supported in ESM modules".to_owned(),
+                Some(member.span),
+            ));
+        }
+        walk::walk_static_member_expression(self, member);
     }
 }
 
@@ -622,7 +767,10 @@ fn scan_commonjs(
             loc: None,
         });
     }
+    let semantic = SemanticBuilder::new().build(&parsed.program);
+    let scoping = semantic.semantic.into_scoping();
     let mut scanner = CjsScanner {
+        scoping,
         requires: Vec::new(),
         seen_requires: HashSet::new(),
         export_names: BTreeSet::new(),
@@ -644,6 +792,7 @@ fn scan_commonjs(
 }
 
 struct CjsScanner {
+    scoping: Scoping,
     requires: Vec<String>,
     seen_requires: HashSet<String>,
     export_names: BTreeSet<String>,
@@ -655,6 +804,10 @@ impl CjsScanner {
         if self.error.is_none() {
             self.error = Some((reason.into(), span));
         }
+    }
+
+    fn is_free(&self, ident: &IdentifierReference<'_>) -> bool {
+        is_free_identifier(&self.scoping, ident)
     }
 
     fn add_export_name(&mut self, name: &str) {
@@ -738,14 +891,68 @@ fn property_key_name(key: &PropertyKey<'_>) -> Option<String> {
 
 impl<'a> Visit<'a> for CjsScanner {
     fn visit_identifier_reference(&mut self, ident: &IdentifierReference<'a>) {
-        if ident.name == "require" {
+        if ident.name == "require" && self.is_free(ident) {
             self.set_error("require used as a value is not supported", Some(ident.span));
         }
+    }
+
+    fn visit_static_member_expression(&mut self, member: &StaticMemberExpression<'a>) {
+        if let Expression::Identifier(object) = &member.object
+            && object.name == "module"
+            && member.property.name == "require"
+            && self.is_free(object)
+        {
+            self.set_error("module.require is not supported", Some(member.span));
+        }
+        walk::walk_static_member_expression(self, member);
+    }
+
+    fn visit_import_declaration(&mut self, decl: &ImportDeclaration<'a>) {
+        self.set_error(
+            "ESM import is not supported in a CommonJS module",
+            Some(decl.span),
+        );
+    }
+
+    fn visit_export_declaration(&mut self, decl: &ExportDeclaration<'a>) {
+        self.set_error(
+            "ESM export is not supported in a CommonJS module",
+            Some(decl.span),
+        );
+    }
+
+    fn visit_export_named_declaration(&mut self, decl: &ExportNamedDeclaration<'a>) {
+        self.set_error(
+            "ESM export is not supported in a CommonJS module",
+            Some(decl.span),
+        );
+    }
+
+    fn visit_export_from_declaration(&mut self, decl: &ExportFromDeclaration<'a>) {
+        self.set_error(
+            "ESM export is not supported in a CommonJS module",
+            Some(decl.span),
+        );
+    }
+
+    fn visit_export_default_declaration(&mut self, decl: &ExportDefaultDeclaration<'a>) {
+        self.set_error(
+            "ESM export is not supported in a CommonJS module",
+            Some(decl.span),
+        );
+    }
+
+    fn visit_export_all_declaration(&mut self, decl: &ExportAllDeclaration<'a>) {
+        self.set_error(
+            "ESM export is not supported in a CommonJS module",
+            Some(decl.span),
+        );
     }
 
     fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
         if let Expression::Identifier(callee) = &call.callee
             && callee.name == "require"
+            && self.is_free(callee)
         {
             if call.arguments.len() == 1
                 && let Some(Argument::StringLiteral(lit)) = call.arguments.first()
@@ -771,11 +978,16 @@ impl<'a> Visit<'a> for CjsScanner {
         if let Expression::StaticMemberExpression(member) = &call.callee
             && let Expression::Identifier(object) = &member.object
         {
-            if object.name == "require" {
+            if object.name == "require" && self.is_free(object) {
                 self.set_error(
                     "require.resolve / require property access is not supported",
                     Some(call.span),
                 );
+                return;
+            }
+            if object.name == "module" && member.property.name == "require" && self.is_free(object)
+            {
+                self.set_error("module.require is not supported", Some(call.span));
                 return;
             }
             if object.name == "Object" && member.property.name == "defineProperty" {
