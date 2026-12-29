@@ -764,3 +764,449 @@ fn multibyte_prefix_does_not_break_byte_spans() {
         source.replace("<text>café</text>", "<text>naïve</text>")
     );
 }
+
+fn assert_parses_tsx(source: &str) {
+    let allocator = oxc_allocator::Allocator::default();
+    let parsed =
+        oxc_parser::Source::from_str(source, oxc_span::SourceType::tsx(), &allocator).parse();
+    assert!(
+        parsed.diagnostics.is_empty(),
+        "patched TSX failed to parse:\n{source}\n{:?}",
+        parsed.diagnostics
+    );
+}
+
+#[test]
+fn delta_add_round_trip_and_adjacent_comment_removal() {
+    let source = r#"const view = (
+  <row gap={8}>
+    <box id="card" w={100} h={50} />
+  </row>
+);
+"#;
+    let box_loc = loc(source, "<box id=\"card\" w={100} h={50} />");
+    let added = apply_patches(
+        source,
+        &[
+            PatchOp::SetLiteralProp {
+                target: box_loc.clone(),
+                name: "dx".to_owned(),
+                value: PropPatchValue::Number(4.0),
+            },
+            PatchOp::SetLiteralProp {
+                target: box_loc.clone(),
+                name: "dy".to_owned(),
+                value: PropPatchValue::Number(6.0),
+            },
+        ],
+    )
+    .unwrap();
+    assert_eq!(
+        added,
+        source.replace(
+            "<box id=\"card\" w={100} h={50} />",
+            "<box id=\"card\" w={100} h={50} dx={4} dy={6} />"
+        )
+    );
+    assert_parses_tsx(&added);
+    let reset = apply_patches(
+        &added,
+        &[
+            PatchOp::RemoveProp {
+                target: loc(&added, "<box id=\"card\" w={100} h={50} dx={4} dy={6} />"),
+                name: "dx".to_owned(),
+            },
+            PatchOp::RemoveProp {
+                target: loc(&added, "<box id=\"card\" w={100} h={50} dx={4} dy={6} />"),
+                name: "dy".to_owned(),
+            },
+        ],
+    )
+    .unwrap();
+    assert_eq!(reset, source);
+
+    let commented = "const view = <box /*a*/ dx={1} dy={2} />;\n";
+    let box_loc = loc(commented, "<box /*a*/ dx={1} dy={2} />");
+    let output = apply_patches(
+        commented,
+        &[
+            PatchOp::RemoveProp {
+                target: box_loc.clone(),
+                name: "dx".to_owned(),
+            },
+            PatchOp::RemoveProp {
+                target: box_loc,
+                name: "dy".to_owned(),
+            },
+        ],
+    )
+    .unwrap();
+    assert_eq!(output, "const view = <box /*a*/ />;\n");
+    assert_parses_tsx(&output);
+}
+
+#[test]
+fn delete_refuses_dynamic_props_spreads_and_repeated_contexts() {
+    for source in [
+        "const view = <row><box w={f()} /></row>;",
+        "const view = <row><box {...props} /></row>;",
+        "const view = <row><box><note fill={color()} /></box></row>;",
+    ] {
+        let start = source.find("<box").unwrap();
+        let close = if source[start..].starts_with("<box><") {
+            source.find("</box>").unwrap() + "</box>".len()
+        } else {
+            source[start..].find("/>").unwrap() + start + 2
+        };
+        let target = SourceLoc::new("pages/a.tsx", 0, 0, start as u32, close as u32);
+        let err = apply_patch(source, &PatchOp::DeleteNode { target }).unwrap_err();
+        assert!(
+            matches!(err, PatchError::DynamicExpression { .. }),
+            "source={source}, got={err}"
+        );
+    }
+
+    let spread_expr = "const view = <row {...fn(<box />)} />;";
+    let box_loc = loc(spread_expr, "<box />");
+    let err = apply_patch(spread_expr, &PatchOp::DeleteNode { target: box_loc }).unwrap_err();
+    assert!(matches!(err, PatchError::DynamicExpression { .. }));
+
+    let mapped = "const view = items.map((i) => <row><box /></row>);";
+    let box_loc = loc(mapped, "<box />");
+    let err = apply_patch(mapped, &PatchOp::DeleteNode { target: box_loc }).unwrap_err();
+    assert!(matches!(err, PatchError::DynamicExpression { .. }));
+}
+
+#[test]
+fn bare_boolean_update_emits_valid_tsx() {
+    let source = "const view = <box bold />;\n";
+    let box_loc = loc(source, "<box bold />");
+    let updated = apply(
+        source,
+        PatchOp::SetLiteralProp {
+            target: box_loc.clone(),
+            name: "bold".to_owned(),
+            value: PropPatchValue::Bool(false),
+        },
+    );
+    assert_eq!(updated, "const view = <box bold={false} />;\n");
+    assert_parses_tsx(&updated);
+    let noop = apply(
+        source,
+        PatchOp::SetLiteralProp {
+            target: box_loc,
+            name: "bold".to_owned(),
+            value: PropPatchValue::Bool(true),
+        },
+    );
+    assert_eq!(noop, source);
+}
+
+#[test]
+fn refuses_children_props_spreads_and_dynamic_inserted_jsx() {
+    for source in [
+        "const view = <row children={items()} />;",
+        "const view = <row {...props} />;",
+    ] {
+        let row_loc = loc(
+            source,
+            source.split_once("= ").unwrap().1.trim_end_matches(';'),
+        );
+        let err = apply_patch(
+            source,
+            &PatchOp::InsertChild {
+                parent: row_loc,
+                index: None,
+                jsx: "<box />".to_owned(),
+            },
+        )
+        .unwrap_err();
+        assert!(matches!(err, PatchError::DynamicExpression { .. }));
+    }
+
+    for source in [
+        "const view = <text {...props} />;",
+        "const view = <text children={label()} />;",
+    ] {
+        let target = loc(
+            source,
+            source.split_once("= ").unwrap().1.trim_end_matches(';'),
+        );
+        let err = apply_patch(
+            source,
+            &PatchOp::SetTextContent {
+                target,
+                text: "new".to_owned(),
+            },
+        )
+        .unwrap_err();
+        assert!(matches!(err, PatchError::DynamicExpression { .. }));
+    }
+
+    let source = "const view = <row></row>;";
+    let row_loc = loc(source, "<row></row>");
+    let err = apply_patch(
+        source,
+        &PatchOp::InsertChild {
+            parent: row_loc.clone(),
+            index: None,
+            jsx: "<box /> /* trailing */".to_owned(),
+        },
+    )
+    .unwrap_err();
+    assert!(matches!(err, PatchError::InvalidJsx { .. }));
+
+    for bad in ["<box>{count()}</box>", "<box {...props} />"] {
+        let err = apply_patch(
+            source,
+            &PatchOp::InsertChild {
+                parent: row_loc.clone(),
+                index: None,
+                jsx: bad.to_owned(),
+            },
+        )
+        .unwrap_err();
+        assert!(matches!(err, PatchError::DynamicExpression { .. }));
+    }
+}
+
+#[test]
+fn detach_rejects_root_targets_and_mixed_files() {
+    let source = "const a = <box />; const b = <canvas />;";
+    let target = loc(source, "<box />");
+    let canvas = loc(source, "<canvas />");
+    let err = apply_patch(
+        source,
+        &PatchOp::DetachToCanvas {
+            target,
+            canvas,
+            x: 1.0,
+            y: 2.0,
+        },
+    )
+    .unwrap_err();
+    assert!(matches!(err, PatchError::InvalidTarget { .. }));
+
+    let source = "const view = (<canvas><row><box /></row></canvas>);";
+    let target = loc(source, "<box />");
+    let mut canvas = loc(source, "<canvas><row><box /></row></canvas>");
+    canvas.end_byte = source.find("</canvas>").unwrap() as u32 + "</canvas>".len() as u32;
+    let other_file = SourceLoc::new("pages/b.tsx", 0, 0, canvas.start_byte, canvas.end_byte);
+    let err = apply_patch(
+        source,
+        &PatchOp::DetachToCanvas {
+            target,
+            canvas: other_file,
+            x: 1.0,
+            y: 2.0,
+        },
+    )
+    .unwrap_err();
+    assert!(matches!(err, PatchError::FileMismatch { .. }));
+}
+
+#[test]
+fn inline_insertion_does_not_add_layout_text_nodes() {
+    let source = "const view = <row><note /></row>;\n";
+    let row_loc = loc(source, "<row><note /></row>");
+    let output = apply(
+        source,
+        PatchOp::InsertChild {
+            parent: row_loc,
+            index: None,
+            jsx: "<box w={1} />".to_owned(),
+        },
+    );
+    assert_eq!(
+        output,
+        "const view = <row><note /><box w={1} id=\"box-1\" /></row>;\n"
+    );
+    assert!(!output.contains("> <"));
+    assert_parses_tsx(&output);
+}
+
+#[test]
+fn batch_ids_are_unique_and_same_prop_writes_coalesce() {
+    let source = "const view = <row></row>;\n";
+    let row_loc = loc(source, "<row></row>");
+    let inserted = apply_patches(
+        source,
+        &[
+            PatchOp::InsertChild {
+                parent: row_loc.clone(),
+                index: None,
+                jsx: "<box />".to_owned(),
+            },
+            PatchOp::InsertChild {
+                parent: row_loc.clone(),
+                index: None,
+                jsx: "<box />".to_owned(),
+            },
+        ],
+    )
+    .unwrap();
+    assert_eq!(
+        inserted,
+        "const view = <row><box id=\"box-1\" /><box id=\"box-2\" /></row>;\n"
+    );
+
+    let source = "const view = <box active />;\n";
+    let box_loc = loc(source, "<box active />");
+    let updated = apply_patches(
+        source,
+        &[
+            PatchOp::SetLiteralProp {
+                target: box_loc.clone(),
+                name: "active".to_owned(),
+                value: PropPatchValue::Bool(false),
+            },
+            PatchOp::SetLiteralProp {
+                target: box_loc.clone(),
+                name: "w".to_owned(),
+                value: PropPatchValue::Number(4.0),
+            },
+        ],
+    )
+    .unwrap();
+    assert_eq!(updated, "const view = <box active={false} w={4} />;\n");
+    assert_parses_tsx(&updated);
+
+    let replaced = apply_patches(
+        source,
+        &[
+            PatchOp::SetLiteralProp {
+                target: box_loc.clone(),
+                name: "w".to_owned(),
+                value: PropPatchValue::Number(1.0),
+            },
+            PatchOp::SetLiteralProp {
+                target: box_loc,
+                name: "w".to_owned(),
+                value: PropPatchValue::Number(2.0),
+            },
+        ],
+    )
+    .unwrap();
+    assert_eq!(replaced, "const view = <box active w={2} />;\n");
+}
+
+#[test]
+fn preserves_comments_in_reorder_self_closing_and_expression_text() {
+    let source = r#"const view = (
+  <row>
+    <box id="a" /> {/* a */}
+    <note id="b" />
+  </row>
+);
+"#;
+    let container_start = source.find("<row>").unwrap();
+    let container_end = source.find("</row>").unwrap() + "</row>".len();
+    let container = SourceLoc::new(
+        "pages/a.tsx",
+        0,
+        0,
+        container_start as u32,
+        container_end as u32,
+    );
+    let reordered = apply(
+        source,
+        PatchOp::ReorderChild {
+            container,
+            from_index: 0,
+            to_index: 1,
+        },
+    );
+    assert_eq!(
+        reordered,
+        r#"const view = (
+  <row>
+    <note id="b" />
+    <box id="a" /> {/* a */}
+  </row>
+);
+"#
+    );
+    assert_parses_tsx(&reordered);
+
+    let canvas = "const view = (\n  <canvas /*keep*/ />\n);\n";
+    let canvas_loc = loc(canvas, "<canvas /*keep*/ />");
+    let inserted = apply(
+        canvas,
+        PatchOp::InsertChild {
+            parent: canvas_loc,
+            index: None,
+            jsx: "<box id=\"x\" />".to_owned(),
+        },
+    );
+    assert!(inserted.contains("/*keep*/"));
+    assert!(inserted.contains("<box id=\"x\" />"));
+    assert_parses_tsx(&inserted);
+
+    let text = "const view = <text /*keep*/ />;\n";
+    let text_loc = loc(text, "<text /*keep*/ />");
+    let updated = apply(
+        text,
+        PatchOp::SetTextContent {
+            target: text_loc,
+            text: "new".to_owned(),
+        },
+    );
+    assert!(updated.contains("/*keep*/"));
+    assert!(updated.contains("new"));
+    assert!(!updated.contains("/*keep*/ >"));
+    assert_parses_tsx(&updated);
+
+    let expr_text = "const view = <text>{/*keep*/ 'Hello'}</text>;\n";
+    let text_loc = loc(expr_text, "<text>{/*keep*/ 'Hello'}</text>");
+    let updated = apply(
+        expr_text,
+        PatchOp::SetTextContent {
+            target: text_loc,
+            text: "new".to_owned(),
+        },
+    );
+    assert_eq!(updated, "const view = <text>{/*keep*/ \"new\"}</text>;\n");
+    assert_parses_tsx(&updated);
+}
+
+#[test]
+fn crlf_delete_and_template_literal_detach_preserve_bytes() {
+    let source = "const view = (\r\n  <row>\r\n    <box id=\"a\" />\r\n    <text>x</text>\r\n  </row>\r\n);\r\n";
+    let target = loc(source, "<box id=\"a\" />");
+    let output = apply(source, PatchOp::DeleteNode { target });
+    assert_eq!(output, source.replace("    <box id=\"a\" />\r\n", ""));
+    assert!(!output.contains("\r\n\r\n"));
+    assert_parses_tsx(&output);
+
+    let template = "const view = (\n  <frame>\n    <row>\n      <col>\n        <box title={`A\nB`} />\n      </col>\n    </row>\n    <canvas />\n  </frame>\n);\n";
+    let target = loc(template, "<box title={`A\nB`} />");
+    let canvas = loc(template, "<canvas />");
+    let output = apply(
+        template,
+        PatchOp::DetachToCanvas {
+            target,
+            canvas,
+            x: 5.0,
+            y: 6.0,
+        },
+    );
+    assert!(output.contains("`A\nB`"), "{output}");
+    assert_parses_tsx(&output);
+}
+
+#[test]
+fn generated_ids_skip_entity_decoded_existing_ids() {
+    let source = r#"const view = <row><box id="box&#45;1" /></row>;"#;
+    let row_start = source.find("<row>").unwrap();
+    let row_end = source.find("</row>").unwrap() + "</row>".len();
+    let row = SourceLoc::new("pages/a.tsx", 0, 0, row_start as u32, row_end as u32);
+    let output = apply(
+        source,
+        PatchOp::InsertChild {
+            parent: row,
+            index: None,
+            jsx: "<box />".to_owned(),
+        },
+    );
+    assert!(output.contains("id=\"box-2\""), "{output}");
+}

@@ -6,13 +6,16 @@
 //! comments, imports, and formatting therefore survive untouched. A post-patch
 //! parse verifies the result can never become syntactically invalid TSX.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::{
+    cell::RefCell,
+    collections::{BTreeMap, BTreeSet, HashMap},
+};
 
 use oxc_allocator::Allocator;
 use oxc_ast::ast::*;
 use oxc_ast_visit::{Visit, walk};
 use oxc_parser::{ParseOptions, Source};
-use oxc_span::{GetSpan, Span};
+use oxc_span::{GetSpan, SourceType, Span};
 use oxc_syntax::operator::UnaryOperator;
 use serde::{Deserialize, Serialize};
 use solidraw_core::{ElementKind, SourceLoc};
@@ -168,6 +171,14 @@ pub enum PatchError {
         /// Rendered oxc diagnostics.
         message: String,
     },
+    /// Operations in one batch referred to different files.
+    #[error("source location file `{actual}` does not match batch file `{expected}`")]
+    FileMismatch {
+        /// The batch's file name.
+        expected: String,
+        /// The mismatched location file.
+        actual: String,
+    },
     /// No JSX element matched the requested source span.
     #[error("no JSX element at {0:?}")]
     TargetNotFound(SourceLoc),
@@ -274,14 +285,43 @@ pub fn apply_patches(source: &str, input: impl ApplyPatchInput) -> Result<String
     if ops.is_empty() {
         return Ok(source.to_owned());
     }
-    let file = ops
+    let all_locs: Vec<&SourceLoc> = ops.iter().flat_map(|op| op.all_locs()).collect();
+    let file = all_locs
         .iter()
-        .find_map(|op| op.primary_loc().map(|loc| loc.file.clone()))
-        .filter(|file| !file.is_empty())
+        .find_map(|loc| (!loc.file.is_empty()).then(|| loc.file.clone()))
         .unwrap_or_else(|| "input.tsx".to_owned());
+    for loc in &all_locs {
+        if !loc.file.is_empty() && loc.file != file {
+            return Err(PatchError::FileMismatch {
+                expected: file,
+                actual: loc.file.clone(),
+            });
+        }
+    }
     let context = PatchContext::new(source, file.clone())?;
+    // Later prop operations on the same target/name supersede earlier ones.
+    let mut last_prop_op: HashMap<(u32, u32, String), usize> = HashMap::new();
+    for (index, op) in ops.iter().enumerate() {
+        match op {
+            PatchOp::SetLiteralProp {
+                target,
+                name,
+                value: _,
+            }
+            | PatchOp::RemoveProp { target, name } => {
+                last_prop_op.insert((target.start_byte, target.end_byte, name.clone()), index);
+            }
+            _ => {}
+        }
+    }
     let mut edits = Vec::new();
-    for op in ops {
+    for (index, op) in ops.iter().enumerate() {
+        if let PatchOp::SetLiteralProp { target, name, .. } | PatchOp::RemoveProp { target, name } =
+            op
+            && last_prop_op.get(&(target.start_byte, target.end_byte, name.clone())) != Some(&index)
+        {
+            continue;
+        }
         edits.extend(context.plan(op)?);
     }
     let normalized = normalize_edits(edits)?;
@@ -332,15 +372,15 @@ pub fn generate_readable_id(source: &str, base: &str) -> String {
 }
 
 impl PatchOp {
-    fn primary_loc(&self) -> Option<&SourceLoc> {
+    fn all_locs(&self) -> Vec<&SourceLoc> {
         match self {
-            PatchOp::ReorderChild { container, .. } => Some(container),
+            PatchOp::ReorderChild { container, .. } => vec![container],
             PatchOp::SetLiteralProp { target, .. }
             | PatchOp::RemoveProp { target, .. }
             | PatchOp::SetTextContent { target, .. }
-            | PatchOp::DeleteNode { target } => Some(target),
-            PatchOp::DetachToCanvas { target, .. } => Some(target),
-            PatchOp::InsertChild { parent, .. } => Some(parent),
+            | PatchOp::DeleteNode { target } => vec![target],
+            PatchOp::DetachToCanvas { target, canvas, .. } => vec![target, canvas],
+            PatchOp::InsertChild { parent, .. } => vec![parent],
         }
     }
 }
@@ -375,7 +415,11 @@ enum AttrValue {
 enum ChildKind {
     Text(Span),
     Comment(Span),
-    Expr { span: Span, literal: bool },
+    Expr {
+        span: Span,
+        expr_span: Span,
+        literal: bool,
+    },
     Element(Span),
     Fragment(Span),
     Spread(Span),
@@ -432,7 +476,37 @@ impl Index {
         result
     }
 
-    fn subtree_has_dynamic_children(&self, idx: usize) -> bool {
+    fn is_direct_element_child(&self, idx: usize) -> bool {
+        let element = &self.elements[idx];
+        let Some(parent) = element.parent else {
+            return false;
+        };
+        let span = element.span;
+        self.elements[parent].children.iter().any(|child| {
+            matches!(child, ChildKind::Element(child_span) if child_span.start == span.start && child_span.end == span.end)
+        })
+    }
+
+    fn element_has_dynamic_attrs(&self, idx: usize) -> bool {
+        for attr in &self.elements[idx].attrs {
+            if attr.name.is_none() {
+                return true;
+            }
+            match &attr.value {
+                AttrValue::Bare | AttrValue::Quoted { .. } => {}
+                AttrValue::Container { literal, .. } if *literal => {}
+                AttrValue::Container { .. } | AttrValue::Jsx => return true,
+            }
+        }
+        false
+    }
+
+    /// Destructive structural operations refuse any dynamic attribute,
+    /// spread, or dynamic child anywhere in the target subtree.
+    fn subtree_is_dynamic(&self, idx: usize) -> bool {
+        if self.element_has_dynamic_attrs(idx) {
+            return true;
+        }
         for child in &self.elements[idx].children {
             match child {
                 ChildKind::Text(_) | ChildKind::Comment(_) => {}
@@ -445,7 +519,7 @@ impl Index {
                 ChildKind::Element(span) => {
                     if let Some(child_idx) = self.lookup_span(*span) {
                         let el = &self.elements[child_idx];
-                        if el.tag.is_none() || self.subtree_has_dynamic_children(child_idx) {
+                        if el.tag.is_none() || self.subtree_is_dynamic(child_idx) {
                             return true;
                         }
                     }
@@ -453,6 +527,18 @@ impl Index {
             }
         }
         false
+    }
+
+    fn has_children_hazard(&self, idx: usize) -> Option<&'static str> {
+        for attr in &self.elements[idx].attrs {
+            if attr.name.is_none() {
+                return Some("spread attribute may provide children");
+            }
+            if attr.name.as_deref() == Some("children") {
+                return Some("element has a `children` prop");
+            }
+        }
+        None
     }
 }
 
@@ -497,7 +583,7 @@ impl<'a> Visit<'a> for IndexBuilder {
                         None => AttrValue::Bare,
                         Some(JSXAttributeValue::StringLiteral(lit)) => AttrValue::Quoted {
                             span: lit.span,
-                            string_value: lit.value.as_str().map(ToOwned::to_owned),
+                            string_value: lit.value.as_str().map(decode_jsx_string_value),
                         },
                         Some(JSXAttributeValue::ExpressionContainer(container)) => {
                             match container.expression.as_expression() {
@@ -533,6 +619,7 @@ impl<'a> Visit<'a> for IndexBuilder {
                     match container.expression.as_expression() {
                         Some(expr) => ChildKind::Expr {
                             span: container.span,
+                            expr_span: expr.span(),
                             literal: is_literal_expression(expr),
                         },
                         None => ChildKind::Comment(container.span),
@@ -576,6 +663,61 @@ impl<'a> Visit<'a> for IndexBuilder {
         } else {
             walk::walk_jsx_expression_container(self, container);
         }
+    }
+
+    fn visit_jsx_spread_attribute(&mut self, spread: &JSXSpreadAttribute<'a>) {
+        self.expr_depth += 1;
+        walk::walk_jsx_spread_attribute(self, spread);
+        self.expr_depth -= 1;
+    }
+
+    fn visit_jsx_spread_child(&mut self, spread: &JSXSpreadChild<'a>) {
+        self.expr_depth += 1;
+        walk::walk_jsx_spread_child(self, spread);
+        self.expr_depth -= 1;
+    }
+
+    fn visit_jsx_attribute_value(&mut self, value: &JSXAttributeValue<'a>) {
+        match value {
+            JSXAttributeValue::Element(_) | JSXAttributeValue::Fragment(_) => {
+                self.expr_depth += 1;
+                walk::walk_jsx_attribute_value(self, value);
+                self.expr_depth -= 1;
+            }
+            _ => walk::walk_jsx_attribute_value(self, value),
+        }
+    }
+
+    fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
+        let repeated = matches!(
+            &call.callee,
+            Expression::StaticMemberExpression(member)
+                if matches!(
+                    member.property.name.as_str(),
+                    "map" | "flatMap" | "forEach" | "from"
+                )
+        );
+        if repeated {
+            self.expr_depth += 1;
+            walk::walk_call_expression(self, call);
+            self.expr_depth -= 1;
+        } else {
+            walk::walk_call_expression(self, call);
+        }
+    }
+}
+
+fn decode_jsx_string_value(raw: &str) -> String {
+    let allocator = Allocator::default();
+    let mut acc = None;
+    oxc_syntax::xml_entities::decode_entities(raw, &mut acc, raw.len(), &allocator);
+    match acc {
+        Some(builder) => builder
+            .into_js_str()
+            .as_str()
+            .map(ToOwned::to_owned)
+            .unwrap_or_else(|| raw.to_owned()),
+        None => raw.to_owned(),
     }
 }
 
@@ -726,13 +868,18 @@ struct Edit {
 struct PatchContext<'s> {
     source: &'s str,
     index: Index,
+    reserved_ids: RefCell<BTreeSet<String>>,
 }
 
 impl<'s> PatchContext<'s> {
     fn new(source: &'s str, file: String) -> Result<Self, PatchError> {
         let index = build_index(source, &file)?;
-        let _ = file;
-        Ok(Self { source, index })
+        let reserved_ids = RefCell::new(index.ids.clone());
+        Ok(Self {
+            source,
+            index,
+            reserved_ids,
+        })
     }
 
     fn element_at(&self, loc: &SourceLoc) -> Result<usize, PatchError> {
@@ -766,18 +913,75 @@ impl<'s> PatchContext<'s> {
         Ok(idx)
     }
 
+    fn reserve_id_candidate(&self, candidate: &str) -> bool {
+        let mut reserved = self.reserved_ids.borrow_mut();
+        if reserved.contains(candidate) || self.index.ids.contains(candidate) {
+            return false;
+        }
+        reserved.insert(candidate.to_owned());
+        true
+    }
+
     fn unique_id(&self, base: &str) -> String {
-        let mut candidate = base.to_owned();
-        if !self.index.ids.contains(&candidate) {
-            return candidate;
+        if self.reserve_id_candidate(base) {
+            return base.to_owned();
         }
         let mut suffix = 2usize;
         loop {
-            candidate = format!("{base}-{suffix}");
-            if !self.index.ids.contains(&candidate) {
+            let candidate = format!("{base}-{suffix}");
+            if self.reserve_id_candidate(&candidate) {
                 return candidate;
             }
             suffix += 1;
+        }
+    }
+
+    fn unique_numbered_id(&self, base: &str) -> String {
+        let mut suffix = 1usize;
+        loop {
+            let candidate = format!("{base}-{suffix}");
+            if self.reserve_id_candidate(&candidate) {
+                return candidate;
+            }
+            suffix += 1;
+        }
+    }
+
+    fn reserve_explicit_id(&self, id: &str) {
+        self.reserved_ids.borrow_mut().insert(id.to_owned());
+    }
+
+    fn self_closing_tag_edit(
+        &self,
+        anchor: usize,
+        open_span: Span,
+        tag: &str,
+        inner: &str,
+    ) -> Edit {
+        let open_start = open_span.start as usize;
+        let open_end = open_span.end as usize;
+        let slash = self.source[open_start..open_end]
+            .rfind("/>")
+            .map(|idx| open_start + idx)
+            .unwrap_or(open_end.saturating_sub(2));
+        let edit_start = if self.source[anchor.min(slash)..slash]
+            .chars()
+            .all(char::is_whitespace)
+        {
+            anchor.min(slash)
+        } else {
+            let mut start = slash;
+            while start > anchor.min(slash)
+                && matches!(self.source.as_bytes()[start - 1], b' ' | b'\t')
+            {
+                start -= 1;
+            }
+            start
+        };
+        Edit {
+            start: edit_start,
+            end: open_end,
+            replacement: format!(">{inner}</{tag}>"),
         }
     }
 
@@ -838,7 +1042,7 @@ impl<'s> PatchContext<'s> {
         let elements = self.index.direct_element_children(container_idx);
         for (_, idx) in &elements {
             let child = &self.index.elements[*idx];
-            if child.tag.is_none() || self.index.subtree_has_dynamic_children(*idx) {
+            if child.tag.is_none() || self.index.subtree_is_dynamic(*idx) {
                 return Err(PatchError::DynamicExpression {
                     loc: container_loc.clone(),
                     reason: format!(
@@ -929,10 +1133,10 @@ impl<'s> PatchContext<'s> {
                                     && all_horiz_ws(&self.source[c_line_start..c_start])
                                 {
                                     start = c_line_start;
+                                    cursor -= 1;
                                 } else {
-                                    start = c_start;
+                                    break;
                                 }
-                                cursor -= 1;
                             } else {
                                 break;
                             }
@@ -1023,16 +1227,16 @@ impl<'s> PatchContext<'s> {
     fn plan_delete(&self, target_loc: &SourceLoc) -> Result<Vec<Edit>, PatchError> {
         let idx = self.editable_element(target_loc)?;
         let element = &self.index.elements[idx];
-        if element.parent.is_none() {
+        if element.parent.is_none() || !self.index.is_direct_element_child(idx) {
             return Err(PatchError::InvalidTarget {
                 loc: target_loc.clone(),
-                reason: "cannot delete a root JSX element".to_owned(),
+                reason: "cannot delete a root or non-child JSX element".to_owned(),
             });
         }
-        if self.index.subtree_has_dynamic_children(idx) {
+        if self.index.subtree_is_dynamic(idx) {
             return Err(PatchError::DynamicExpression {
                 loc: target_loc.clone(),
-                reason: "cannot delete a node with dynamic children".to_owned(),
+                reason: "cannot delete a node with dynamic props or children".to_owned(),
             });
         }
         Ok(vec![self.deletion_edit(element.span)])
@@ -1044,7 +1248,11 @@ impl<'s> PatchContext<'s> {
         let ls = line_start_before(self.source, start);
         let le = line_end_at(self.source, end);
         let line_before = &self.source[ls..start];
-        let after_end = if end <= le { &self.source[end..le] } else { "" };
+        let after_end = if end <= le {
+            self.source[end..le].trim_end_matches('\r')
+        } else {
+            ""
+        };
         if ls <= start
             && all_horiz_ws(line_before)
             && all_horiz_ws(after_end)
@@ -1118,8 +1326,25 @@ impl<'s> PatchContext<'s> {
                 reason: format!("cannot insert element children into `<{tag}>`"),
             });
         }
+        if let Some(reason) = self.index.has_children_hazard(parent_idx) {
+            return Err(PatchError::DynamicExpression {
+                loc: parent_loc.clone(),
+                reason: reason.to_owned(),
+            });
+        }
         let validated = validate_jsx_snippet(jsx)?;
+        if !jsx_snippet_is_static(&validated) {
+            return Err(PatchError::DynamicExpression {
+                loc: parent_loc.clone(),
+                reason: "inserted JSX contains a dynamic expression or spread".to_owned(),
+            });
+        }
         let jsx_with_id = self.ensure_snippet_id(&validated);
+        if let Some(info) = inspect_jsx_root(&jsx_with_id)
+            && let Some(id) = info.id.as_deref()
+        {
+            self.reserve_explicit_id(id);
+        }
         self.insert_snippet_edits(parent_loc, parent_idx, index, &jsx_with_id)
     }
 
@@ -1139,19 +1364,12 @@ impl<'s> PatchContext<'s> {
         } else {
             slugify(&root_info.tag, "node")
         };
-        let mut candidate = self.unique_id(&base);
-        if base == root_info.tag {
+        let candidate = if base == root_info.tag {
             // Plain tag names get a readable numeric suffix (`box-1`, `note-1`).
-            let mut suffix = 1usize;
-            loop {
-                let name = format!("{base}-{suffix}");
-                if !self.index.ids.contains(&name) {
-                    candidate = name;
-                    break;
-                }
-                suffix += 1;
-            }
-        }
+            self.unique_numbered_id(&base)
+        } else {
+            self.unique_id(&base)
+        };
         let attr = format!(" id=\"{candidate}\"");
         let insert_at = root_info.opening_insert_at;
         let mut out = String::with_capacity(jsx.len() + attr.len());
@@ -1168,6 +1386,12 @@ impl<'s> PatchContext<'s> {
         index: Option<usize>,
         jsx: &str,
     ) -> Result<Vec<Edit>, PatchError> {
+        if let Some(reason) = self.index.has_children_hazard(parent_idx) {
+            return Err(PatchError::DynamicExpression {
+                loc: parent_loc.clone(),
+                reason: reason.to_owned(),
+            });
+        }
         let parent = &self.index.elements[parent_idx];
         let eol = eol_for(self.source);
         let parent_indent = line_indent_at_line(self.source, parent.span.start as usize);
@@ -1214,12 +1438,12 @@ impl<'s> PatchContext<'s> {
             let child_indent = format!("{parent_indent}{unit}");
             let snippet = reindent_snippet(jsx, &child_indent, eol);
             let inner = format!("{eol}{snippet}{eol}{parent_indent}");
-            let replacement = format!(">{inner}</{}>", parent.name);
-            return Ok(vec![Edit {
-                start: anchor,
-                end: parent.open_span.end as usize,
-                replacement,
-            }]);
+            return Ok(vec![self.self_closing_tag_edit(
+                anchor,
+                parent.open_span,
+                &parent.name,
+                &inner,
+            )]);
         }
 
         let open_end = parent.open_span.end as usize;
@@ -1246,7 +1470,7 @@ impl<'s> PatchContext<'s> {
                 return Ok(vec![Edit {
                     start: target_start,
                     end: target_start,
-                    replacement: format!("{jsx} "),
+                    replacement: jsx.trim().to_owned(),
                 }]);
             }
             if let Some((last_end, last_start)) = self.last_non_whitespace_child_end(parent_idx) {
@@ -1275,7 +1499,8 @@ impl<'s> PatchContext<'s> {
             }]);
         }
 
-        // Inline container.
+        // Inline container. Do not add literal spaces: whitespace between
+        // JSX elements becomes a real text child in Solid's layout graph.
         if let Some(requested) = target_pos
             && requested < elements.len()
         {
@@ -1284,7 +1509,7 @@ impl<'s> PatchContext<'s> {
             return Ok(vec![Edit {
                 start: target_start,
                 end: target_start,
-                replacement: format!("{snippet} "),
+                replacement: snippet.to_owned(),
             }]);
         }
         if let Some((last_end, _)) = self.last_non_whitespace_child_end(parent_idx) {
@@ -1292,7 +1517,7 @@ impl<'s> PatchContext<'s> {
             return Ok(vec![Edit {
                 start: last_end,
                 end: last_end,
-                replacement: format!(" {snippet}"),
+                replacement: snippet.to_owned(),
             }]);
         }
         Ok(vec![Edit {
@@ -1355,9 +1580,10 @@ impl<'s> PatchContext<'s> {
                     if matches!(value, PropPatchValue::Bool(true)) {
                         return Ok(Vec::new());
                     }
-                    let rendered = format!("={}", render_expr_value(value)?);
+                    let name_text = &self.source[attr.span.start as usize..attr.span.end as usize];
+                    let rendered = format!("{name_text}={{{}}}", render_expr_value(value)?);
                     Ok(vec![Edit {
-                        start: attr.span.end as usize,
+                        start: attr.span.start as usize,
                         end: attr.span.end as usize,
                         replacement: rendered,
                     }])
@@ -1507,18 +1733,31 @@ impl<'s> PatchContext<'s> {
             } else {
                 let mut delete_start = start;
                 let mut delete_end = end;
-                // Remove horizontal whitespace on the right first, but never a
-                // newline that could turn a `//` comment into a line comment.
-                while delete_end < self.source.len()
-                    && matches!(self.source.as_bytes()[delete_end], b' ' | b'\t')
+                let line_start = line_start_before(self.source, delete_start);
+                let mut leading = delete_start;
+                while leading > line_start
+                    && matches!(self.source.as_bytes()[leading - 1], b' ' | b'\t')
                 {
-                    delete_end += 1;
+                    leading -= 1;
                 }
-                if delete_start == delete_end {
-                    while delete_start > 0
-                        && matches!(self.source.as_bytes()[delete_start - 1], b' ' | b'\t')
+                if leading < delete_start && leading > line_start {
+                    // Consume horizontal whitespace on the same line after a
+                    // comment/preceding token instead of leaving double spaces.
+                    delete_start = leading;
+                } else {
+                    // Remove horizontal whitespace on the right, but never a
+                    // newline that could turn a `//` comment into a line comment.
+                    while delete_end < self.source.len()
+                        && matches!(self.source.as_bytes()[delete_end], b' ' | b'\t')
                     {
-                        delete_start -= 1;
+                        delete_end += 1;
+                    }
+                    if delete_start == delete_end {
+                        while delete_start > 0
+                            && matches!(self.source.as_bytes()[delete_start - 1], b' ' | b'\t')
+                        {
+                            delete_start -= 1;
+                        }
                     }
                 }
                 edits.push(Edit {
@@ -1548,15 +1787,31 @@ impl<'s> PatchContext<'s> {
                 reason: format!("`<{tag}>` does not hold literal text children"),
             });
         }
-        if element
-            .attrs
-            .iter()
-            .any(|attr| attr.name.as_deref() == Some("children"))
-        {
-            return Err(PatchError::InvalidTarget {
-                loc: target_loc.clone(),
-                reason: "element has a `children` prop".to_owned(),
-            });
+        for attr in &element.attrs {
+            if attr.name.is_none() {
+                return Err(PatchError::DynamicExpression {
+                    loc: target_loc.clone(),
+                    reason: "spread attribute may provide text children".to_owned(),
+                });
+            }
+            if attr.name.as_deref() == Some("children") {
+                let dynamic = match &attr.value {
+                    AttrValue::Container { literal, .. } => !*literal,
+                    AttrValue::Jsx => true,
+                    AttrValue::Bare | AttrValue::Quoted { .. } => false,
+                };
+                return Err(if dynamic {
+                    PatchError::DynamicExpression {
+                        loc: target_loc.clone(),
+                        reason: "element has a dynamic `children` prop".to_owned(),
+                    }
+                } else {
+                    PatchError::InvalidTarget {
+                        loc: target_loc.clone(),
+                        reason: "element has a `children` prop".to_owned(),
+                    }
+                });
+            }
         }
         for child in &element.children {
             match child {
@@ -1601,19 +1856,23 @@ impl<'s> PatchContext<'s> {
                 .last()
                 .map(|attr| attr.span.end as usize)
                 .unwrap_or(element.head_end as usize);
-            let replacement = format!(">{formatted}</{}>", element.name);
-            return Ok(vec![Edit {
-                start: anchor,
-                end: element.open_span.end as usize,
-                replacement,
-            }]);
+            return Ok(vec![self.self_closing_tag_edit(
+                anchor,
+                element.open_span,
+                &element.name,
+                &formatted,
+            )]);
         }
         let open_end = element.open_span.end as usize;
         let close_start = element.close_span.expect("checked").start as usize;
-        let has_comments = element
-            .children
-            .iter()
-            .any(|child| matches!(child, ChildKind::Comment(_)));
+        let has_comments = element.children.iter().any(|child| match child {
+            ChildKind::Comment(_) => true,
+            ChildKind::Expr { span, .. } => {
+                let raw = &self.source[span.start as usize..span.end as usize];
+                raw.contains("/*") || raw.contains("//")
+            }
+            _ => false,
+        });
         if has_comments {
             let mut edits = Vec::new();
             let mut wrote = false;
@@ -1642,16 +1901,29 @@ impl<'s> PatchContext<'s> {
                             replacement,
                         });
                     }
-                    ChildKind::Expr { span, .. } => {
+                    ChildKind::Expr {
+                        span, expr_span, ..
+                    } => {
+                        let raw = &self.source[span.start as usize..span.end as usize];
+                        let inner_comment = raw.contains("/*") || raw.contains("//");
                         let replacement = if !wrote {
                             wrote = true;
-                            formatted.clone()
+                            if inner_comment {
+                                serde_json::to_string(text).unwrap_or_else(|_| "\"\"".to_owned())
+                            } else {
+                                formatted.clone()
+                            }
                         } else {
                             String::new()
                         };
+                        let (edit_start, edit_end) = if inner_comment {
+                            (expr_span.start as usize, expr_span.end as usize)
+                        } else {
+                            (span.start as usize, span.end as usize)
+                        };
                         edits.push(Edit {
-                            start: span.start as usize,
-                            end: span.end as usize,
+                            start: edit_start,
+                            end: edit_end,
                             replacement,
                         });
                     }
@@ -1708,6 +1980,12 @@ impl<'s> PatchContext<'s> {
                 reason: "detach destination is inside a dynamic expression".to_owned(),
             });
         }
+        if let Some(reason) = self.index.has_children_hazard(canvas_idx) {
+            return Err(PatchError::DynamicExpression {
+                loc: canvas_loc.clone(),
+                reason: reason.to_owned(),
+            });
+        }
         if target_idx == canvas_idx
             || (canvas.span.start >= self.index.elements[target_idx].span.start
                 && canvas.span.end <= self.index.elements[target_idx].span.end)
@@ -1718,16 +1996,30 @@ impl<'s> PatchContext<'s> {
             });
         }
         let target = &self.index.elements[target_idx];
+        if target.parent.is_none() || !self.index.is_direct_element_child(target_idx) {
+            return Err(PatchError::InvalidTarget {
+                loc: target_loc.clone(),
+                reason: "detach target must be a direct JSX child of a layout container".to_owned(),
+            });
+        }
+        let parent_idx = target.parent.expect("checked");
+        let parent_tag = self.index.elements[parent_idx].tag;
+        if !parent_tag.is_some_and(ElementKind::is_layout_container) {
+            return Err(PatchError::InvalidTarget {
+                loc: target_loc.clone(),
+                reason: "detach source parent is not a layout container".to_owned(),
+            });
+        }
         if target.attrs.iter().any(|attr| attr.name.is_none()) {
             return Err(PatchError::DynamicExpression {
                 loc: target_loc.clone(),
                 reason: "cannot normalize x/y on an element with a spread attribute".to_owned(),
             });
         }
-        if self.index.subtree_has_dynamic_children(target_idx) {
+        if self.index.subtree_is_dynamic(target_idx) {
             return Err(PatchError::DynamicExpression {
                 loc: target_loc.clone(),
-                reason: "cannot detach a node with dynamic children".to_owned(),
+                reason: "cannot detach a node with dynamic props or children".to_owned(),
             });
         }
         let mut prop_edits = Vec::new();
@@ -1975,6 +2267,7 @@ fn framed_text(source: &str, inner_start: usize, inner_end: usize, formatted: &s
 struct JsxRootInfo {
     tag: String,
     has_id: bool,
+    id: Option<String>,
     title: Option<String>,
     label: Option<String>,
     text: Option<String>,
@@ -2024,6 +2317,91 @@ fn validate_jsx_snippet(jsx: &str) -> Result<String, PatchError> {
     Ok(trimmed.to_owned())
 }
 
+fn jsx_snippet_is_static(jsx: &str) -> bool {
+    let allocator = Allocator::default();
+    let probe = format!("const __solidraw_probe = {jsx};");
+    let parsed = Source::from_str(&probe, SourceType::tsx(), &allocator).parse();
+    if !parsed.diagnostics.is_empty() {
+        return false;
+    }
+    let Some(Statement::VariableDeclaration(decl)) = parsed.program.body.first() else {
+        return false;
+    };
+    let Some(Expression::JSXElement(element)) = decl
+        .declarations
+        .first()
+        .and_then(|decl| decl.init.as_ref())
+    else {
+        return false;
+    };
+    jsx_element_is_static(element)
+}
+
+fn jsx_element_is_static(element: &JSXElement<'_>) -> bool {
+    let (tag, _, _) = tag_info(&element.opening_element.name);
+    if tag.is_none() {
+        return false;
+    }
+    for item in &element.opening_element.attributes {
+        match item {
+            JSXAttributeItem::SpreadAttribute(_) => return false,
+            JSXAttributeItem::Attribute(attr) => match &attr.value {
+                None | Some(JSXAttributeValue::StringLiteral(_)) => {}
+                Some(JSXAttributeValue::ExpressionContainer(container)) => {
+                    if !container
+                        .expression
+                        .as_expression()
+                        .is_some_and(is_literal_expression)
+                    {
+                        return false;
+                    }
+                }
+                Some(JSXAttributeValue::Element(element)) => {
+                    if !jsx_element_is_static(element) {
+                        return false;
+                    }
+                }
+                Some(JSXAttributeValue::Fragment(fragment)) => {
+                    if !jsx_fragment_is_static(fragment) {
+                        return false;
+                    }
+                }
+            },
+        }
+    }
+    jsx_children_are_static(&element.children)
+}
+
+fn jsx_fragment_is_static(fragment: &JSXFragment<'_>) -> bool {
+    jsx_children_are_static(&fragment.children)
+}
+
+fn jsx_children_are_static(children: &[JSXChild<'_>]) -> bool {
+    for child in children {
+        match child {
+            JSXChild::Text(_) => {}
+            JSXChild::ExpressionContainer(container) => {
+                match container.expression.as_expression() {
+                    Some(expr) if !is_literal_expression(expr) => return false,
+                    _ => {}
+                }
+            }
+            JSXChild::Element(element) => {
+                if !jsx_element_is_static(element) {
+                    return false;
+                }
+            }
+            JSXChild::Fragment(fragment) => {
+                if !jsx_fragment_is_static(fragment) {
+                    return false;
+                }
+            }
+            JSXChild::Spread(_) => return false,
+        }
+    }
+    true
+}
+
 fn inspect_jsx_root(jsx: &str) -> Option<JsxRootInfo> {
     let allocator = Allocator::default();
     let probe = format!("const __solidraw_probe = {jsx};");
@@ -2039,6 +2417,9 @@ fn inspect_jsx_root(jsx: &str) -> Option<JsxRootInfo> {
         return None;
     };
     let offset = "const __solidraw_probe = ".len();
+    if element.span.start as usize != offset || element.span.end as usize != offset + jsx.len() {
+        return None;
+    }
     let opening = &element.opening_element;
     let (tag, has_id, title, label) = match &opening.name {
         JSXElementName::Identifier(ident) => {
@@ -2052,6 +2433,7 @@ fn inspect_jsx_root(jsx: &str) -> Option<JsxRootInfo> {
         _ => return None,
     };
     let mut has_id = has_id;
+    let mut id = None;
     let mut title = title;
     let mut label = label;
     for item in &opening.attributes {
@@ -2065,7 +2447,7 @@ fn inspect_jsx_root(jsx: &str) -> Option<JsxRootInfo> {
             }
             let value = match &attr.value {
                 Some(JSXAttributeValue::StringLiteral(lit)) => {
-                    lit.value.as_str().map(ToOwned::to_owned)
+                    lit.value.as_str().map(decode_jsx_string_value)
                 }
                 Some(JSXAttributeValue::ExpressionContainer(container)) => container
                     .expression
@@ -2073,7 +2455,9 @@ fn inspect_jsx_root(jsx: &str) -> Option<JsxRootInfo> {
                     .and_then(string_literal_value),
                 _ => None,
             };
-            if name == "title" {
+            if name == "id" {
+                id = value;
+            } else if name == "title" {
                 title = value;
             } else if name == "label" {
                 label = value;
@@ -2107,6 +2491,7 @@ fn inspect_jsx_root(jsx: &str) -> Option<JsxRootInfo> {
     Some(JsxRootInfo {
         tag,
         has_id,
+        id,
         title,
         label,
         text,
@@ -2139,8 +2524,31 @@ fn slugify(value: &str, fallback: &str) -> String {
 // ---------------------------------------------------------------------------
 
 fn normalize_edits(edits: Vec<Edit>) -> Result<Vec<Edit>, PatchError> {
-    let mut merged: Vec<Edit> = Vec::new();
+    let mut deletions: Vec<Edit> = Vec::new();
+    let mut others: Vec<Edit> = Vec::new();
     for edit in edits {
+        if edit.start < edit.end && edit.replacement.is_empty() {
+            deletions.push(edit);
+        } else {
+            others.push(edit);
+        }
+    }
+    // Union overlapping/adjacent pure deletions; removing adjacent props can
+    // plan slightly overlapping whitespace ranges that are safe to merge.
+    deletions.sort_by(|a, b| a.start.cmp(&b.start).then(a.end.cmp(&b.end)));
+    let mut merged_deletions: Vec<Edit> = Vec::new();
+    for deletion in deletions {
+        if let Some(last) = merged_deletions.last_mut()
+            && deletion.start <= last.end
+        {
+            last.end = last.end.max(deletion.end);
+        } else {
+            merged_deletions.push(deletion);
+        }
+    }
+
+    let mut merged: Vec<Edit> = Vec::new();
+    for edit in others {
         if edit.start == edit.end
             && let Some(existing) = merged
                 .iter_mut()
@@ -2151,6 +2559,8 @@ fn normalize_edits(edits: Vec<Edit>) -> Result<Vec<Edit>, PatchError> {
         }
         merged.push(edit);
     }
+    merged.extend(merged_deletions);
+
     for i in 0..merged.len() {
         for j in (i + 1)..merged.len() {
             let a = &merged[i];
@@ -2186,7 +2596,6 @@ fn verify_tsx(source: &str, file: &str) -> Result<(), PatchError> {
         });
     if !parsed.diagnostics.is_empty() {
         let message = render_diagnostics(parsed.diagnostics, source);
-        debug_assert!(false, "patch emitted invalid TSX: {message}");
         return Err(PatchError::PostCondition { message });
     }
     Ok(())
@@ -2253,19 +2662,83 @@ fn detect_indent_unit(source: &str, parent_indent: &str) -> String {
     }
 }
 
+struct ProtectedCollector<'s> {
+    source: &'s str,
+    offset: usize,
+    spans: Vec<(usize, usize)>,
+}
+
+impl ProtectedCollector<'_> {
+    fn record(&mut self, span: Span) {
+        let start = span.start as usize;
+        let end = span.end as usize;
+        if start < self.offset || end > self.offset + self.source.len() {
+            return;
+        }
+        if self.source[span.start as usize..span.end as usize].contains('\n') {
+            self.spans.push((start - self.offset, end - self.offset));
+        }
+    }
+}
+
+impl<'a> Visit<'a> for ProtectedCollector<'_> {
+    fn visit_template_literal(&mut self, literal: &TemplateLiteral<'a>) {
+        self.record(literal.span);
+    }
+
+    fn visit_string_literal(&mut self, literal: &StringLiteral<'a>) {
+        self.record(literal.span);
+    }
+}
+
+fn protected_multiline_spans(jsx: &str) -> Vec<(usize, usize)> {
+    let probe = format!("const __solidraw_probe = {jsx};");
+    let allocator = Allocator::default();
+    let parsed = Source::from_str(&probe, SourceType::tsx(), &allocator).parse();
+    if !parsed.diagnostics.is_empty() {
+        return Vec::new();
+    }
+    let mut collector = ProtectedCollector {
+        source: &probe,
+        offset: "const __solidraw_probe = ".len(),
+        spans: Vec::new(),
+    };
+    collector.visit_program(&parsed.program);
+    collector.spans
+}
+
 fn reindent_snippet(jsx: &str, indent: &str, eol: &str) -> String {
     let trimmed = jsx.trim();
-    let lines: Vec<&str> = trimmed
-        .split('\n')
+    if !trimmed.contains('\n') {
+        return format!("{indent}{}", trimmed.trim_start());
+    }
+    let protected = protected_multiline_spans(trimmed);
+    let raw_lines: Vec<&str> = trimmed.split('\n').collect();
+    let mut offsets = Vec::with_capacity(raw_lines.len());
+    let mut offset = 0usize;
+    for line in &raw_lines {
+        offsets.push(offset);
+        offset += line.len() + 1;
+    }
+    let lines: Vec<&str> = raw_lines
+        .iter()
         .map(|line| line.strip_suffix('\r').unwrap_or(line))
         .collect();
-    if lines.len() == 1 {
-        return format!("{indent}{}", lines[0].trim_start());
-    }
-    let min_indent = lines[1..]
+    let is_protected_line = |index: usize| -> bool {
+        if index == 0 {
+            return false;
+        }
+        let line_offset = offsets[index];
+        protected
+            .iter()
+            .any(|(start, end)| line_offset > *start && line_offset < *end)
+    };
+    let min_indent = lines
         .iter()
-        .filter(|line| !line.trim().is_empty())
-        .map(|line| {
+        .enumerate()
+        .skip(1)
+        .filter(|(index, line)| !line.trim().is_empty() && !is_protected_line(*index))
+        .map(|(_, line)| {
             line.chars()
                 .take_while(|ch| *ch == ' ' || *ch == '\t')
                 .count()
@@ -2276,6 +2749,10 @@ fn reindent_snippet(jsx: &str, indent: &str, eol: &str) -> String {
     for (index, line) in lines.iter().enumerate() {
         if index > 0 {
             out.push_str(eol);
+        }
+        if is_protected_line(index) {
+            out.push_str(line);
+            continue;
         }
         out.push_str(indent);
         if index == 0 {
