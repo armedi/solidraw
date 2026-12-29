@@ -10,6 +10,7 @@ mod error;
 mod graph;
 mod jsx;
 mod loc;
+pub mod patch;
 mod resolver;
 mod text;
 mod transform;
@@ -20,5 +21,9 @@ pub use graph::{
     prepare_module_graph_with_runtime,
 };
 pub use loc::format_source_loc;
+pub use patch::{
+    ApplyPatchInput, PatchError, PatchOp, PropPatchValue, apply, apply_patch, apply_patch_ops,
+    apply_patches, generate_readable_id, patch_tsx,
+};
 pub use resolver::{ModuleKind, ModuleResolver, ResolvedModule};
 pub use transform::{ImportKind, ImportRequest, TransformOptions, TransformOutput, transform_tsx};
