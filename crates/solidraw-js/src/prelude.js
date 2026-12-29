@@ -93,27 +93,15 @@
   // ---------------------------------------------------------------------------
   // Microtasks and deterministic timers
   // ---------------------------------------------------------------------------
-  var microtasks = [];
   if (typeof globalThis.queueMicrotask !== "function") {
     globalThis.queueMicrotask = function (callback) {
       if (typeof callback !== "function") {
         throw new TypeError("queueMicrotask requires a callback function");
       }
-      microtasks.push(callback);
+      Promise.resolve().then(function () {
+        callback();
+      });
     };
-  }
-
-  function drainMicrotasks() {
-    var ran = 0;
-    while (microtasks.length > 0 && ran < 10000) {
-      var callback = microtasks.shift();
-      ran += 1;
-      callback();
-    }
-    if (microtasks.length > 0) {
-      throw new Error("solidraw: microtask budget exhausted (possible infinite loop)");
-    }
-    return ran;
   }
 
   var timerNow = 0;
@@ -166,51 +154,30 @@
     return next;
   }
 
-  function runTimersUntil(target) {
-    var ran = 0;
-    while (ran < 1000) {
-      var timer = nextDueTimer(target);
-      if (!timer) break;
-      if (timer.due > timerNow) timerNow = timer.due;
-      if (timer.repeat) {
-        timer.due = timerNow + Math.max(timer.interval, 1);
-      } else {
-        timers.delete(timer.id);
-      }
-      ran += 1;
-      timer.callback.apply(globalThis, timer.args);
-      drainMicrotasks();
-    }
-    if (timerNow < target) timerNow = target;
-    return ran;
-  }
-
   globalThis.__solidraw_now = function () {
     return timerNow;
   };
-  globalThis.__solidraw_advance_time = function (milliseconds) {
+  globalThis.__solidraw_run_one_timer = function () {
+    var timer = nextDueTimer(timerNow);
+    if (!timer) return false;
+    if (timer.due > timerNow) timerNow = timer.due;
+    if (timer.repeat) {
+      timer.due = timerNow + Math.max(timer.interval, 1);
+    } else {
+      timers.delete(timer.id);
+    }
+    timer.callback.apply(globalThis, timer.args);
+    return true;
+  };
+  globalThis.__solidraw_advance_clock = function (milliseconds) {
     var delta = Number(milliseconds);
     if (!isFinite(delta) || delta < 0) delta = 0;
-    var target = timerNow + delta;
-    var total = 0;
-    while (total < 1000 && nextDueTimer(target)) {
-      total += runTimersUntil(target);
-    }
+    timerNow += delta;
     return timerNow;
   };
-
-  globalThis.__solidraw_settle = function () {
-    var progressed = false;
-    for (var turn = 0; turn < 32; turn++) {
-      if (typeof globalThis.__solidraw_flush === "function") {
-        globalThis.__solidraw_flush();
-      }
-      var microtasksRan = drainMicrotasks();
-      var timersRan = runTimersUntil(timerNow);
-      if (microtasksRan === 0 && timersRan === 0) break;
-      progressed = true;
-    }
-    return progressed;
+  globalThis.__solidraw_advance_time = function (milliseconds) {
+    globalThis.__solidraw_advance_clock(milliseconds);
+    return timerNow;
   };
 
   // ---------------------------------------------------------------------------
@@ -252,6 +219,7 @@
       throw new TypeError("URLSearchParams must be called with new");
     }
     this.entries = [];
+    this.onupdate = null;
     if (init === undefined || init === null) return;
     if (typeof init === "string") {
       parseQuery(init.replace(/^\?/, ""), this);
@@ -270,14 +238,19 @@
       }
     }
   }
+  function notifySearchParams(params) {
+    if (typeof params.onupdate === "function") params.onupdate();
+  }
   URLSearchParams.prototype.append = function (name, value) {
     this.entries.push([String(name), String(value)]);
+    notifySearchParams(this);
   };
   URLSearchParams.prototype.delete = function (name) {
     var key = String(name);
     this.entries = this.entries.filter(function (entry) {
       return entry[0] !== key;
     });
+    notifySearchParams(this);
   };
   URLSearchParams.prototype.get = function (name) {
     var key = String(name);
@@ -314,6 +287,7 @@
     }
     if (!replaced) kept.push([key, val]);
     this.entries = kept;
+    notifySearchParams(this);
   };
   URLSearchParams.prototype.toString = function () {
     var parts = [];
@@ -467,6 +441,13 @@
     };
   }
 
+  function bindSearchParams(url) {
+    url.searchParams.onupdate = function () {
+      var query = url.searchParams.toString();
+      url._search = query ? "?" + query : "";
+    };
+  }
+
   function URL(input, base) {
     if (!(this instanceof URL)) {
       throw new TypeError("URL must be called with new");
@@ -481,10 +462,26 @@
     this.hostname = parts.hostname;
     this.port = parts.port;
     this.pathname = parts.pathname;
-    this.search = parts.search;
+    this._search = parts.search;
     this.hash = parts.hash;
-    this.searchParams = parseQuery(this.search, new URLSearchParams());
+    this.searchParams = parseQuery(parts.search, new URLSearchParams());
+    bindSearchParams(this);
   }
+  Object.defineProperty(URL.prototype, "search", {
+    configurable: true,
+    enumerable: true,
+    get: function () {
+      return this._search || "";
+    },
+    set: function (value) {
+      var text = String(value === undefined || value === null ? "" : value);
+      if (text === "?" || text === "") text = "";
+      else if (text.charAt(0) !== "?") text = "?" + text;
+      this._search = text;
+      this.searchParams = parseQuery(text, new URLSearchParams());
+      bindSearchParams(this);
+    },
+  });
   Object.defineProperty(URL.prototype, "host", {
     configurable: true,
     enumerable: true,
@@ -518,7 +515,6 @@
       this.pathname = parsed.pathname;
       this.search = parsed.search;
       this.hash = parsed.hash;
-      this.searchParams = parseQuery(this.search, new URLSearchParams());
     },
   });
   URL.prototype.toString = function () {
@@ -591,10 +587,53 @@
   };
   TextEncoder.prototype.encodeInto = function (input, destination) {
     var text = input === undefined ? "" : String(input);
-    var encoded = this.encode(text);
-    var written = Math.min(encoded.length, destination.length);
-    for (var i = 0; i < written; i++) destination[i] = encoded[i];
-    var read = written === encoded.length ? text.length : text.slice(0, written).length;
+    var read = 0;
+    var written = 0;
+    var i = 0;
+    while (i < text.length) {
+      var code = text.charCodeAt(i);
+      var width = 1;
+      if (code >= 0xd800 && code <= 0xdbff) {
+        if (i + 1 < text.length) {
+          var next = text.charCodeAt(i + 1);
+          if (next >= 0xdc00 && next <= 0xdfff) {
+            code = 0x10000 + ((code - 0xd800) << 10) + (next - 0xdc00);
+            width = 2;
+          } else {
+            code = 0xfffd;
+          }
+        } else {
+          code = 0xfffd;
+        }
+      } else if (code >= 0xdc00 && code <= 0xdfff) {
+        code = 0xfffd;
+      }
+      var bytes;
+      if (code <= 0x7f) {
+        bytes = [code];
+      } else if (code <= 0x7ff) {
+        bytes = [0xc0 | (code >> 6), 0x80 | (code & 0x3f)];
+      } else if (code <= 0xffff) {
+        bytes = [
+          0xe0 | (code >> 12),
+          0x80 | ((code >> 6) & 0x3f),
+          0x80 | (code & 0x3f),
+        ];
+      } else {
+        bytes = [
+          0xf0 | (code >> 18),
+          0x80 | ((code >> 12) & 0x3f),
+          0x80 | ((code >> 6) & 0x3f),
+          0x80 | (code & 0x3f),
+        ];
+      }
+      if (written + bytes.length > destination.length) break;
+      for (var b = 0; b < bytes.length; b++) {
+        destination[written++] = bytes[b];
+      }
+      read += width;
+      i += width;
+    }
     return { read: read, written: written };
   };
   globalThis.TextEncoder = TextEncoder;

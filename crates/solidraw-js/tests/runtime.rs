@@ -2,7 +2,10 @@ mod support;
 
 use solidraw_core::{ElementKind, NodeId, SceneGraph};
 use solidraw_js::{DOM_FREE_MESSAGE, QuickJsEngine};
-use std::fs;
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
 use support::FixtureProject;
 
 fn attached_elements(scene: &SceneGraph) -> Vec<NodeId> {
@@ -228,19 +231,29 @@ fn sandbox_globals_are_available_and_console_captured() {
     project.write(
         "scene.tsx",
         r#"
+import { createSignal } from "solid-js";
 export default function Scene() {
   const encoded = new TextEncoder().encode("héllo");
   const decoded = new TextDecoder().decode(encoded);
+  const partial = new TextEncoder().encodeInto("é", new Uint8Array(1));
+  const fits = new TextEncoder().encodeInto("é", new Uint8Array(2));
   const url = new URL("https://example.com/a/b?x=1#frag");
-  let microtaskRan = false;
-  queueMicrotask(() => { microtaskRan = true; });
-  setTimeout(() => {}, 0);
+  const mutable = new URL("https://example.com/a?x=1");
+  mutable.searchParams.set("x", "2");
+  mutable.searchParams.append("y", "3");
+  const [microtaskRan, setMicrotaskRan] = createSignal(false);
+  const [timerRan, setTimerRan] = createSignal(false);
+  queueMicrotask(() => setMicrotaskRan(true));
+  setTimeout(() => setTimerRan(true), 0);
   const summary = `${decoded}|${Array.from(encoded).join(".")}|${url.hostname}|${url.pathname}|${url.search}|${url.hash}`;
+  const extra = `${partial.read};${partial.written};${fits.read};${fits.written}|${mutable.href}`;
   console.log("computed", summary);
   return (
     <row>
       <text id="summary">{summary}</text>
-      <text id="microtask">{String(microtaskRan)}</text>
+      <text id="extra">{extra}</text>
+      <text id="microtask">{String(microtaskRan())}</text>
+      <text id="timer">{String(timerRan())}</text>
     </row>
   );
 }
@@ -253,6 +266,18 @@ export default function Scene() {
     assert_eq!(
         summary,
         "héllo|104.195.169.108.108.111|example.com|/a/b|?x=1|#frag"
+    );
+    assert_eq!(
+        scene.text_content(scene.node_by_id("extra").unwrap()),
+        "0;0;1;2|https://example.com/a?x=2&y=3"
+    );
+    assert_eq!(
+        scene.text_content(scene.node_by_id("microtask").unwrap()),
+        "true"
+    );
+    assert_eq!(
+        scene.text_content(scene.node_by_id("timer").unwrap()),
+        "true"
     );
     let logs = engine.console_logs();
     assert!(
@@ -475,4 +500,315 @@ fn repeated_reloads_and_drop_do_not_abort_runtime() {
         );
     }
     drop(engine);
+}
+
+#[test]
+fn cyclic_props_are_rejected_without_overflow() {
+    let project = FixtureProject::new("cycle");
+    project.write(
+        "scene.tsx",
+        r#"
+export default function Scene() {
+  const value = {};
+  value.self = value;
+  return <row><box data={value} /></row>;
+}
+"#,
+    );
+    let mut engine = QuickJsEngine::new();
+    let error = engine.load_scene(project.entry()).unwrap_err();
+    assert!(error.to_string().contains("cyclic"), "{error}");
+}
+
+#[test]
+fn leaked_scene_guard_does_not_abort_on_drop() {
+    let project = FixtureProject::new("leaked-guard");
+    let mut engine = QuickJsEngine::new();
+    engine.load_scene(project.entry()).unwrap();
+    let add = engine.scene().node_by_id("add").unwrap();
+    engine.dispatch_event(add, "click", ()).unwrap();
+    std::mem::forget(engine.scene());
+    drop(engine);
+}
+
+#[test]
+fn reactive_updates_reclaim_permanently_discarded_nodes_and_handlers() {
+    let project = FixtureProject::new("reclaim");
+    project.write(
+        "scene.tsx",
+        r#"
+import { createSignal, For } from "solid-js";
+export default function Scene() {
+  const [count, setCount] = createSignal(0);
+  const [items, setItems] = createSignal(["item-0"]);
+  const next = () => {
+    setCount((value) => value + 1);
+    setItems([`item-${count()}`]);
+  };
+  return (
+    <row>
+      <text id="count">{count()}</text>
+      <For each={items()}>
+        {(item) => (
+          <box class="item" onClick={() => {}}>
+            <text>{item}</text>
+          </box>
+        )}
+      </For>
+      <box id="btn" onClick={next}><text>go</text></box>
+    </row>
+  );
+}
+"#,
+    );
+    let mut engine = QuickJsEngine::new();
+    engine.load_scene(project.entry()).unwrap();
+    let baseline_nodes = engine.scene().node_count();
+    let baseline_elements = attached_elements(&engine.scene()).len();
+    for _ in 0..30 {
+        let btn = engine.scene().node_by_id("btn").unwrap();
+        engine.dispatch_event(btn, "click", ()).unwrap();
+    }
+    let scene = engine.scene();
+    assert_eq!(attached_elements(&scene).len(), baseline_elements);
+    assert_eq!(scene.text_content(scene.node_by_id("count").unwrap()), "30");
+    assert!(
+        scene.node_count() < baseline_nodes + 30,
+        "graph retained discarded nodes: baseline={baseline_nodes} now={}",
+        scene.node_count()
+    );
+    let handler_nodes = scene
+        .nodes()
+        .filter(|node| node.props().values().any(|value| value.is_handler()))
+        .count();
+    assert!(
+        handler_nodes <= 2,
+        "graph retained stale handler-bearing nodes: {handler_nodes}"
+    );
+}
+
+fn relative_path(from: &Path, to: &Path) -> PathBuf {
+    let from = fs::canonicalize(from).unwrap();
+    let to = fs::canonicalize(to).unwrap();
+    let from_parts: Vec<_> = from.components().collect();
+    let to_parts: Vec<_> = to.components().collect();
+    let mut common = 0;
+    while common < from_parts.len()
+        && common < to_parts.len()
+        && from_parts[common] == to_parts[common]
+    {
+        common += 1;
+    }
+    let mut result = PathBuf::new();
+    for _ in common..from_parts.len() {
+        result.push("..");
+    }
+    for component in &to_parts[common..] {
+        result.push(component.as_os_str());
+    }
+    result
+}
+
+#[test]
+fn configured_relative_root_and_cross_project_inference_work() {
+    let project = FixtureProject::new("relative-root");
+    let cwd = std::env::current_dir().unwrap();
+    let relative_root = relative_path(&cwd, project.path());
+    let mut engine = QuickJsEngine::with_project_root(relative_root);
+    engine.load_scene("scene.tsx").unwrap();
+    assert!(engine.scene().node_by_id("root").is_some());
+
+    let first = FixtureProject::new("cross-a");
+    let second = FixtureProject::new("cross-b");
+    let mut engine = QuickJsEngine::new();
+    engine.load_scene(first.entry()).unwrap();
+    let add_first = engine.scene().node_by_id("add").unwrap();
+    engine.dispatch_event(add_first, "click", ()).unwrap();
+    assert_eq!(
+        engine
+            .scene()
+            .text_content(engine.scene().node_by_id("count").unwrap()),
+        "Count: 3"
+    );
+
+    engine.load_scene(second.entry()).unwrap();
+    assert_eq!(
+        engine
+            .scene()
+            .text_content(engine.scene().node_by_id("count").unwrap()),
+        "Count: 2"
+    );
+    let add_second = engine.scene().node_by_id("add").unwrap();
+    engine.dispatch_event(add_second, "click", ()).unwrap();
+    assert_eq!(
+        engine
+            .scene()
+            .text_content(engine.scene().node_by_id("count").unwrap()),
+        "Count: 3"
+    );
+}
+
+#[test]
+fn timer_clock_and_microtask_task_ordering_are_correct() {
+    let project = FixtureProject::new("timers");
+    project.write(
+        "scene.tsx",
+        r#"
+import { createSignal } from "solid-js";
+export default function Scene() {
+  const [log, setLog] = createSignal("");
+  const [late, setLate] = createSignal("");
+  const [slow, setSlow] = createSignal("");
+  const click = () => {
+    setLog((value) => value + "s");
+    Promise.resolve().then(() => setLog((value) => value + "p"));
+    queueMicrotask(() => setLog((value) => value + "q"));
+    setTimeout(() => setLog((value) => value + "t"), 0);
+    Promise.resolve().then(() => {
+      setTimeout(() => setLate("late"), 0);
+    });
+    setTimeout(() => setSlow("done"), 10);
+  };
+  return (
+    <row>
+      <text id="log">{log()}</text>
+      <text id="late">{late()}</text>
+      <text id="slow">{slow()}</text>
+      <box id="btn" onClick={click}><text>go</text></box>
+    </row>
+  );
+}
+"#,
+    );
+    let mut engine = QuickJsEngine::new();
+    engine.load_scene(project.entry()).unwrap();
+    let btn = engine.scene().node_by_id("btn").unwrap();
+    engine.dispatch_event(btn, "click", ()).unwrap();
+    {
+        let scene = engine.scene();
+        assert_eq!(scene.text_content(scene.node_by_id("log").unwrap()), "spqt");
+        assert_eq!(
+            scene.text_content(scene.node_by_id("late").unwrap()),
+            "late"
+        );
+        assert_eq!(scene.text_content(scene.node_by_id("slow").unwrap()), "");
+    }
+    engine.advance_time(5.0).unwrap();
+    assert_eq!(
+        engine
+            .scene()
+            .text_content(engine.scene().node_by_id("slow").unwrap()),
+        ""
+    );
+    engine.advance_time(5.0).unwrap();
+    assert_eq!(
+        engine
+            .scene()
+            .text_content(engine.scene().node_by_id("slow").unwrap()),
+        "done"
+    );
+}
+
+#[test]
+fn jsx_free_scenes_load_and_report_dom_errors() {
+    let project = FixtureProject::new("jsx-free");
+    project.write(
+        "scene.tsx",
+        "export default function Scene() { return null; }\n",
+    );
+    let mut engine = QuickJsEngine::new();
+    engine.load_scene(project.entry()).unwrap();
+    assert!(engine.scene().descendants(NodeId::ROOT).count() <= 1);
+
+    for global in ["window", "document"] {
+        project.write(
+            "scene.tsx",
+            &format!("export default function Scene() {{ return {global}; }}\n"),
+        );
+        let error = engine.load_scene(project.entry()).unwrap_err();
+        assert!(
+            error.to_string().contains(DOM_FREE_MESSAGE),
+            "JSX-free {global} error missing message: {error}"
+        );
+    }
+}
+
+#[test]
+fn reload_ops_replay_to_the_engine_scene() {
+    let project = FixtureProject::new("replay");
+    let entry = project.entry();
+    let mut engine = QuickJsEngine::new();
+    engine.load_scene(&entry).unwrap();
+    let toggle = engine.scene().node_by_id("toggle").unwrap();
+    engine.dispatch_event(toggle, "click", ()).unwrap();
+    let old_graph = engine.scene().clone();
+
+    write_scene_with_footer(&project, "Replay footer");
+    let ops = engine.reload_scene(&entry).unwrap();
+    assert!(!ops.is_empty());
+
+    let mut replay = old_graph;
+    replay.apply_all(ops).unwrap();
+    let actual = engine.scene();
+    assert_eq!(replay.next_id(), actual.next_id());
+    assert_eq!(
+        replay.node_ids().collect::<Vec<_>>(),
+        actual.node_ids().collect::<Vec<_>>()
+    );
+    for id in replay.node_ids() {
+        assert_eq!(replay.node(id), actual.node(id), "node {id} mismatch");
+    }
+}
+
+#[test]
+fn async_handler_rejections_surface_through_dispatch_and_error_sink() {
+    let project = FixtureProject::new("async-reject");
+    project.write(
+        "scene.tsx",
+        r#"
+import { createSignal } from "solid-js";
+export default function Scene() {
+  const [state, setState] = createSignal("idle");
+  const fail = async () => {
+    await Promise.resolve();
+    return window.location.href;
+  };
+  const handled = () =>
+    Promise.resolve()
+      .then(() => {
+        throw new Error("handled boom");
+      })
+      .catch(() => setState("handled"));
+  return (
+    <row>
+      <text id="state">{state()}</text>
+      <box id="fail" onClick={fail}><text>fail</text></box>
+      <box id="handled" onClick={handled}><text>handled</text></box>
+    </row>
+  );
+}
+"#,
+    );
+    let mut engine = QuickJsEngine::new();
+    engine.load_scene(project.entry()).unwrap();
+    let fail = engine.scene().node_by_id("fail").unwrap();
+    let error = engine.dispatch_event(fail, "click", ()).unwrap_err();
+    assert!(
+        error.to_string().contains(DOM_FREE_MESSAGE),
+        "async rejection was not surfaced: {error}"
+    );
+    assert!(
+        engine
+            .reported_errors()
+            .iter()
+            .any(|message| message.contains(DOM_FREE_MESSAGE))
+    );
+    let handled = engine.scene().node_by_id("handled").unwrap();
+    engine.dispatch_event(handled, "click", ()).unwrap();
+    assert_eq!(
+        engine
+            .scene()
+            .text_content(engine.scene().node_by_id("state").unwrap()),
+        "handled"
+    );
 }

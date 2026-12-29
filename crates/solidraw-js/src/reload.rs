@@ -18,7 +18,7 @@ pub(crate) struct MergeResult {
 ///
 /// The returned map covers every node id in `fresh` (attached and detached).
 pub(crate) fn merge_graph(old: &SceneGraph, fresh: &SceneGraph) -> Result<MergeResult, JsError> {
-    let ops = old.diff(fresh)?;
+    let mut ops = old.diff(fresh)?;
     let mut candidate = old.clone();
     candidate.apply_all(ops.iter().cloned())?;
 
@@ -33,7 +33,9 @@ pub(crate) fn merge_graph(old: &SceneGraph, fresh: &SceneGraph) -> Result<MergeR
         .collect();
     for id in detached {
         if candidate.node(id).is_some() {
-            candidate.destroy_node(id)?;
+            let op = SceneOp::DestroyNode { id };
+            candidate.apply(op.clone())?;
+            ops.push(op);
         }
     }
 
@@ -42,7 +44,7 @@ pub(crate) fn merge_graph(old: &SceneGraph, fresh: &SceneGraph) -> Result<MergeR
         .filter(|id| *id != NodeId::ROOT && !fresh.is_attached(*id) && fresh.parent(*id).is_none())
         .collect();
     for id in fresh_detached {
-        recreate_subtree(fresh, id, &mut candidate, &mut map)?;
+        recreate_subtree(fresh, id, &mut candidate, &mut map, &mut ops)?;
     }
 
     Ok(MergeResult {
@@ -93,26 +95,58 @@ fn recreate_subtree(
     fresh_id: NodeId,
     candidate: &mut SceneGraph,
     map: &mut HashMap<NodeId, NodeId>,
+    ops: &mut Vec<SceneOp>,
 ) -> Result<NodeId, SceneError> {
     let node = fresh
         .node(fresh_id)
         .ok_or(SceneError::UnknownNode(fresh_id))?;
     let live_id = if node.kind() == ElementKind::TextNode {
-        let id = candidate.create_text(node.text().unwrap_or(""))?;
+        let id = candidate.next_id();
+        let op = SceneOp::CreateText {
+            id,
+            text: node.text().unwrap_or("").to_owned(),
+        };
+        candidate.apply(op.clone())?;
+        ops.push(op);
         if let Some(source) = node.source() {
-            candidate.set_source(id, Some(source.clone()))?;
+            let op = SceneOp::SetSource {
+                id,
+                source: Some(source.clone()),
+            };
+            candidate.apply(op.clone())?;
+            ops.push(op);
         }
         id
     } else {
-        candidate.create_element(node.kind(), node.source().cloned())?
+        let id = candidate.next_id();
+        let op = SceneOp::CreateElement {
+            id,
+            kind: node.kind(),
+            source: node.source().cloned(),
+        };
+        candidate.apply(op.clone())?;
+        ops.push(op);
+        id
     };
     for (name, value) in node.props() {
-        candidate.set_prop(live_id, name.clone(), value.clone())?;
+        let op = SceneOp::SetProp {
+            id: live_id,
+            name: name.clone(),
+            value: value.clone(),
+        };
+        candidate.apply(op.clone())?;
+        ops.push(op);
     }
     map.insert(fresh_id, live_id);
     for child in node.children() {
-        let child_id = recreate_subtree(fresh, *child, candidate, map)?;
-        candidate.insert_before(live_id, child_id, None)?;
+        let child_id = recreate_subtree(fresh, *child, candidate, map, ops)?;
+        let op = SceneOp::InsertBefore {
+            parent: live_id,
+            child: child_id,
+            anchor: None,
+        };
+        candidate.apply(op.clone())?;
+        ops.push(op);
     }
     Ok(live_id)
 }

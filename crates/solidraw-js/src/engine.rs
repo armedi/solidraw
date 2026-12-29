@@ -9,14 +9,14 @@ use std::{
 
 use rquickjs::{Function, Object, Value};
 use solidraw_core::{NodeId, SceneGraph, SceneOp};
-use solidraw_tsx::{GraphOptions, ModuleGraph, prepare_module_graph};
+use solidraw_tsx::{GraphOptions, ModuleGraph, prepare_module_graph_with_runtime};
 
 use crate::{
     error::JsError,
     host::HandleTable,
     loader::{ModuleTable, RUNTIME_ID},
     reload::merge_graph,
-    session::{Session, js_error, settle_ctx},
+    session::{Session, finalize_session, js_error, settle_ctx},
 };
 
 const RUNTIME_SOURCE: &str = include_str!("runtime.js");
@@ -106,6 +106,7 @@ impl From<solidraw_core::PropValue> for EventPayload {
 /// Embedded QuickJS-NG engine implementation backed by `rquickjs`.
 pub struct QuickJsEngine {
     project_root: Option<PathBuf>,
+    last_root: Option<PathBuf>,
     last_entry: Option<PathBuf>,
     session: Option<Session>,
     empty_scene: RefCell<SceneGraph>,
@@ -122,6 +123,7 @@ impl QuickJsEngine {
     pub fn new() -> Self {
         Self {
             project_root: None,
+            last_root: None,
             last_entry: None,
             session: None,
             empty_scene: RefCell::new(SceneGraph::new()),
@@ -132,15 +134,16 @@ impl QuickJsEngine {
     pub fn with_project_root(project_root: impl Into<PathBuf>) -> Self {
         Self {
             project_root: Some(project_root.into()),
+            last_root: None,
             last_entry: None,
             session: None,
             empty_scene: RefCell::new(SceneGraph::new()),
         }
     }
 
-    /// The configured or inferred project root, once known.
+    /// The configured project root, or the root inferred for the active scene.
     pub fn project_root(&self) -> Option<&Path> {
-        self.project_root.as_deref()
+        self.project_root.as_deref().or(self.last_root.as_deref())
     }
 
     /// Load and render a scene entry module.
@@ -195,24 +198,25 @@ impl QuickJsEngine {
         session.with_context(|ctx| {
             let advance: Function = ctx
                 .globals()
-                .get("__solidraw_advance_time")
+                .get("__solidraw_advance_clock")
                 .map_err(|error| js_error(ctx, error))?;
             advance
                 .call::<_, f64>((milliseconds,))
                 .map_err(|error| js_error(ctx, error))?;
             settle_ctx(ctx)
-        })
+        })?;
+        finalize_session(&session.state);
+        Ok(())
     }
 
     fn load_scene_impl(&mut self, entry_path: &Path) -> Result<(), JsError> {
-        let root = self.resolve_project_root(entry_path)?;
-        let entry = resolve_entry_path(&root, entry_path);
+        let (root, entry) = self.resolve_paths(entry_path)?;
         let graph = prepare_graph(&root, &entry)?;
         let table = ModuleTable::from_graph(&graph)?;
         let session = Session::create(table)?;
         let old = self.session.replace(session);
         drop(old);
-        self.project_root = Some(root);
+        self.last_root = Some(root);
         self.last_entry = Some(entry_path.to_path_buf());
         Ok(())
     }
@@ -222,8 +226,7 @@ impl QuickJsEngine {
             self.load_scene_impl(entry_path)?;
             return Ok(Vec::new());
         }
-        let root = self.resolve_project_root(entry_path)?;
-        let entry = resolve_entry_path(&root, entry_path);
+        let (root, entry) = self.resolve_paths(entry_path)?;
         let graph = prepare_graph(&root, &entry)?;
         let table = ModuleTable::from_graph(&graph)?;
 
@@ -251,7 +254,7 @@ impl QuickJsEngine {
         {
             let mut fresh_guard = fresh_state.borrow_mut();
             let fresh_handles = std::mem::replace(&mut fresh_guard.handles, HandleTable::new());
-            let fresh_handlers = std::mem::take(&mut fresh_guard.handlers);
+            let fresh_handlers = std::mem::take(&mut *fresh_guard.handlers.borrow_mut());
 
             let mut handles = HandleTable::new();
             for (handle, fresh_node) in &fresh_handles.to_node {
@@ -273,7 +276,7 @@ impl QuickJsEngine {
 
             fresh_guard.graph = candidate;
             fresh_guard.handles = handles;
-            fresh_guard.handlers = handlers;
+            *fresh_guard.handlers.borrow_mut() = handlers;
             let mut logs = old_logs;
             logs.extend(std::mem::take(&mut fresh_guard.logs));
             fresh_guard.logs = logs;
@@ -281,7 +284,7 @@ impl QuickJsEngine {
 
         let old_session = self.session.replace(new_session);
         drop(old_session);
-        self.project_root = Some(root);
+        self.last_root = Some(root);
         self.last_entry = Some(entry_path.to_path_buf());
         Ok(ops)
     }
@@ -320,6 +323,7 @@ impl QuickJsEngine {
 
         let state = session.state.clone();
         let event_type = event.to_owned();
+        let rejection_mark = state.borrow().unhandled_rejections.len();
         session.with_context(|ctx| {
             let target_handle = {
                 let mut st = state.borrow_mut();
@@ -341,13 +345,7 @@ impl QuickJsEngine {
             for ancestor in path {
                 let handler = {
                     let st = state.borrow();
-                    st.handler_prop_for_event(ancestor, &event_type)
-                        .and_then(|(prop, id)| {
-                            st.handlers
-                                .get(&(ancestor, prop))
-                                .filter(|entry| entry.id == id)
-                                .map(|entry| entry.func.clone())
-                        })
+                    st.clone_handler_for_event(ancestor, &event_type)
                 };
                 let Some(persistent) = handler else {
                     continue;
@@ -374,34 +372,62 @@ impl QuickJsEngine {
             }
 
             let settle_result = settle_ctx(ctx);
+            finalize_session(&state);
+            let new_rejections: Vec<String> = {
+                let st = state.borrow();
+                st.unhandled_rejections
+                    .get(rejection_mark..)
+                    .unwrap_or(&[])
+                    .to_vec()
+            };
             if let Some(error) = first_error {
                 return Err(error);
+            }
+            if let Some(message) = new_rejections.into_iter().next() {
+                return Err(JsError::Js {
+                    message,
+                    stack: None,
+                });
             }
             settle_result
         })
     }
 
-    fn resolve_project_root(&self, entry_path: &Path) -> Result<PathBuf, JsError> {
+    fn resolve_paths(&self, entry_path: &Path) -> Result<(PathBuf, PathBuf), JsError> {
+        let cwd = std::env::current_dir()?;
         if let Some(root) = &self.project_root {
-            return Ok(root.clone());
+            let absolute_root = if root.is_absolute() {
+                root.clone()
+            } else {
+                cwd.join(root)
+            };
+            let root = fs::canonicalize(&absolute_root).unwrap_or(absolute_root);
+            let entry = if entry_path.is_absolute() {
+                entry_path.to_path_buf()
+            } else {
+                root.join(entry_path)
+            };
+            return Ok((root, entry));
         }
-        let absolute = if entry_path.is_absolute() {
+
+        let absolute_entry = if entry_path.is_absolute() {
             entry_path.to_path_buf()
         } else {
-            std::env::current_dir()?.join(entry_path)
+            cwd.join(entry_path)
         };
-        let canonical = fs::canonicalize(&absolute).unwrap_or(absolute);
+        let canonical = fs::canonicalize(&absolute_entry).unwrap_or(absolute_entry);
         let mut directory = canonical.parent();
         while let Some(dir) = directory {
             if dir.join("package.json").is_file() || dir.join("node_modules").is_dir() {
-                return Ok(dir.to_path_buf());
+                return Ok((dir.to_path_buf(), canonical));
             }
             directory = dir.parent();
         }
-        Ok(canonical
+        let root = canonical
             .parent()
             .map(Path::to_path_buf)
-            .unwrap_or_else(|| PathBuf::from(".")))
+            .unwrap_or_else(|| PathBuf::from("."));
+        Ok((root, canonical))
     }
 }
 
@@ -428,19 +454,6 @@ impl JsEngine for QuickJsEngine {
     }
 }
 
-fn resolve_entry_path(root: &Path, entry_path: &Path) -> PathBuf {
-    if entry_path.is_absolute() {
-        return entry_path.to_path_buf();
-    }
-    let rooted = root.join(entry_path);
-    if rooted.exists() {
-        return rooted;
-    }
-    std::env::current_dir()
-        .map(|cwd| cwd.join(entry_path))
-        .unwrap_or_else(|_| rooted)
-}
-
 fn prepare_graph(root: &Path, entry: &Path) -> Result<ModuleGraph, JsError> {
     let mut virtual_modules = BTreeMap::new();
     virtual_modules.insert(RUNTIME_ID.to_owned(), RUNTIME_SOURCE.to_owned());
@@ -450,5 +463,5 @@ fn prepare_graph(root: &Path, entry: &Path) -> Result<ModuleGraph, JsError> {
         virtual_modules,
         externals: BTreeSet::new(),
     };
-    Ok(prepare_module_graph(entry, &options)?)
+    Ok(prepare_module_graph_with_runtime(entry, &options)?)
 }

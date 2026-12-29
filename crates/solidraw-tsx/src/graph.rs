@@ -138,6 +138,23 @@ impl GraphOptions {
 /// Transform an entry module and all of its reachable imports into a module
 /// graph.
 pub fn prepare_module_graph(entry: &Path, opts: &GraphOptions) -> Result<ModuleGraph, TsxError> {
+    prepare_module_graph_inner(entry, opts, false)
+}
+
+/// Like [`prepare_module_graph`], but always includes the configured virtual
+/// runtime module even when no transformed module contains JSX.
+pub fn prepare_module_graph_with_runtime(
+    entry: &Path,
+    opts: &GraphOptions,
+) -> Result<ModuleGraph, TsxError> {
+    prepare_module_graph_inner(entry, opts, true)
+}
+
+fn prepare_module_graph_inner(
+    entry: &Path,
+    opts: &GraphOptions,
+    include_runtime: bool,
+) -> Result<ModuleGraph, TsxError> {
     let root = fs::canonicalize(&opts.project_root).map_err(|source| TsxError::Io {
         path: opts.project_root.display().to_string(),
         source,
@@ -164,6 +181,9 @@ pub fn prepare_module_graph(entry: &Path, opts: &GraphOptions) -> Result<ModuleG
         facades: Vec::new(),
     };
     let entry_id = builder.ensure_file(&entry_path, None)?;
+    if include_runtime {
+        let _ = builder.runtime_target()?;
+    }
     builder.finalize_facades()?;
     Ok(ModuleGraph {
         entry: entry_id,

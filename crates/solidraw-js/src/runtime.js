@@ -3,14 +3,40 @@ import { For, Show, Switch, Match, Repeat, flush } from "solid-js";
 
 const host = globalThis.__solidraw_host;
 const handleToNode = new Map();
+const strongNodeCache = new Map();
+let nextWrapToken = 1;
+const hasWeakRefs =
+  typeof WeakRef === "function" &&
+  typeof FinalizationRegistry === "function";
+const finalizer = hasWeakRefs
+  ? new FinalizationRegistry(function (record) {
+      const current = handleToNode.get(record.handle);
+      if (current && current.token === record.token) {
+        host.releaseHandle(record.handle);
+      }
+    })
+  : null;
 
 function wrap(handle) {
   if (handle === null || handle === undefined) return null;
-  let node = handleToNode.get(handle);
-  if (node === undefined) {
-    node = { __solidrawNodeId: handle };
-    handleToNode.set(handle, node);
+  if (!hasWeakRefs) {
+    let node = strongNodeCache.get(handle);
+    if (node === undefined) {
+      node = { __solidrawNodeId: handle };
+      strongNodeCache.set(handle, node);
+    }
+    return node;
   }
+  let entry = handleToNode.get(handle);
+  if (entry !== undefined) {
+    const existing = entry.ref.deref();
+    if (existing !== undefined) return existing;
+  }
+  const node = { __solidrawNodeId: handle };
+  const token = nextWrapToken++;
+  handleToNode.set(handle, { ref: new WeakRef(node), token: token });
+  finalizer.register(node, { handle: handle, token: token });
+  host.retainHandle(handle);
   return node;
 }
 

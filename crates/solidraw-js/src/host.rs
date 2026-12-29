@@ -1,6 +1,10 @@
 //! Native host functions and per-session state for the embedded runtime.
 
-use std::{cell::RefCell, collections::HashMap, rc::Rc};
+use std::{
+    cell::RefCell,
+    collections::{HashMap, HashSet},
+    rc::Rc,
+};
 
 use rquickjs::{Ctx, Exception, Function, Object, Persistent, Value};
 use solidraw_core::{
@@ -8,7 +12,6 @@ use solidraw_core::{
 };
 
 use crate::convert;
-
 /// One captured JavaScript event handler.
 pub(crate) struct HandlerEntry {
     pub id: u32,
@@ -60,25 +63,36 @@ impl HandleTable {
     }
 }
 
+/// Captured event handlers keyed by `(node, event prop name)`.
+pub(crate) type HandlerMap = HashMap<(NodeId, String), HandlerEntry>;
+
 /// Mutable state shared between host closures and the engine.
 pub(crate) struct HostState {
     pub graph: SceneGraph,
     pub handles: HandleTable,
-    pub handlers: HashMap<(NodeId, String), HandlerEntry>,
+    /// Shared separately from this state cell so session teardown can always
+    /// release persistent functions even if a public `scene()` borrow leaked.
+    pub handlers: Rc<RefCell<HandlerMap>>,
     pub next_handler_id: u32,
     pub logs: Vec<String>,
     pub reported_errors: Vec<String>,
+    pub unhandled_rejections: Vec<String>,
+    pub pending_rejections: HashMap<u64, String>,
+    pub orphan_handles: HashSet<u32>,
 }
 
 impl HostState {
-    pub(crate) fn new() -> Self {
+    pub(crate) fn new(handlers: Rc<RefCell<HandlerMap>>) -> Self {
         Self {
             graph: SceneGraph::new(),
             handles: HandleTable::new(),
-            handlers: HashMap::new(),
+            handlers,
             next_handler_id: 1,
             logs: Vec::new(),
             reported_errors: Vec::new(),
+            unhandled_rejections: Vec::new(),
+            pending_rejections: HashMap::new(),
+            orphan_handles: HashSet::new(),
         }
     }
 
@@ -94,8 +108,22 @@ impl HostState {
             Some(PropValue::Handler(_))
         );
         if is_handler {
-            self.handlers.remove(&(node, name.to_owned()));
+            let removed = self.handlers.borrow_mut().remove(&(node, name.to_owned()));
+            drop(removed);
         }
+    }
+
+    pub(crate) fn clone_handler_for_event(
+        &self,
+        node: NodeId,
+        event: &str,
+    ) -> Option<Persistent<Function<'static>>> {
+        let (prop, id) = self.handler_prop_for_event(node, event)?;
+        let handlers = self.handlers.borrow();
+        handlers
+            .get(&(node, prop))
+            .filter(|entry| entry.id == id)
+            .map(|entry| entry.func.clone())
     }
 
     pub(crate) fn handler_prop_for_event(
@@ -170,7 +198,7 @@ fn apply_set_property<'js>(
         };
         let mut st = state.borrow_mut();
         let id = existing.unwrap_or_else(|| st.alloc_handler_id());
-        st.handlers.insert(
+        st.handlers.borrow_mut().insert(
             (node, name.clone()),
             HandlerEntry {
                 id,
@@ -489,6 +517,70 @@ pub(crate) fn register_host<'js>(
         )?;
     }
 
+    {
+        let state = state.clone();
+        host.set(
+            "releaseHandle",
+            Function::new(ctx.clone(), move |handle: u32| -> rquickjs::Result<()> {
+                state.borrow_mut().orphan_handles.insert(handle);
+                Ok(())
+            })?,
+        )?;
+    }
+
+    {
+        let state = state.clone();
+        host.set(
+            "retainHandle",
+            Function::new(ctx.clone(), move |handle: u32| -> rquickjs::Result<()> {
+                state.borrow_mut().orphan_handles.remove(&handle);
+                Ok(())
+            })?,
+        )?;
+    }
+
     ctx.globals().set("__solidraw_host", host)?;
     Ok(())
+}
+
+/// Destroy permanently discarded detached subtrees whose JS wrappers were
+/// garbage-collected, releasing their handles and captured handlers.
+pub(crate) fn reclaim_orphans(state: &Rc<RefCell<HostState>>) {
+    let mut dropped_handlers = Vec::new();
+    {
+        let mut st = state.borrow_mut();
+        let orphans: Vec<u32> = st.orphan_handles.drain().collect();
+        for handle in orphans {
+            let Some(node) = st.handles.node_for(handle) else {
+                continue;
+            };
+            if node == NodeId::ROOT
+                || st.graph.node(node).is_none()
+                || st.graph.is_attached(node)
+                || st.graph.parent(node).is_some()
+            {
+                continue;
+            }
+            let removed: Vec<NodeId> = st.graph.descendants(node).collect();
+            let _ = st.graph.destroy_node(node);
+            let removed_set: HashSet<NodeId> = removed.iter().copied().collect();
+            for id in removed {
+                if let Some(handle) = st.handles.to_handle.remove(&id) {
+                    st.handles.to_node.remove(&handle);
+                }
+            }
+            let mut handlers = st.handlers.borrow_mut();
+            let keys: Vec<(NodeId, String)> = handlers
+                .keys()
+                .filter(|(node, _)| removed_set.contains(node))
+                .cloned()
+                .collect();
+            for key in keys {
+                if let Some(entry) = handlers.remove(&key) {
+                    dropped_handlers.push(entry);
+                }
+            }
+        }
+    }
+    drop(dropped_handlers);
 }
