@@ -1,0 +1,211 @@
+//! `diagnose`: what is reported, what is not, and the JSON it produces.
+
+mod common;
+
+use common::{Scene, scene};
+use serde_json::{Value, json};
+use solidraw_layout::{DiagnosticCode, LayoutDiagnostics, Severity, diagnose};
+
+fn check(scene: &Scene) -> LayoutDiagnostics {
+    diagnose(&scene.graph, &scene.result)
+}
+
+/// `(code, node, related)` with public ids.
+fn found(roots: Value) -> Vec<(DiagnosticCode, String, Option<String>)> {
+    let scene = scene(roots);
+    let name = |id| {
+        let node = scene.graph.node(id).unwrap();
+        node.public_id().unwrap_or("?").to_owned()
+    };
+    check(&scene)
+        .iter()
+        .map(|d| (d.code, name(d.node_id), d.related_node_id.map(name)))
+        .collect()
+}
+
+fn entry(
+    code: DiagnosticCode,
+    node: &str,
+    related: Option<&str>,
+) -> (DiagnosticCode, String, Option<String>) {
+    (code, node.to_owned(), related.map(str::to_owned))
+}
+
+#[test]
+fn a_sound_scene_has_no_diagnostics() {
+    let scene = scene(json!([["frame", {"title": "System", "w": 900, "h": 400},
+        ["flow", {"direction": "LR"},
+            ["box", {"id": "a"}, "Client"],
+            ["col", {"id": "b", "gap": 4}, ["box", {}, "API"], ["box", {}, "Worker"]],
+            ["table", {"id": "t"}, ["tr", {}, ["td", {}, "id"], ["td", {}, "uuid"]]],
+            ["arrow", {"from": "a", "to": "b", "label": "calls"}],
+            ["arrow", {"from": "b", "to": "t"}], ["arrow", {"from": "t", "to": "a"}],
+            ["note", {"anchor": "a", "side": "bottom"}, "public"]]]]));
+    let diagnostics = check(&scene);
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    assert!(!diagnostics.has_errors());
+}
+
+#[test]
+fn overlaps_are_reported_once_for_the_outermost_pair() {
+    use DiagnosticCode::OverlappingNodes;
+    // Nested content overlaps as well, but only the two boxes are at fault.
+    let pair = |dx: i32| {
+        json!([["row", {},
+            ["box", {"id": "a", "w": 100, "h": 60}, ["text", {}, "first"]],
+            ["box", {"id": "b", "w": 100, "h": 60, "dx": dx}, ["text", {}, "second"]]]])
+    };
+    assert_eq!(found(pair(-60)), [entry(OverlappingNodes, "b", Some("a"))]);
+    assert_eq!(found(pair(0)), [], "touching is fine");
+    // Bare containers draw nothing, so cousins are compared directly.
+    let cousins = json!([["row", {},
+        ["col", {}, ["box", {"id": "a", "w": 50, "h": 50}]],
+        ["col", {}, ["box", {"id": "b", "w": 50, "h": 50, "dx": -20}]]]]);
+    assert_eq!(found(cousins), [entry(OverlappingNodes, "b", Some("a"))]);
+}
+
+#[test]
+fn canvas_backdrops_and_marked_overlays_are_intended() {
+    use DiagnosticCode::OverlappingNodes;
+    let canvas = |canvas: Value, b: Value| {
+        let mut props = json!({"id": "b", "x": 60, "y": 10, "w": 80, "h": 20});
+        props
+            .as_object_mut()
+            .unwrap()
+            .extend(b.as_object().unwrap().clone());
+        json!([["canvas", canvas, ["box", {"id": "a", "x": 0, "y": 0, "w": 100, "h": 100}],
+            ["box", props]]])
+    };
+    let partial = [entry(OverlappingNodes, "b", Some("a"))];
+    assert_eq!(found(canvas(json!({}), json!({}))), partial);
+    assert_eq!(
+        found(canvas(json!({}), json!({"data-overlay": false}))),
+        partial
+    );
+    assert_eq!(found(canvas(json!({}), json!({"x": 10}))), [], "contained");
+    assert_eq!(found(canvas(json!({}), json!({"data-overlay": true}))), []);
+    assert_eq!(found(canvas(json!({"data-overlay": true}), json!({}))), []);
+}
+
+#[test]
+fn clipped_text_is_reported_for_the_node_that_owns_it() {
+    use DiagnosticCode::ClippedText;
+    let long = "several words that need more room";
+    let own = json!([["box", {"id": "b", "w": 60, "h": 30}, long]]);
+    assert_eq!(found(own), [entry(ClippedText, "b", None)]);
+    let nested = json!([["box", {"id": "b", "w": 60, "h": 30}, ["text", {"id": "t"}, long]]]);
+    assert_eq!(found(nested), [entry(ClippedText, "t", Some("b"))]);
+    let roomy = json!([["box", {"id": "b", "w": 60}, ["text", {"id": "t"}, long]]]);
+    assert_eq!(found(roomy), []);
+}
+
+#[test]
+fn unresolved_references_name_the_prop() {
+    let scene = scene(json!([
+        ["box", {"id": "a"}, "a"],
+        ["arrow", {"id": "ok", "from": "a", "to": [300, 0]}],
+        ["arrow", {"id": "both", "from": "ghost", "to": "ok"}],
+        ["arrow", {"id": "missing", "from": "a"}],
+        ["arrow", {"id": "bad", "from": {"x": 1}, "to": "a"}],
+        ["note", {"id": "lost", "anchor": "ghost", "y": 100}, "n"],
+        ["note", {"id": "self", "anchor": "self", "y": 200}, "n"]
+    ]));
+    let diagnostics = check(&scene);
+    assert!(diagnostics.has_errors());
+    let reported: Vec<(&str, &str)> = diagnostics
+        .iter()
+        .map(|d| {
+            assert_eq!(d.code, DiagnosticCode::UnresolvedReference);
+            assert_eq!(d.severity, Severity::Error);
+            let node = scene.graph.node(d.node_id).unwrap();
+            (node.public_id().unwrap(), d.fields[0].as_str())
+        })
+        .collect();
+    assert_eq!(
+        reported,
+        [
+            ("both", "from"),
+            ("both", "to"),
+            ("missing", "to"),
+            ("bad", "from"),
+            ("lost", "anchor"),
+            ("self", "anchor"),
+        ]
+    );
+}
+
+#[test]
+fn content_escaping_a_pinned_frame_is_reported() {
+    use DiagnosticCode::FrameOverflow;
+    let frame = |props: Value| {
+        json!([["frame", props,
+            ["col", {"w": 80}, ["box", {"id": "wide", "w": 200, "h": 30},
+                ["box", {"id": "inside", "w": 190, "h": 10}]]]]])
+    };
+    // The escaping box is reported, not what it contains.
+    assert_eq!(
+        found(frame(json!({"id": "f", "w": 120, "h": 100}))),
+        [entry(FrameOverflow, "wide", Some("f"))]
+    );
+    assert_eq!(found(frame(json!({"id": "f", "w": 300, "h": 100}))), []);
+    assert_eq!(found(frame(json!({"id": "f"}))), [], "not pinned");
+}
+
+#[test]
+fn duplicate_ids_point_at_the_first_use() {
+    let scene = scene(
+        json!([["row", {}, ["box", {"id": "x"}, "1"], ["box", {"id": "x"}, "2"],
+        ["box", {"id": "y"}, "3"], ["box", {"id": "x"}, "4"]]]),
+    );
+    let uses = scene.graph.nodes_by_id("x");
+    let diagnostics = check(&scene);
+    let reported: Vec<_> = diagnostics
+        .iter()
+        .map(|d| (d.code, d.node_id, d.related_node_id))
+        .collect();
+    assert_eq!(
+        reported,
+        [
+            (DiagnosticCode::DuplicateId, uses[1], Some(uses[0])),
+            (DiagnosticCode::DuplicateId, uses[2], Some(uses[0])),
+        ]
+    );
+}
+
+#[test]
+fn json_is_complete_ordered_and_deterministic() {
+    let source = json!([
+        ["row", {}, ["box", {"id": "a", "w": 40, "h": 40}],
+            ["box", {"id": "a", "w": 40, "h": 40, "dx": -10}]],
+        ["arrow", {"from": "a", "to": "gone"}]
+    ]);
+    let run = || serde_json::to_string(&check(&scene(source.clone()))).unwrap();
+    let json = run();
+    assert_eq!(json, run());
+    let loc = |line: u32| json!({"file": "pages/test.tsx", "line": line, "col": 0, "start_byte": 0, "end_byte": 0});
+    assert_eq!(
+        serde_json::from_str::<Value>(&json).unwrap(),
+        json!({"diagnostics": [
+            {
+                "severity": "error", "code": "duplicate_id",
+                "node_id": 3, "related_node_id": 2, "fields": ["id"], "source_loc": loc(3),
+                "message": "id \"a\" is already used by an earlier <box>; references resolve to that one",
+                "bounds": {"x": 30.0, "y": 0.0, "w": 40.0, "h": 40.0}
+            },
+            {
+                "severity": "warning", "code": "overlapping_nodes",
+                "node_id": 3, "related_node_id": 2, "fields": [], "source_loc": loc(3),
+                "message": "<box id=\"a\"> overlaps <box id=\"a\">",
+                "bounds": {"x": 30.0, "y": 0.0, "w": 10.0, "h": 40.0}
+            },
+            {
+                "severity": "error", "code": "unresolved_reference",
+                "node_id": 4, "related_node_id": null, "fields": ["to"], "source_loc": loc(4),
+                "message": "`to` of <arrow> refers to unknown id \"gone\"",
+                "bounds": null
+            }
+        ]})
+    );
+    let back: LayoutDiagnostics = serde_json::from_str(&json).unwrap();
+    assert_eq!(serde_json::to_string(&back).unwrap(), json);
+}

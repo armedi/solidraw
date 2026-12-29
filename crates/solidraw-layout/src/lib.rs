@@ -2,9 +2,11 @@
 //!
 //! The crate is deliberately free of Rune, JavaScript engines, GPU and
 //! windowing dependencies. It consumes [`solidraw_core::SceneGraph`] and emits
-//! pixel bounding boxes, wrapped text lines and routed arrows.
+//! pixel bounding boxes, wrapped text lines and routed arrows. [`diagnose`]
+//! reports authoring problems in a solved scene for `solidraw check`.
 
 mod arrows;
+mod diagnostics;
 mod flow;
 mod layout;
 mod notes;
@@ -17,6 +19,7 @@ mod text;
 
 use thiserror::Error;
 
+pub use diagnostics::{DiagnosticCode, LayoutDiagnostic, LayoutDiagnostics, Severity, diagnose};
 pub use layout::{LayoutEngine, layout};
 pub use result::{ComputedLayout, LaidOutLine, LayoutResult, LineRole, ResolvedShape, RoutedArrow};
 pub use style::{
