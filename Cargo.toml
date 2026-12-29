@@ -18,6 +18,9 @@ serde_json = { version = "1", features = ["float_roundtrip"] }
 thiserror = "2"
 anyhow = "1"
 taffy = "0.17"
+cosmic-text = { version = "0.19", default-features = false, features = ["std"] }
+fontdb = { version = "0.23", default-features = false, features = ["std"] }
+unicode-script = "0.5"
 oxc_allocator = "0.165"
 oxc_ast = "0.165"
 oxc_ast_visit = "0.165"
