@@ -1,0 +1,23 @@
+[package]
+name = "solidraw-export"
+description = "Deterministic direct SVG and headless CPU PNG exporters for SoliDraw v2 scenes"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+solidraw-core.workspace = true
+solidraw-layout.workspace = true
+resvg = { version = "0.51", default-features = false, features = ["text", "fontdb", "raster-images"] }
+base64 = "0.23"
+png = "0.18"
+thiserror.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+roxmltree = "0.21"
