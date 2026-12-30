@@ -400,12 +400,9 @@ impl Check<'_> {
             };
             // Text can fit its own node and still stick out of the pinned box
             // around it.
-            let holder = ancestors_or_self(self.graph, *id).skip(1).find(|n| {
-                matches!(
-                    self.kind(*n),
-                    ElementKind::Box | ElementKind::Note | ElementKind::Th | ElementKind::Td
-                )
-            });
+            let holder = ancestors_or_self(self.graph, *id)
+                .skip(1)
+                .find(|n| matches!(self.kind(*n), ElementKind::Box | ElementKind::Note));
             let overflowed = holder.filter(|holder| {
                 self.rect(*holder).is_some_and(|rect| {
                     !contains(

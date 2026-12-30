@@ -28,10 +28,6 @@ pub const HEADER_VERTICAL_PADDING: f64 = 4.0;
 pub const TABLE_CELL_PADDING_X: f64 = 20.0;
 /// Legacy-compatible table cell vertical padding (top + bottom).
 pub const TABLE_CELL_PADDING_Y: f64 = 12.0;
-/// Minimum width of a table column when a declared table width squeezes it.
-pub const TABLE_MIN_COLUMN_WIDTH: f64 = 48.0;
-/// Soft cap for a naturally sized table column.
-pub const TABLE_MAX_COLUMN_WIDTH: f64 = 280.0;
 
 /// Default intrinsic image/svg box width.
 pub const DEFAULT_MEDIA_WIDTH: f64 = 160.0;
@@ -295,12 +291,6 @@ pub fn parse_px_prop(props: &Props, name: &PropName) -> Option<f64> {
             .filter(|number| number.is_finite()),
         _ => None,
     }
-}
-
-pub fn parse_col_span(props: &Props) -> usize {
-    parse_px_prop(props, &PropName::ColSpan)
-        .filter(|value| *value >= 1.0)
-        .map_or(1usize, |value| value.round().clamp(1.0, 1000.0) as usize)
 }
 
 /// One parsed entry of a `<grid cols={…}>` prop.

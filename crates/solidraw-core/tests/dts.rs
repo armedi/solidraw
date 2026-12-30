@@ -54,7 +54,12 @@ fn interface_props_cover_layout_features() {
         ("BoxProps", &["gap", "pad", "align", "justify"][..]),
         ("NoteProps", &["gap", "pad", "align", "justify", "wrap"][..]),
         ("TextProps", &["align"][..]),
-        ("TableProps", &["pad"][..]),
+        ("TableProps", &["w", "title", "striped", "borders"][..]),
+        ("TableRowProps", &["footer", "section", "fill"][..]),
+        (
+            "ColumnDef",
+            &["label", "w", "align", "font", "weight", "color"][..],
+        ),
     ] {
         let block = interface_block(interface);
         for prop in props {
@@ -129,6 +134,13 @@ fn jsx_dts_unions_match_rust_semantic_enums() {
             .map(|v| v.as_str())
             .collect::<Vec<_>>(),
     );
+    assert_union(
+        "TableBorders",
+        &solidraw_core::TableBorders::ALL
+            .iter()
+            .map(|v| v.as_str())
+            .collect::<Vec<_>>(),
+    );
     assert_union("PaletteColor", solidraw_core::Palette::NAMES);
     let _ = Theme::Light;
 }
@@ -156,6 +168,7 @@ fn jsx_dts_enforces_the_single_way_schema() {
         "export type Weight = \"normal\" | \"medium\" | \"bold\";",
         "export type Endpoint = string | [number, number];",
         "export type Waypoints = [number, number][];",
+        "export type TableBorders = \"rows\" | \"grid\" | \"none\";",
     ] {
         assert!(
             JSX_DTS.lines().any(|candidate| candidate.trim() == line),
@@ -171,6 +184,10 @@ fn jsx_dts_enforces_the_single_way_schema() {
         "export type Point",
         "export type FlowProps",
         "    flow: ",
+        "    thead: ",
+        "    tbody: ",
+        "    th: ",
+        "    td: ",
     ] {
         assert!(
             !JSX_DTS.contains(removed),
@@ -185,6 +202,7 @@ fn jsx_dts_enforces_the_single_way_schema() {
         );
     }
     assert!(block("GridProps").contains("cols?: "));
+    assert!(block("TableProps").contains("columns: ColumnDef[];"));
     assert!(!block("BoxProps").contains("label?: "));
     let svg = block("SvgProps");
     assert!(!svg.contains("code?: ") && !svg.contains("src?: "));

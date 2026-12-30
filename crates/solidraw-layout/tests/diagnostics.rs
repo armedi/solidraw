@@ -37,13 +37,32 @@ fn a_sound_scene_has_no_diagnostics() {
         ["row", {"gap": 24, "align": "center"},
             ["box", {"id": "a"}, "Client"],
             ["col", {"id": "b", "gap": 4}, ["box", {}, "API"], ["box", {}, "Worker"]],
-            ["table", {"id": "t"}, ["tr", {}, ["td", {}, "id"], ["td", {}, "uuid"]]],
+            ["table", {"id": "t", "columns": [{}, {}]},
+                ["tr", {}, ["text", {}, "id"], ["text", {}, "uuid"]]],
             ["arrow", {"from": "a", "to": "b", "label": "calls"}],
             ["arrow", {"from": "b", "to": "t"}], ["arrow", {"from": "t", "to": "a"}],
             ["note", {"anchor": "a", "side": "bottom"}, "public"]]]]));
     let diagnostics = check(&scene);
     assert!(diagnostics.is_empty(), "{diagnostics:?}");
     assert!(!diagnostics.has_errors());
+}
+
+#[test]
+fn table_rows_and_cells_do_not_report_false_overlaps() {
+    let scene = scene(json!([[
+        "table", {
+            "id": "t",
+            "columns": [{"label": "Name"}, {"label": "Value"}]
+        },
+        ["tr", {},
+            ["text", {"id": "name"}, "Alpha"],
+            ["box", {"id": "value"}, ["text", {"id": "amount"}, "42"]]],
+        ["tr", {"section": true}, ["text", {"id": "group"}, "Group"]],
+        ["tr", {"footer": true, "fill": "blue"},
+            ["text", {"id": "total", "colSpan": 2}, "Total"]]
+    ]]));
+    let diagnostics = check(&scene);
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
 }
 
 #[test]

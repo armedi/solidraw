@@ -113,6 +113,10 @@ export interface LayoutCommon extends EventProps {
   /** Marks an intended overlap so `solidraw check` does not warn about it. */
   "data-overlay"?: boolean | string;
   "data-solidraw-id"?: string;
+  /** Column span; honored only on direct children of `<tr>`. */
+  colSpan?: number;
+  /** Row span; honored only on direct children of `<tr>`. */
+  rowSpan?: number;
 }
 
 export interface StyledProps extends LayoutCommon {
@@ -171,7 +175,7 @@ export type BoxProps = TexturedProps & {
 };
 
 export type TextProps = TexturedProps & {
-  /** Alignment inside a table cell; ignored on standalone text. */
+  /** Horizontal alignment of the text inside its box or table cell. */
   align?: Align;
   children?: unknown;
 };
@@ -190,23 +194,32 @@ export type ArrowProps = StyledProps & {
   children?: never;
 };
 
-export type TableProps = TexturedProps & {
+export type TableBorders = "rows" | "grid" | "none";
+
+export type ColumnDef = {
+  label?: string;
+  w?: number | "auto" | `${number}fr`;
+  align?: "start" | "center" | "end";
+  font?: FontFamily;
+  weight?: Weight;
+  color?: Color;
+};
+
+export type TableProps = StyledProps & {
+  columns: ColumnDef[];
+  w?: Length;
   title?: string;
-  pad?: Padding;
+  striped?: boolean;
+  borders?: TableBorders;
   children?: unknown;
 };
-export type TableSectionProps = EventProps & { id?: string; children?: unknown };
-export type TableRowProps = TableSectionProps;
-export type CellProps = EventProps & {
+
+export type TableRowProps = EventProps & {
   id?: string;
-  colSpan?: number;
-  align?: Align;
-  color?: Color;
+  ref?: unknown;
+  footer?: boolean;
+  section?: boolean;
   fill?: Color;
-  stroke?: Color;
-  size?: FontSize;
-  weight?: Weight;
-  font?: FontFamily;
   children?: unknown;
 };
 
@@ -248,11 +261,7 @@ export namespace JSX {
     text: TextProps;
     arrow: ArrowProps;
     table: TableProps;
-    thead: TableSectionProps;
-    tbody: TableRowProps;
     tr: TableRowProps;
-    th: CellProps;
-    td: CellProps;
     note: NoteProps;
     svg: SvgProps;
     image: ImageProps;
