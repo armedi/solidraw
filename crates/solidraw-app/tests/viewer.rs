@@ -449,6 +449,22 @@ fn reload_from_disk_preserves_camera_and_recovers_from_errors() {
             .any(|element| element.key.as_deref() == Some("error-banner"))
     );
 
+    // A successful reactive event on the last good frame must not hide the
+    // sticky reload failure while disk source is still broken.
+    let a = rt.state.node_by_public_id("a").unwrap();
+    let rect = rt.state.layout().get(a).unwrap().rect;
+    let at = rt.state.camera().world_to_screen([
+        (rect.x + rect.w * 0.5) as f32,
+        (rect.y + rect.h * 0.5) as f32,
+    ]);
+    rt.pointer_down(at[0], at[1]);
+    rt.pointer_up(at[0], at[1]);
+    settle(&mut rt, 3);
+    assert!(
+        rt.state.error().is_some(),
+        "reload failure banner must persist across unrelated reactive events"
+    );
+
     // Fixing the file clears the banner and applies the new source.
     let fixed = SCENE.replace("Frame body", "Frame body v3");
     fixture.write("scene.tsx", &fixed);
@@ -1866,6 +1882,20 @@ fn element_text_contains(rt: &Runtime<ViewerState>, key: &str, needle: &str) -> 
     })
 }
 
+fn canvas_dot_pixels(pixels: &[u8], background: solidraw_core::Rgba) -> Vec<(usize, usize)> {
+    let mut dots = Vec::new();
+    for y in 100..650usize {
+        for x in 200..900usize {
+            let index = (y * 1024 + x) * 4;
+            let pixel = [pixels[index], pixels[index + 1], pixels[index + 2]];
+            if !pixel_near(pixel, background, 4) {
+                dots.push((x, y));
+            }
+        }
+    }
+    dots
+}
+
 const REF_SCENE: &str = r#"export default function Scene() {
   return (
     <row id="root" gap={24}>
@@ -2217,18 +2247,43 @@ export default function Scene() {
     assert!(!has_element_key(&rt, "context-menu"));
 
     right_click(&mut rt, a);
+    let (menu_x, menu_y) = rt
+        .find("context-copy-reference")
+        .expect("context menu item should be visible");
     rt.wheel_event(
         rune::WheelEvent::new(0.0, 20.0)
-            .at(512.0, 384.0)
+            .at(menu_x, menu_y)
             .precise(true),
     );
     settle(&mut rt, 2);
-    assert!(!has_element_key(&rt, "context-menu"));
+    assert!(
+        !has_element_key(&rt, "context-menu"),
+        "wheel over a menu item dismisses and passes below"
+    );
 
     right_click(&mut rt, a);
     rt.button_down(900.0, 700.0, PointerButton::Middle);
     rt.pointer_move(950.0, 730.0);
     rt.button_up(950.0, 730.0, PointerButton::Middle);
+    settle(&mut rt, 2);
+    assert!(!has_element_key(&rt, "context-menu"));
+
+    // Keyboard zoom/fit shortcuts dismiss the menu and act on the camera.
+    right_click(&mut rt, a);
+    let scale_before = rt.state.camera().scale();
+    rt.key(KeyEvent {
+        key: Key::Text("+".into()),
+        mods: Mods::default(),
+    });
+    settle(&mut rt, 2);
+    assert!(!has_element_key(&rt, "context-menu"));
+    assert!(rt.state.camera().scale() > scale_before);
+
+    right_click(&mut rt, a);
+    rt.key(KeyEvent {
+        key: Key::Text("0".into()),
+        mods: Mods::default(),
+    });
     settle(&mut rt, 2);
     assert!(!has_element_key(&rt, "context-menu"));
 }
@@ -2375,26 +2430,354 @@ fn viewer_chrome_renders_dot_grid_controls_and_page_switcher() {
     assert!(has_element_key(&rt_pages, "page-switcher"));
     assert!(has_element_key(&rt_pages, "page-tab-1"));
 
-    // The dot grid paints visible pixels on an otherwise empty canvas in both themes.
+    // The dot grid paints visible dots on an unobstructed canvas region in both themes.
+    use rune::PointerButton;
     let blank = Fixture::new("chrome-grid-pixels");
     let mut rt_blank = open_scene(
         &blank,
         "export default function Scene() { return <row />; }",
     );
     let mut painter = CpuPainter::new(2);
+    let light_tokens = solidraw_core::Theme::Light.tokens();
     let light = capture_png(&mut rt_blank, &mut painter, 1024, 768);
+    let light_pixels = decode_captured(&light);
+    let dots_before = canvas_dot_pixels(&light_pixels, light_tokens.canvas);
     assert!(
-        light.non_background > 100,
-        "dot grid should paint visible dots in light theme ({} pixels)",
-        light.non_background
+        dots_before.len() > 100,
+        "dot grid should paint visible dots in light theme ({} dot pixels)",
+        dots_before.len()
     );
+
+    // A live-only middle-drag pan moves the world-aligned grid dots with the camera.
+    let (probe_x, probe_y) = dots_before[0];
+    let before_index = (probe_y * 1024 + probe_x) * 4;
+    let before_pixel = [
+        light_pixels[before_index],
+        light_pixels[before_index + 1],
+        light_pixels[before_index + 2],
+    ];
+    rt_blank.button_down(900.0, 700.0, PointerButton::Middle);
+    rt_blank.pointer_move(907.0, 705.0);
+    rt_blank.button_up(907.0, 705.0, PointerButton::Middle);
+    settle(&mut rt_blank, 2);
+    let panned = capture_png(&mut rt_blank, &mut painter, 1024, 768);
+    let panned_pixels = decode_captured(&panned);
+    let shifted_index = ((probe_y + 5) * 1024 + (probe_x + 7)) * 4;
+    let shifted_pixel = [
+        panned_pixels[shifted_index],
+        panned_pixels[shifted_index + 1],
+        panned_pixels[shifted_index + 2],
+    ];
+    assert!(
+        shifted_pixel
+            .iter()
+            .zip(before_pixel)
+            .all(|(have, want)| have.abs_diff(want) <= 8),
+        "grid dot pixels should move with the live pan: {before_pixel:?} -> {shifted_pixel:?}"
+    );
+    assert_ne!(light.png, panned.png, "live pan moves the dot grid");
+
     rt_blank.click("theme-toggle");
     settle(&mut rt_blank, 2);
     let dark = capture_png(&mut rt_blank, &mut painter, 1024, 768);
+    let dark_pixels = decode_captured(&dark);
+    let dark_tokens = solidraw_core::Theme::Dark.tokens();
     assert!(
-        dark.non_background > 100,
-        "dot grid should paint visible dots in dark theme ({} pixels)",
-        dark.non_background
+        canvas_dot_pixels(&dark_pixels, dark_tokens.canvas).len() > 100,
+        "dot grid should paint visible dots in dark theme"
     );
     assert_ne!(light.png, dark.png, "light and dark grids differ");
+}
+
+#[test]
+fn nested_interactive_table_content_receives_events_and_can_prevent_context_menu() {
+    let fixture = Fixture::new("table-interactive");
+    let mut rt = open_scene(
+        &fixture,
+        r#"import { createSignal } from "solid-js";
+export default function Scene() {
+  const [count, setCount] = createSignal(0);
+  const [blocked, setBlocked] = createSignal(false);
+  return (
+    <col gap={8}>
+      <text id="status">{count()} {blocked() ? "blocked" : "open"}</text>
+      <table id="table" columns={[{}]}>
+        <tr>
+          <box id="cell" w={160} h={48} onClick={() => setCount((value) => value + 1)} onContextMenu={(event) => { event.preventDefault(); setBlocked(true); }}>
+            <text id="cell-text">Cell</text>
+          </box>
+        </tr>
+      </table>
+    </col>
+  );
+}
+"#,
+    );
+    let at = center_on_screen(&rt, "cell-text");
+    rt.pointer_down(at[0], at[1]);
+    rt.pointer_up(at[0], at[1]);
+    settle(&mut rt, 3);
+    assert_eq!(text_of(&rt, "status"), "1 open");
+    assert!(rt.state.selected().is_empty());
+
+    right_click(&mut rt, at);
+    assert!(!has_element_key(&rt, "context-menu"));
+    assert_eq!(text_of(&rt, "status"), "1 blocked");
+}
+
+#[test]
+fn row_spanned_layout_only_cell_wins_in_its_lower_region() {
+    use rune::{Key, KeyEvent, Mods};
+
+    let fixture = Fixture::new("table-rowspan-layout-cell");
+    let mut rt = open_scene(
+        &fixture,
+        r#"export default function Scene() {
+  return (
+    <table id="table" columns={[{}, {}]}>
+      <tr>
+        <row id="span" rowSpan={2}><text>Span</text></row>
+        <text>A</text>
+      </tr>
+      <tr>
+        <text>B</text>
+      </tr>
+    </table>
+  );
+}
+"#,
+    );
+    let board = rune::clipboard::memory();
+    rt.use_clipboard(&board);
+    let rect = {
+        let id = rt.state.node_by_public_id("span").expect("span cell");
+        rt.state.layout().get(id).expect("span layout").rect
+    };
+    let at = rt.state.camera().world_to_screen([
+        (rect.x + rect.w * 0.5) as f32,
+        (rect.y + rect.h * 0.8) as f32,
+    ]);
+    rt.pointer_move(at[0], at[1]);
+    settle(&mut rt, 1);
+    rt.key(KeyEvent {
+        key: Key::Command('l'),
+        mods: Mods {
+            cmd: true,
+            ..Mods::default()
+        },
+    });
+    settle(&mut rt, 3);
+    assert_eq!(
+        clipboard_text(&board),
+        Some("scene.tsx:5 (<row id=\"span\">)".to_owned())
+    );
+}
+
+#[test]
+fn single_file_imports_reference_their_own_relative_path() {
+    use rune::{Key, KeyEvent, Mods};
+
+    let fixture = Fixture::new("single-file-import");
+    fixture.write(
+        "pages/main.tsx",
+        r#"import { Card } from "../components/Card";
+export default function Scene() {
+  return (
+    <col gap={12}>
+      <box id="main" w={80} h={40}>Main</box>
+      <Card />
+    </col>
+  );
+}
+"#,
+    );
+    fixture.write(
+        "components/Card.tsx",
+        "export function Card() { return <box id=\"card\" w={80} h={40}>Card</box>; }\n",
+    );
+    let state = ViewerState::from_path(&fixture.path().join("pages/main.tsx"), None)
+        .expect("open single file");
+    assert_eq!(state.error(), None);
+    let mut rt = Runtime::new(state, view, (1024.0, 768.0), Env::new(false, 1.0));
+    attach_text(&mut rt.text.atlas);
+    rt.frame(0.0);
+    center_view_camera(&mut rt, 1.0);
+    let board = rune::clipboard::memory();
+    rt.use_clipboard(&board);
+
+    let at = center_on_screen(&rt, "card");
+    rt.pointer_move(at[0], at[1]);
+    settle(&mut rt, 1);
+    rt.key(KeyEvent {
+        key: Key::Command('l'),
+        mods: Mods {
+            cmd: true,
+            ..Mods::default()
+        },
+    });
+    settle(&mut rt, 3);
+    assert_eq!(
+        clipboard_text(&board),
+        Some("../components/Card.tsx:1 (<box id=\"card\">)".to_owned())
+    );
+}
+
+#[test]
+fn detached_selection_is_pruned_so_hover_copy_works() {
+    use rune::{Key, KeyEvent, Mods};
+
+    let fixture = Fixture::new("detached-selection");
+    let mut rt = open_scene(
+        &fixture,
+        r#"import { createSignal, Show } from "solid-js";
+export default function Scene() {
+  const [shown, setShown] = createSignal(true);
+  return (
+    <col gap={8}>
+      <box id="toggle" w={100} h={48} onClick={() => setShown(false)}>Toggle</box>
+      <Show when={shown()}><box id="target" w={100} h={48}>Target</box></Show>
+    </col>
+  );
+}
+"#,
+    );
+    let target = center_on_screen(&rt, "target");
+    rt.pointer_down(target[0], target[1]);
+    rt.pointer_up(target[0], target[1]);
+    settle(&mut rt, 3);
+    assert!(!rt.state.selected().is_empty());
+
+    let toggle = center_on_screen(&rt, "toggle");
+    rt.pointer_down(toggle[0], toggle[1]);
+    rt.pointer_up(toggle[0], toggle[1]);
+    settle(&mut rt, 3);
+    assert!(
+        rt.state.selected().is_empty(),
+        "detached selected nodes must be pruned"
+    );
+
+    let board = rune::clipboard::memory();
+    rt.use_clipboard(&board);
+    rt.pointer_move(toggle[0], toggle[1]);
+    settle(&mut rt, 1);
+    rt.key(KeyEvent {
+        key: Key::Command('l'),
+        mods: Mods {
+            cmd: true,
+            ..Mods::default()
+        },
+    });
+    settle(&mut rt, 3);
+    assert_eq!(
+        clipboard_text(&board),
+        Some("scene.tsx:6 (<box id=\"toggle\">)".to_owned())
+    );
+}
+
+#[test]
+fn anonymous_for_instances_keep_distinct_duplicate_references() {
+    use rune::{Key, KeyEvent, Mods, PhysicalInput};
+
+    let fixture = Fixture::new("for-reference-order");
+    let mut rt = open_scene(
+        &fixture,
+        r#"import { For } from "solid-js";
+export default function Scene() {
+  return (
+    <row id="row" gap={12}>
+      <For each={[0, 1]}>{(index) => <box w={80} h={64} />}</For>
+    </row>
+  );
+}
+"#,
+    );
+    let mut boxes: Vec<([f32; 2], solidraw_core::NodeId)> = rt
+        .state
+        .scene()
+        .nodes()
+        .filter(|node| {
+            node.kind() == solidraw_core::ElementKind::Box
+                && rt.state.scene().is_attached(node.id())
+        })
+        .map(|node| {
+            let rect = rt.state.layout().get(node.id()).expect("box layout").rect;
+            let at = rt.state.camera().world_to_screen([
+                (rect.x + rect.w * 0.5) as f32,
+                (rect.y + rect.h * 0.5) as f32,
+            ]);
+            (at, node.id())
+        })
+        .collect();
+    boxes.sort_by(|a, b| a.0[0].total_cmp(&b.0[0]));
+    assert_eq!(boxes.len(), 2);
+
+    rt.pointer_down(boxes[0].0[0], boxes[0].0[1]);
+    rt.pointer_up(boxes[0].0[0], boxes[0].0[1]);
+    settle(&mut rt, 2);
+    rt.physical_input(PhysicalInput::Modifiers(Mods {
+        shift: true,
+        ..Mods::default()
+    }));
+    rt.pointer_down(boxes[1].0[0], boxes[1].0[1]);
+    rt.pointer_up(boxes[1].0[0], boxes[1].0[1]);
+    rt.physical_input(PhysicalInput::Modifiers(Mods::default()));
+    settle(&mut rt, 2);
+
+    let board = rune::clipboard::memory();
+    rt.use_clipboard(&board);
+    rt.key(KeyEvent {
+        key: Key::Command('l'),
+        mods: Mods {
+            cmd: true,
+            ..Mods::default()
+        },
+    });
+    settle(&mut rt, 3);
+    assert_eq!(
+        clipboard_text(&board),
+        Some("scene.tsx:5 (<box>)\nscene.tsx:5 (<box>)".to_owned())
+    );
+}
+
+#[test]
+fn hover_reference_recomputes_after_camera_moves_without_pointer_motion() {
+    use rune::{Key, KeyEvent, Mods};
+
+    let fixture = Fixture::new("hover-after-camera");
+    fixture.write("pages/architecture.tsx", REF_SCENE);
+    let mut rt = open_project_page(&fixture, "architecture");
+    let board = rune::clipboard::memory();
+    rt.use_clipboard(&board);
+
+    let empty = [900.0_f32, 650.0_f32];
+    rt.pointer_move(empty[0], empty[1]);
+    settle(&mut rt, 1);
+    assert!(rt.state.hit_test_screen(empty).is_none());
+    assert!(rt.state.selected().is_empty());
+
+    let api = rt.state.node_by_public_id("api").expect("api node");
+    let rect = rt.state.layout().get(api).expect("api layout").rect;
+    let world = [
+        (rect.x + rect.w * 0.5) as f32,
+        (rect.y + rect.h * 0.5) as f32,
+    ];
+    let scale = rt.state.camera().scale();
+    rt.state.set_camera(
+        scale,
+        [empty[0] - world[0] * scale, empty[1] - world[1] * scale],
+    );
+    assert_eq!(rt.state.hit_test_screen(empty), Some(api));
+
+    rt.key(KeyEvent {
+        key: Key::Command('l'),
+        mods: Mods {
+            cmd: true,
+            ..Mods::default()
+        },
+    });
+    settle(&mut rt, 3);
+    assert_eq!(
+        clipboard_text(&board),
+        Some("pages/architecture.tsx:4 (<box id=\"api\">)".to_owned())
+    );
 }

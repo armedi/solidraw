@@ -1,7 +1,6 @@
 //! Compact inline references and pointer-to-element target resolution.
 
-use std::collections::HashSet;
-use std::path::Path;
+use std::path::{Component, Path};
 
 use solidraw_core::{ElementKind, Node, NodeId, Point, Rect, SourceLoc};
 use solidraw_export::{MermaidPart, MermaidPartKind};
@@ -33,6 +32,33 @@ pub(super) fn mermaid_kind_str(kind: MermaidPartKind) -> &'static str {
         MermaidPartKind::Cluster => "cluster",
         MermaidPartKind::Edge => "edge",
         MermaidPartKind::Note => "note",
+    }
+}
+
+fn relative_posix(from_dir: &Path, to: &Path) -> String {
+    let from: Vec<Component<'_>> = from_dir.components().collect();
+    let target: Vec<Component<'_>> = to.components().collect();
+    let mut common = 0usize;
+    while common < from.len() && common < target.len() && from[common] == target[common] {
+        common += 1;
+    }
+    let mut parts = Vec::new();
+    for component in &from[common..] {
+        if matches!(component, Component::Normal(_)) {
+            parts.push("..".to_owned());
+        }
+    }
+    for component in &target[common..] {
+        match component {
+            Component::Normal(part) => parts.push(part.to_string_lossy().into_owned()),
+            Component::ParentDir => parts.push("..".to_owned()),
+            Component::CurDir | Component::RootDir | Component::Prefix(_) => {}
+        }
+    }
+    if parts.is_empty() {
+        ".".to_owned()
+    } else {
+        parts.join("/")
     }
 }
 
@@ -83,6 +109,34 @@ impl ViewerState {
             .find(|child| self.layout_contains(*child, world))
     }
 
+    /// Find the table cell covering a point across all rows so spanning
+    /// layout-only cells in an earlier row still win over a later row.
+    fn table_cell_at(&self, table: NodeId, world: Point) -> Option<NodeId> {
+        let mut best: Option<(f64, NodeId)> = None;
+        for row in self.scene.node(table)?.children() {
+            let Some(row_node) = self.scene.node(*row) else {
+                continue;
+            };
+            if row_node.kind() != ElementKind::Tr {
+                continue;
+            }
+            for cell in row_node.children() {
+                if !self.layout_contains(*cell, world) {
+                    continue;
+                }
+                let area = self
+                    .layout
+                    .get(*cell)
+                    .map(|entry| entry.rect.w.max(0.0) * entry.rect.h.max(0.0))
+                    .unwrap_or(0.0);
+                if best.is_none_or(|(best_area, _)| area > best_area) {
+                    best = Some((area, *cell));
+                }
+            }
+        }
+        best.map(|(_, cell)| cell)
+    }
+
     /// A table cell is the direct child of a `<tr>`. Hit-testing can land on a
     /// leaf inside the cell or on the structural row when a layout-only cell
     /// (`<row>`/`<col>`) is under the pointer, so resolve back to the cell.
@@ -95,30 +149,34 @@ impl ViewerState {
             }
             if parent_kind == Some(ElementKind::Table)
                 && self.scene.node(current).map(Node::kind) == Some(ElementKind::Tr)
-                && let Some(cell) = self.cell_child_at(current, world)
             {
-                return cell;
+                if let Some(cell) = self.cell_child_at(current, world) {
+                    return cell;
+                }
+                if let Some(cell) = self.table_cell_at(parent, world) {
+                    return cell;
+                }
+                return current;
             }
             current = parent;
         }
         let kind = self.scene.node(node).map(Node::kind);
-        if kind == Some(ElementKind::Tr) {
-            if let Some(cell) = self.cell_child_at(node, world) {
-                return cell;
-            }
-        } else if kind == Some(ElementKind::Table) {
-            let rows = self
-                .scene
-                .node(node)
-                .map(|table| table.children().to_vec())
-                .unwrap_or_default();
-            for row in rows {
-                if self.scene.node(row).map(Node::kind) == Some(ElementKind::Tr)
-                    && self.layout_contains(row, world)
-                {
-                    return self.cell_child_at(row, world).unwrap_or(row);
-                }
-            }
+        let table = match kind {
+            Some(ElementKind::Table) => Some(node),
+            Some(ElementKind::Tr) => self.scene.parent(node).filter(|parent| {
+                self.scene.node(*parent).map(Node::kind) == Some(ElementKind::Table)
+            }),
+            _ => None,
+        };
+        if let Some(table) = table
+            && let Some(cell) = self.table_cell_at(table, world)
+        {
+            return cell;
+        }
+        if kind == Some(ElementKind::Tr)
+            && let Some(cell) = self.cell_child_at(node, world)
+        {
+            return cell;
         }
         node
     }
@@ -140,35 +198,33 @@ impl ViewerState {
             return raw;
         }
         let path = Path::new(&raw);
-        if path.is_absolute() {
-            if let Some(root) = self.project_root.as_deref()
-                && let Ok(relative) = path.strip_prefix(root)
-            {
-                return relative.to_string_lossy().replace('\\', "/");
-            }
-            if self.single_file
-                && let Some(name) = path.file_name()
-            {
-                return name.to_string_lossy().into_owned();
-            }
+        if path.is_absolute()
+            && let Some(root) = self.project_root.as_deref()
+            && let Ok(relative) = path.strip_prefix(root)
+        {
+            return relative.to_string_lossy().replace('\\', "/");
         }
         if self.single_file
             && let Some(page) = self.pages.get(self.active_page)
         {
-            let root = self.engine.project_root();
-            let parent = page.entry.parent();
-            if let (Some(root), Some(parent)) = (root, parent) {
-                let candidate = root.join(&raw);
-                if let Ok(relative) = candidate.strip_prefix(parent) {
-                    let rendered = relative.to_string_lossy().replace('\\', "/");
-                    if !rendered.is_empty() {
-                        return rendered;
-                    }
+            if let Some(root) = self.engine.project_root() {
+                let candidate = if path.is_absolute() {
+                    path.to_path_buf()
+                } else {
+                    root.join(&raw)
+                };
+                if let Some(parent) = page.entry.parent() {
+                    return relative_posix(parent, &candidate);
                 }
             }
-            if let Some(name) = page.entry.file_name() {
+            if let Some(name) = path.file_name() {
                 return name.to_string_lossy().into_owned();
             }
+        }
+        if path.is_absolute()
+            && let Some(name) = path.file_name()
+        {
+            return name.to_string_lossy().into_owned();
         }
         raw
     }
@@ -227,22 +283,51 @@ impl ViewerState {
     /// Compact references for the current selection in document order.
     pub(super) fn selected_references(&self) -> Vec<String> {
         let mut out = Vec::new();
-        let mut seen = HashSet::new();
         for id in self.scene.descendants(NodeId::ROOT) {
             let Some(node) = self.scene.node(id) else {
                 continue;
             };
             if self.selection_nodes.contains(&id)
                 && let Some(text) = self.format_node_ref(node)
-                && seen.insert(text.clone())
             {
                 out.push(text);
             }
+            if !self
+                .selected_parts
+                .iter()
+                .any(|selected| selected.node == id)
+            {
+                continue;
+            }
+            let mut ordered: Vec<PartRef> = Vec::new();
+            if let Some(parts) = self.mermaid_parts(id) {
+                for part in parts {
+                    let selected = self.selected_parts.iter().any(|item| {
+                        item.node == id && item.part.kind == part.kind && item.part.id == part.id
+                    });
+                    if selected
+                        && !ordered
+                            .iter()
+                            .any(|known| known.kind == part.kind && known.id == part.id)
+                    {
+                        ordered.push(PartRef {
+                            kind: part.kind,
+                            id: part.id,
+                        });
+                    }
+                }
+            }
             for selected in &self.selected_parts {
                 if selected.node == id
-                    && let Some(text) = self.format_part_ref(node, &selected.part)
-                    && seen.insert(text.clone())
+                    && !ordered.iter().any(|known| {
+                        known.kind == selected.part.kind && known.id == selected.part.id
+                    })
                 {
+                    ordered.push(selected.part.clone());
+                }
+            }
+            for part in ordered {
+                if let Some(text) = self.format_part_ref(node, &part) {
                     out.push(text);
                 }
             }

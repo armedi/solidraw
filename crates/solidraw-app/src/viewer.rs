@@ -76,6 +76,7 @@ pub struct ViewerState {
     space_down: bool,
     hovered: Option<NodeId>,
     hover_target: Option<TargetRef>,
+    pointer_inside: bool,
     /// Where the pointer last was over the canvas.
     hover_at: [f32; 2],
     context_menu: Option<ContextMenu>,
@@ -259,6 +260,7 @@ impl ViewerState {
             space_down: false,
             hovered: None,
             hover_target: None,
+            pointer_inside: false,
             hover_at: [0.0, 0.0],
             context_menu: None,
             toast: None,
@@ -331,14 +333,16 @@ impl ViewerState {
                     .cloned()
                     .collect();
                 self.selection_nodes
-                    .retain(|id| self.scene.node(*id).is_some());
+                    .retain(|id| self.scene.is_attached(*id));
                 let live_parts: Vec<bool> = self
                     .selected_parts
                     .iter()
                     .map(|selected| {
-                        self.scene
-                            .node(selected.node)
-                            .is_some_and(|node| node.kind() == ElementKind::Mermaid)
+                        self.scene.is_attached(selected.node)
+                            && self
+                                .scene
+                                .node(selected.node)
+                                .is_some_and(|node| node.kind() == ElementKind::Mermaid)
                             && self.mermaid_parts(selected.node).is_some_and(|parts| {
                                 parts.iter().any(|part| {
                                     part.kind == selected.part.kind && part.id == selected.part.id
@@ -682,7 +686,7 @@ impl ViewerState {
     fn copy_selected_or_hovered(&mut self, tx: &mut Tx) -> bool {
         let refs = if !self.selection_nodes.is_empty() || !self.selected_parts.is_empty() {
             self.selected_references()
-        } else if self.hover_target.is_some() {
+        } else if self.pointer_inside {
             self.target_at_screen(self.hover_at)
                 .and_then(|target| self.compact_ref_for_target(&target))
                 .into_iter()
@@ -758,7 +762,9 @@ impl ViewerState {
         match result {
             Ok(()) => changed,
             Err(error) => {
-                self.error = Some(format_js_error(error));
+                if !self.sticky_error {
+                    self.error = Some(format_js_error(error));
+                }
                 true
             }
         }
@@ -886,8 +892,9 @@ impl ViewerState {
                 if after != before {
                     self.refresh_scene_and_layout();
                 }
-                self.error = Some(format_js_error(error));
-                self.sticky_error = false;
+                if !self.sticky_error {
+                    self.error = Some(format_js_error(error));
+                }
                 NodeDispatch {
                     changed: true,
                     default_prevented: false,
@@ -899,14 +906,22 @@ impl ViewerState {
     fn refresh_hover_after_camera(&mut self, tx: &mut Tx) {
         let at = self.hover_at;
         let target = self.target_at_screen(at);
-        let node = target.as_ref().map(|target| target.node);
+        let hit = self.hit_test_screen(at);
         let target_changed = self.hover_target != target;
         self.hover_target = target;
         if self.inspect {
             if target_changed {
                 tx.instant();
             }
-        } else if self.update_hover(node, at) {
+        } else if self.update_hover(hit, at) {
+            tx.instant();
+        }
+    }
+
+    fn camera_action_done(&mut self, tx: &mut Tx) {
+        let had_menu = self.context_menu.take().is_some();
+        if self.inspect || had_menu {
+            self.refresh_hover_after_camera(tx);
             tx.instant();
         }
     }
@@ -1129,34 +1144,32 @@ fn grid_levels(scale: f32) -> (f32, f32, f32) {
 }
 
 fn grid_tile_pixels(s: &ViewerState, spacing: f32) -> Pixels {
-    let dim = ((spacing.round() as u32).max(5) | 1).min(65);
+    let rounded = spacing.round().max(4.0) as u32;
+    let dim = (rounded + 1) & !1;
+    let dim = dim.clamp(4, 64);
     let mut cache = s.grid_tiles.borrow_mut();
     cache
         .entry(dim)
         .or_insert_with(|| {
             let mut rgba = vec![255u8; (dim * dim * 4) as usize];
-            for pixel in rgba.as_chunks_mut::<4>().0 {
-                pixel[3] = 0;
-            }
-            let center = (dim / 2) as i32;
-            let mut dot = |x: i32, y: i32, alpha: u8| {
-                if x >= 0 && y >= 0 && x < dim as i32 && y < dim as i32 {
-                    let index = ((y as u32 * dim + x as u32) * 4 + 3) as usize;
-                    rgba[index] = rgba[index].max(alpha);
+            let center = dim as f32 * 0.5;
+            for y in 0..dim {
+                for x in 0..dim {
+                    let dx = x as f32 + 0.5 - center;
+                    let dy = y as f32 + 0.5 - center;
+                    let radius = dx.hypot(dy);
+                    let alpha = if radius <= 0.9 {
+                        255
+                    } else if radius <= 1.55 {
+                        74
+                    } else if radius <= 2.1 {
+                        22
+                    } else {
+                        0
+                    };
+                    let index = ((y * dim + x) * 4 + 3) as usize;
+                    rgba[index] = alpha;
                 }
-            };
-            dot(center, center, 255);
-            for (dx, dy, alpha) in [
-                (-1, 0, 72),
-                (1, 0, 72),
-                (0, -1, 72),
-                (0, 1, 72),
-                (-1, -1, 22),
-                (1, -1, 22),
-                (-1, 1, 22),
-                (1, 1, 22),
-            ] {
-                dot(center + dx, center + dy, alpha);
             }
             Pixels::from_rgba(dim, dim, rgba)
         })
@@ -1352,8 +1365,8 @@ fn build_controls(s: &ViewerState, tokens: &'static ThemeTokens, window_h: f32) 
     let zoom_out = hud_button("zoom-out", "−", false, tokens)
         .label("Zoom out")
         .on_press(|s: &mut ViewerState, tx: &mut Tx| {
-            s.context_menu = None;
             s.camera.zoom_by(1.0 / ZOOM_KEY_STEP, tx);
+            s.camera_action_done(tx);
         });
     let zoom_indicator = text(format!("{:.0}%", s.camera.scale() * 100.0))
         .key("zoom-indicator")
@@ -1363,14 +1376,14 @@ fn build_controls(s: &ViewerState, tokens: &'static ThemeTokens, window_h: f32) 
     let zoom_in = hud_button("zoom-in", "+", false, tokens)
         .label("Zoom in")
         .on_press(|s: &mut ViewerState, tx: &mut Tx| {
-            s.context_menu = None;
             s.camera.zoom_by(ZOOM_KEY_STEP, tx);
+            s.camera_action_done(tx);
         });
     let fit = hud_button("fit-view", "Fit", false, tokens)
         .label("Fit view (0)")
         .on_press(|s: &mut ViewerState, tx: &mut Tx| {
-            s.context_menu = None;
             s.fit_view(tx);
+            s.camera_action_done(tx);
         });
     let theme_label = match s.theme {
         Theme::Light => "Dark",
@@ -1422,6 +1435,7 @@ fn context_menu_item(
         .on_press(move |s: &mut ViewerState, tx: &mut Tx| {
             action(s, tx);
         })
+        .wheel_passes_below()
         .child(
             text(label.to_owned())
                 .grow(1.0)
@@ -1627,14 +1641,17 @@ fn canvas_key(s: &mut ViewerState, event: &KeyEvent, tx: &mut Tx) -> bool {
             Key::Text(value) if !event.mods.cmd => match value.as_str() {
                 "0" | "1" => {
                     s.fit_view(tx);
+                    s.camera_action_done(tx);
                     return true;
                 }
                 "+" | "=" => {
                     s.camera.zoom_by(ZOOM_KEY_STEP, tx);
+                    s.camera_action_done(tx);
                     return true;
                 }
                 "-" | "_" => {
                     s.camera.zoom_by(1.0 / ZOOM_KEY_STEP, tx);
+                    s.camera_action_done(tx);
                     return true;
                 }
                 "i" | "I" if !tx.key_repeat() => {
@@ -1645,14 +1662,17 @@ fn canvas_key(s: &mut ViewerState, event: &KeyEvent, tx: &mut Tx) -> bool {
             },
             Key::Command('0') | Key::Command('1') => {
                 s.fit_view(tx);
+                s.camera_action_done(tx);
                 return true;
             }
             Key::Command('=') | Key::Command('+') => {
                 s.camera.zoom_by(ZOOM_KEY_STEP, tx);
+                s.camera_action_done(tx);
                 return true;
             }
             Key::Command('-') => {
                 s.camera.zoom_by(1.0 / ZOOM_KEY_STEP, tx);
+                s.camera_action_done(tx);
                 return true;
             }
             _ => {}
@@ -1670,12 +1690,14 @@ fn canvas_key_up(s: &mut ViewerState, event: &KeyEvent, _tx: &mut Tx) -> bool {
 }
 
 fn canvas_pointer_move(s: &mut ViewerState, event: PointerEvent, tx: &mut Tx) {
+    let at = [event.window_x, event.window_y];
+    s.pointer_inside = true;
     if event.pressing {
+        s.hover_at = at;
         return;
     }
-    let at = [event.window_x, event.window_y];
     let target = s.target_at_screen(at);
-    let hit = target.as_ref().map(|target| target.node);
+    let hit = s.hit_test_screen(at);
     s.hover_at = at;
     let hover_target_changed = s.hover_target != target;
     s.hover_target = target;
@@ -1698,6 +1720,7 @@ fn canvas_pointer_move(s: &mut ViewerState, event: PointerEvent, tx: &mut Tx) {
 
 /// Leaving the canvas ends the hover: no pointer move reports it.
 fn canvas_hover_change(s: &mut ViewerState, inside: bool, tx: &mut Tx) {
+    s.pointer_inside = inside;
     if inside {
         return;
     }
@@ -1715,23 +1738,22 @@ fn canvas_hover_change(s: &mut ViewerState, inside: bool, tx: &mut Tx) {
 fn canvas_context_menu(s: &mut ViewerState, event: PointerEvent, tx: &mut Tx) {
     let at = [event.window_x, event.window_y];
     s.context_menu = None;
-    let Some(target) = s.target_at_screen(at) else {
+    let Some(raw_hit) = s.hit_test_screen(at) else {
         tx.instant();
         return;
     };
-    let mut changed = false;
-    if s.handles_event(target.node, "contextmenu") {
-        let outcome =
-            s.dispatch_node_event_outcome(target.node, "contextmenu", at, 2, 0, tx.mods());
-        changed = outcome.changed;
+    if s.handles_event(raw_hit, "contextmenu") {
+        let outcome = s.dispatch_node_event_outcome(raw_hit, "contextmenu", at, 2, 0, tx.mods());
         if outcome.default_prevented {
             tx.instant();
             return;
         }
     }
-    let target = s.target_at_screen(at).unwrap_or(target);
+    let Some(target) = s.target_at_screen(at) else {
+        tx.instant();
+        return;
+    };
     s.context_menu = Some(ContextMenu { at, target });
-    let _ = changed;
     tx.instant();
 }
 
@@ -1765,20 +1787,24 @@ fn canvas_drag(s: &mut ViewerState, drag: &mut Drag, tx: &mut Tx) {
             if button != PointerButton::Primary {
                 return;
             }
-            if let Some(target) = s.target_at_screen(at) {
-                let interactive = s.is_interactive(target.node);
-                if (s.inspect || !interactive) && s.select_target_ref(&target, mods.shift) {
+            if let Some(raw_hit) = s.hit_test_screen(at) {
+                let target = s.target_at_screen(at);
+                let interactive = s.is_interactive(raw_hit);
+                if let Some(target) = target.as_ref()
+                    && (s.inspect || !interactive)
+                    && s.select_target_ref(target, mods.shift)
+                {
                     tx.instant();
                 }
                 let silent = s.inspect;
                 if !silent {
-                    let changed = s.dispatch_node_event(target.node, "pointerdown", at, 0, 1, mods);
+                    let changed = s.dispatch_node_event(raw_hit, "pointerdown", at, 0, 1, mods);
                     if changed {
                         tx.instant();
                     }
                 }
                 s.interaction = Interaction::Node {
-                    target: target.node,
+                    target: raw_hit,
                     start: at,
                     moved: false,
                     silent,
@@ -1812,6 +1838,7 @@ fn canvas_drag(s: &mut ViewerState, drag: &mut Drag, tx: &mut Tx) {
                     let delta = [at[0] - last[0], at[1] - last[1]];
                     *last = at;
                     if delta != [0.0, 0.0] {
+                        s.hover_at = at;
                         s.camera.pan_by(delta, tx, *live_only);
                         if s.inspect {
                             s.refresh_hover_after_camera(tx);
