@@ -34,8 +34,8 @@ solidraw open .
 run the actual Solid runtime; `npm install` installs them. No bundler config or
 Solid compiler package is needed — the binary transforms TSX itself.
 
-`solidraw open` shows the project in the desktop canvas, reloads it when a source
-file changes, and writes canvas edits back to the `.tsx` source.
+`solidraw open` shows the project in the desktop canvas and reloads it when a source
+file changes. The viewer is read-only; edit the `.tsx` source to change a scene.
 
 ## Installing `solidraw`
 
@@ -176,9 +176,9 @@ so the printed manual and the skill file are the same bytes and cannot drift.
 
 Opens the Rune desktop viewer on an infinite canvas, with the same target and page
 options as `export`. It reloads when a source file changes, runs event handlers
-and timers, and writes moves, resizes, reorders, arrow and text edits back to the
-`.tsx` source with undo and redo. Double-clicking edits text, except on an element
-with its own `onDblClick` handler.
+and timers, and dispatches pointer and drag events. Pan, zoom, page switching,
+selection, and theme toggling are preview-only; the viewer never modifies source
+files.
 
 ## Primitives
 
@@ -212,7 +212,7 @@ are DOM-free: accessing `window` or `document` throws the DOM-free error.
 | Prop | Values / behavior |
 |------|-------------------|
 | `id` | Public, page-local string used by `--element` and by arrow/note references. Must be unique on a page when references matter; duplicates are errors. |
-| `x`, `y`, `dx`, `dy` | Scene/parent placement and relative delta in pixels. On `<canvas>` children, `x`/`y` are the canvas coordinate position; `dx`/`dy` are normalized away by canvas detach writeback. |
+| `x`, `y`, `dx`, `dy` | Scene/parent placement and relative delta in pixels. On `<canvas>` children, `x`/`y` are the canvas coordinate position. |
 | `w`, `h` | Length: number (pixels), `"fill"`, `"hug"`, or `"<n>%"`. |
 | `pad` | Padding: number, `[vertical, horizontal]`, or `[top, right, bottom, left]`. Defaults: `12` for frame/note, `8` for box, `0` for row/col/grid/canvas/table. |
 | `gap`, `align`, `justify`, `wrap`, `cols`, `direction`, `rankGap` | Container layout controls; align values are `start`, `center`, `end`, `stretch`, `baseline`; justify values are `start`, `center`, `end`, `between`, `around`, `evenly`. |
@@ -231,9 +231,9 @@ and the event map includes click, double-click, pointer enter/leave/over/out/
 down/up/move/cancel, context menu, and drag start/drag/drag end. Handlers accept
 `fn` or `[fn, data]` (`fn(data, event)`). Event payloads expose target/current
 node ids, scene coordinates, button/modifier state, `preventDefault()` and
-`stopPropagation()`. Handlers are opaque to core, are not written back to source,
-and run when the viewer dispatches events (for example after `onClick` updates
-a signal). The `solidraw check`/`export` CLI renders the initial state only.
+`stopPropagation()`. Handlers are opaque to core and run when the viewer dispatches
+events (for example after `onClick` updates a signal). The `solidraw check`/`export`
+CLI renders the initial state only.
 
 ### Tables
 
@@ -242,8 +242,7 @@ Tables are one element. Cells accept literal text children or an explicit
 `<thead>` are bold by default. There is no row height or `rowSpan` prop: height is
 automatic, columns share an explicit `w` proportionally (clamped to a minimum),
 and natural columns are softly capped and wrapped. `colSpan` merges cells in a
-row. A cell produced by code is rendered normally but is read-only for literal
-source writeback.
+row. A cell produced by code is rendered normally.
 
 ### Arrows and notes
 
@@ -350,48 +349,11 @@ the live one, preserving element ids when public ids, structural source keys, or
 stable child matching allow it. Event dispatch bubbles through ancestors and can
 update signals in place without remounting the scene.
 
-## Semantic writeback rules
-
-The `solidraw-tsx` patch engine edits `.tsx` source from semantic canvas edits.
-It is source-first: it parses TSX with Oxc, resolves exact JSX byte spans, plans
-surgical byte-range replacements against the original source, and verifies that
-the patched output still parses as TSX. It never pretty-prints, so unrelated
-bytes, comments, imports, and formatting survive.
-
-A batch of operations uses `SourceLoc` spans from the original source, must
-target one file, applies atomically to the whole batch (so a failure leaves the
-caller's source intact), lets the last prop write to the same target/name win,
-and runs a post-condition parse check. The supported operations are:
-
-| Operation | Semantics |
-|-----------|-----------|
-| `ReorderChild` | Reorder literal element children of a layout container (`row`, `col`, `grid`, `flow`, `frame`, `canvas`). |
-| `SetLiteralProp` | Insert or update a prop on a literal element with a literal JS/JSON value; string attributes preserve quote style or escape into an expression when needed. |
-| `RemoveProp` | Remove a prop from a literal element, preserving surrounding formatting. |
-| `DetachToCanvas` | Move a static direct child of a layout container into a `<canvas>`, set explicit `x`/`y`, and remove `dx`/`dy`. Rejects moving into self/descendants. |
-| `SetTextContent` | Replace literal text children on `box`, `text`, `note`, `th`, or `td`, preserving comments and handling self-closing/empty elements. |
-| `InsertChild` | Insert validated static JSX into a layout container or table section/row; if the snippet root has no `id`, a readable unique slug id is generated. |
-| `DeleteNode` | Delete a static literal JSX node and clean up its line while preserving siblings/comments. |
-
-Code-owned constructs are refused rather than overwritten:
-
-- component tags and nodes inside dynamic expressions (`For`, `Show`, `.map()`,
-  fragments, spreads, control flow) are not literal targets;
-- prop values must be literal; a prop with a non-literal expression, a `children`
-  prop, or a spread attribute that could define it is rejected;
-- `SetTextContent` requires literal children with no nested elements/expressions;
-- `ReorderChild`/`InsertChild` require a static child tree with no dynamic
-  expressions or spreads;
-- `DetachToCanvas`/`DeleteNode` require static single-instance targets and a
-  layout-container parent, and reject mixed-file batches.
-
 Source identity is structural: every intrinsic element gets a
 `<file>:<line>:<col>:<start>:<end>` `SourceLoc` plus an optional instance key
 for repeated keys/indices, while public `id` remains a page-local selection
 label. `solidraw-core` diffing matches nodes per parent by equal public `id`,
 then equal structural key, then document order when ids/keys do not conflict.
-`solidraw open` uses the patch engine for canvas edits. It refuses an edit when the
-file has changed since the scene was loaded, and reloads instead.
 
 ## Architecture
 
@@ -401,7 +363,7 @@ SoliDraw v2 is a Rust workspace with a deliberately layered, JS-free core:
 |-------|----------------|
 | `solidraw-core` | Rune-free and JS-free scene graph, lowercase intrinsics, semantic props/values, structural source identity, scene ops and deterministic diffing, geometry/hit-test helpers, light/dark design tokens and palettes, page conventions (`pages/_meta.ts`, natural ordering), and the bundled `jsx.d.ts` (`include_str!`). |
 | `solidraw-layout` | Deterministic headless layout: Taffy flex/grid containers, layered Sugiyama flow layout, custom table planning/wrapping, arrow routing (`straight`/`elbow`/`curve`/`ortho`), anchored notes, cosmic-text shaping with bundled Liberation fonts, and `diagnose` for `check`. |
-| `solidraw-tsx` | Oxc-based TypeScript stripping, Solid-universal JSX lowering with exact original source spans, module graph/resolver over `node_modules` and tsconfig paths, page metadata extraction, and the format-preserving patch engine. |
+| `solidraw-tsx` | Oxc-based TypeScript stripping, Solid-universal JSX lowering with exact original source spans, module graph/resolver over `node_modules` and tsconfig paths, and page metadata extraction. |
 | `solidraw-js` | Embedded QuickJS-NG runtime implementing the `@solidjs/universal` renderer directly against `SceneGraph`; DOM-free globals, deterministic timers/microtasks, event dispatch, structural reload diffing, handler lifecycle, and error/console capture. |
 | `solidraw-export` | Direct deterministic SVG emitter plus headless CPU rasterizer (`resvg`/tiny-skia) for PNG; theme colors, dashed/styled strokes, rounded shapes, arrowheads, text lines, embedded assets/fonts, and element crops. |
 | `solidraw-app` | The `solidraw` binary: clap CLI, target/page discovery, scene loading, diagnostic/export orchestration, init templates, and embedded skill manual. |
@@ -479,7 +441,7 @@ package from `optionalDependencies` (`solidraw-linux-x64`,
 |------|------|
 | `crates/solidraw-core/` | Core graph, schema, props, theme, geometry, page conventions, `types/jsx.d.ts` |
 | `crates/solidraw-layout/` | Layout, flow, tables, arrows, notes, diagnostics, bundled fonts |
-| `crates/solidraw-tsx/` | TSX transform, module graph/resolver, page metadata, source patcher |
+| `crates/solidraw-tsx/` | TSX transform, module graph/resolver, page metadata |
 | `crates/solidraw-js/` | Embedded QuickJS runtime and Solid universal renderer |
 | `crates/solidraw-export/` | SVG emitter and CPU PNG rasterizer |
 | `crates/solidraw-app/` | `solidraw` CLI (`check`, `export`, `init`, `skill`, `open`) |

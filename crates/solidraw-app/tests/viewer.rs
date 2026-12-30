@@ -1240,3 +1240,140 @@ fn fitting_the_view_uses_the_rotated_size() {
         "{turned} should be {upright}"
     );
 }
+
+#[test]
+fn selection_follows_a_node_moved_by_an_external_edit() {
+    let fixture = Fixture::new("reload-selection");
+    let scene = r#"export default function Scene() {
+  return (
+    <row id="row" gap={12} pad={12}>
+      <box id="a" w={80} h={40} />
+      <box id="b" w={80} h={40} />
+    </row>
+  );
+}
+"#;
+    let mut rt = open_scene(&fixture, scene);
+    let b = center_on_screen(&rt, "b");
+    rt.pointer_move(b[0], b[1]);
+    rt.pointer_down(b[0], b[1]);
+    rt.pointer_up(b[0], b[1]);
+    settle(&mut rt, 2);
+
+    fixture.write("scene.tsx", &format!("// a new first line\n{scene}"));
+    assert!(rt.state.reload_from_disk());
+    let b = rt.state.node_by_public_id("b").unwrap();
+    let loc = &rt.state.scene().node(b).unwrap().source().unwrap().loc;
+    assert_eq!(rt.state.selected().iter().collect::<Vec<_>>(), vec![loc]);
+}
+
+#[test]
+fn viewer_gestures_and_shortcuts_never_write_source() {
+    use rune::{Key, KeyEvent, Mods};
+
+    let fixture = Fixture::new("read-only");
+    let scene = r#"export default function Scene() {
+  return (
+    <row id="row" gap={24} pad={12}>
+      <box id="a" w={80} h={40} />
+      <box id="b" w={80} h={40} />
+      <text id="label">Alpha</text>
+    </row>
+  );
+}
+"#;
+    let mut rt = open_scene(&fixture, scene);
+    let before_source = fs::read_to_string(fixture.entry()).unwrap();
+    let a_before = rt
+        .state
+        .layout()
+        .get(rt.state.node_by_public_id("a").unwrap())
+        .unwrap()
+        .rect;
+    let a = center_on_screen(&rt, "a");
+
+    // Dragging a box dispatches events but never previews or writes layout changes.
+    rt.pointer_move(a[0], a[1]);
+    rt.pointer_down(a[0], a[1]);
+    rt.pointer_move(a[0] + 30.0, a[1] + 20.0);
+    settle(&mut rt, 2);
+    let a_mid_drag = rt
+        .state
+        .layout()
+        .get(rt.state.node_by_public_id("a").unwrap())
+        .unwrap()
+        .rect;
+    assert_eq!(a_mid_drag, a_before, "drag must not mutate the scene");
+    rt.pointer_up(a[0] + 30.0, a[1] + 20.0);
+    settle(&mut rt, 2);
+
+    // Dragging the gap between boxes must not invoke gap editing.
+    let a_rect = a_before;
+    let b_rect = rt
+        .state
+        .layout()
+        .get(rt.state.node_by_public_id("b").unwrap())
+        .unwrap()
+        .rect;
+    let gap_world = [
+        (a_rect.x + a_rect.w + b_rect.x) as f32 * 0.5,
+        (a_rect.y + a_rect.h * 0.5) as f32,
+    ];
+    let gap = rt.state.camera().world_to_screen(gap_world);
+    rt.pointer_move(gap[0], gap[1]);
+    rt.pointer_down(gap[0], gap[1]);
+    rt.pointer_move(gap[0] + 20.0, gap[1]);
+    rt.pointer_up(gap[0] + 20.0, gap[1]);
+    settle(&mut rt, 2);
+
+    // Double-click no longer opens an inline editor; edit shortcuts are inert.
+    let label = center_on_screen(&rt, "label");
+    for _ in 0..2 {
+        rt.pointer_move(label[0], label[1]);
+        rt.pointer_down(label[0], label[1]);
+        rt.pointer_up(label[0], label[1]);
+        settle(&mut rt, 1);
+    }
+    for event in [
+        KeyEvent {
+            key: Key::Delete,
+            mods: Mods::default(),
+        },
+        KeyEvent {
+            key: Key::Text("r".into()),
+            mods: Mods::default(),
+        },
+        KeyEvent {
+            key: Key::Command('z'),
+            mods: Mods {
+                cmd: true,
+                ..Mods::default()
+            },
+        },
+    ] {
+        rt.key(event);
+        settle(&mut rt, 2);
+    }
+
+    assert_eq!(
+        fs::read_to_string(fixture.entry()).unwrap(),
+        before_source,
+        "viewer gestures and shortcuts must never modify source"
+    );
+    assert_eq!(
+        rt.state
+            .layout()
+            .get(rt.state.node_by_public_id("a").unwrap())
+            .unwrap()
+            .rect,
+        a_before,
+        "scene layout must stay unchanged"
+    );
+    let b_after = rt
+        .state
+        .layout()
+        .get(rt.state.node_by_public_id("b").unwrap())
+        .unwrap()
+        .rect;
+    assert_eq!(b_after, b_rect, "sibling layout must stay unchanged");
+}

@@ -1,14 +1,13 @@
 //! `solidraw open`: an infinite-canvas Rune desktop viewer over SoliDraw v2 scenes.
 
 mod camera;
-mod edit;
 mod hit;
 mod render;
 mod turn;
 mod watch;
 
 use std::{
-    cell::{Cell, RefCell},
+    cell::RefCell,
     collections::{BTreeSet, HashMap},
     path::Path,
     time::{Duration, Instant},
@@ -38,8 +37,7 @@ use watch::{FileWatch, discover_watched_files};
 const DEFAULT_VIEWPORT: [f32; 2] = [1280.0, 800.0];
 const ZOOM_KEY_STEP: f32 = std::f32::consts::SQRT_2;
 const TIMER_WAKE: WakeKey = WakeKey::new(1);
-/// How often to look again while a drag preview holds scene timers back.
-const TIMER_RETRY: Duration = Duration::from_millis(50);
+const DRAG_SLOP_PX: f32 = 3.0;
 
 /// Viewer state driven by Rune's view/input loop.
 pub struct ViewerState {
@@ -63,12 +61,6 @@ pub struct ViewerState {
     hover_at: [f32; 2],
     console_logs: Vec<String>,
     reported_errors: Vec<String>,
-    inline_edit: Option<edit::InlineEditState>,
-    history: edit::EditHistory,
-    self_writes: HashMap<std::path::PathBuf, u64>,
-    toast: Option<String>,
-    toast_seq: Cell<u64>,
-    drag_overlay: Option<edit::DragOverlay>,
     /// When the scene's timer clock was last brought up to real time.
     timers_synced: Instant,
 }
@@ -91,11 +83,7 @@ enum Interaction {
         target: NodeId,
         start: [f32; 2],
         moved: bool,
-        edit: Option<edit::NodeDragEdit>,
     },
-    Resize(edit::ResizeDragState),
-    Gap(edit::GapDragState),
-    Arrow(edit::ArrowDragState),
     Marquee {
         start: [f32; 2],
         start_world: Point,
@@ -151,11 +139,6 @@ fn poll_timers(s: &mut ViewerState, tx: &mut Tx) -> bool {
         tx.wake_after_key(TIMER_WAKE, delay - elapsed);
         return false;
     }
-    if !matches!(s.interaction, Interaction::Idle) {
-        // A scene update would replace the preview of the gesture in progress.
-        tx.wake_after_key(TIMER_WAKE, TIMER_RETRY);
-        return false;
-    }
     let changed = s.sync_timers();
     if changed {
         tx.instant();
@@ -176,16 +159,6 @@ fn poll_files(s: &mut ViewerState, tx: &mut Tx) -> bool {
         paths.push(path);
     }
     if paths.is_empty() {
-        return false;
-    }
-    let mut should_reload = false;
-    for path in paths {
-        if !s.is_self_write_echo(&path) {
-            should_reload = true;
-            break;
-        }
-    }
-    if !should_reload {
         return false;
     }
     let changed = s.reload_from_disk();
@@ -222,12 +195,6 @@ impl ViewerState {
             hover_at: [0.0, 0.0],
             console_logs: Vec::new(),
             reported_errors: Vec::new(),
-            inline_edit: None,
-            history: edit::EditHistory::default(),
-            self_writes: HashMap::new(),
-            toast: None,
-            toast_seq: Cell::new(0),
-            drag_overlay: None,
             timers_synced: Instant::now(),
         };
         state.active_page = page_index.min(state.pages.len().saturating_sub(1));
@@ -380,7 +347,6 @@ impl ViewerState {
                         .iter()
                         .filter_map(|id| Some(self.scene.node(*id)?.source()?.loc.clone()))
                         .collect();
-                    self.reconcile_inline_edit();
                     self.refresh_diagnostics();
                     self.assets.borrow_mut().clear();
                 }
@@ -411,7 +377,6 @@ impl ViewerState {
                     self.active_page = index;
                     self.error = None;
                     self.selection.clear();
-                    self.clear_inline_edit();
                     self.refresh_diagnostics();
                     self.assets.borrow_mut().clear();
                 }
@@ -483,8 +448,8 @@ impl ViewerState {
         let before = self.engine.scene().revision();
         let result = self.engine.advance_time(elapsed.as_secs_f64() * 1000.0);
         let changed = self.engine.scene().revision() != before;
-        if changed && self.refresh_scene_and_layout() {
-            self.reconcile_inline_edit();
+        if changed {
+            self.refresh_scene_and_layout();
         }
         match result {
             Ok(()) => changed,
@@ -634,8 +599,7 @@ pub fn view(s: &ViewerState, cx: &mut Cx<ViewerState>) -> El {
     s.camera.set_viewport([window_w, window_h]);
     let tokens = s.theme.tokens();
 
-    let mut world_children = render_world(s, &s.scene);
-    world_children.extend(edit::render_world_overlays(s, tokens));
+    let world_children = render_world(s, &s.scene);
 
     let world = el()
         .key("world")
@@ -689,11 +653,6 @@ pub fn view(s: &ViewerState, cx: &mut Cx<ViewerState>) -> El {
         .on_key_up(canvas_key_up)
         .child(viewport)
         .child(build_hud(s, tokens));
-
-    root = root.child(edit::render_toast_timer(s));
-    if let Some(toast) = edit::render_toast(s, tokens) {
-        root = root.child(toast);
-    }
 
     if let Some(error) = &s.error {
         let red = tokens.palette.red;
@@ -802,83 +761,7 @@ fn build_hud(s: &ViewerState, tokens: &'static ThemeTokens) -> El {
     )
     .label("Toggle theme")
     .on_press(|s: &mut ViewerState, tx: &mut Tx| s.toggle_theme(tx));
-    hud = hud.child(theme_button);
-
-    let box_button = hud_button("toolbar-box".to_owned(), "Box".to_owned(), false, tokens)
-        .label("Box")
-        .on_press(|s: &mut ViewerState, tx: &mut Tx| {
-            s.insert_toolbar_node(solidraw_core::ElementKind::Box, tx);
-        });
-    hud = hud.child(box_button);
-
-    let arrow_button = hud_button(
-        "toolbar-arrow".to_owned(),
-        "Arrow".to_owned(),
-        false,
-        tokens,
-    )
-    .label("Arrow")
-    .on_press(|s: &mut ViewerState, tx: &mut Tx| {
-        s.insert_toolbar_node(solidraw_core::ElementKind::Arrow, tx);
-    });
-    hud = hud.child(arrow_button);
-
-    let note_button = hud_button("toolbar-note".to_owned(), "Note".to_owned(), false, tokens)
-        .label("Note")
-        .on_press(|s: &mut ViewerState, tx: &mut Tx| {
-            s.insert_toolbar_node(solidraw_core::ElementKind::Note, tx);
-        });
-    hud = hud.child(note_button);
-
-    let frame_button = hud_button(
-        "toolbar-frame".to_owned(),
-        "Frame".to_owned(),
-        false,
-        tokens,
-    )
-    .label("Frame")
-    .on_press(|s: &mut ViewerState, tx: &mut Tx| {
-        s.insert_toolbar_node(solidraw_core::ElementKind::Frame, tx);
-    });
-    hud = hud.child(frame_button);
-
-    let reset_button = hud_button(
-        "reset-offset".to_owned(),
-        "Reset offset".to_owned(),
-        false,
-        tokens,
-    )
-    .label("Reset offset")
-    .on_press(|s: &mut ViewerState, tx: &mut Tx| {
-        s.reset_selected_offsets(tx);
-    });
-    hud = hud.child(reset_button);
-
-    let undo_button = hud_button("undo".to_owned(), "Undo".to_owned(), false, tokens)
-        .label("Undo")
-        .on_press(|s: &mut ViewerState, tx: &mut Tx| {
-            s.undo_with_tx(tx);
-        });
-    hud = hud.child(undo_button);
-
-    let redo_button = hud_button("redo".to_owned(), "Redo".to_owned(), false, tokens)
-        .label("Redo")
-        .on_press(|s: &mut ViewerState, tx: &mut Tx| {
-            s.redo_with_tx(tx);
-        });
-    hud = hud.child(redo_button);
-
-    let delete_button = hud_button(
-        "toolbar-delete".to_owned(),
-        "Delete".to_owned(),
-        false,
-        tokens,
-    )
-    .label("Delete")
-    .on_press(|s: &mut ViewerState, tx: &mut Tx| {
-        s.delete_selected(tx);
-    });
-    hud.child(delete_button)
+    hud.child(theme_button)
 }
 
 fn canvas_wheel(s: &mut ViewerState, event: WheelEvent, tx: &mut Tx) -> bool {
@@ -894,43 +777,9 @@ fn is_space(event: &KeyEvent) -> bool {
 }
 
 fn canvas_key(s: &mut ViewerState, event: &KeyEvent, tx: &mut Tx) -> bool {
-    if s.inline_edit.is_some() {
-        return false;
-    }
     if is_space(event) {
         s.space_down = true;
         return true;
-    }
-    let cmd = event.mods.cmd || event.mods.ctrl || event.mods.logo;
-    let is_z = matches!(
-        &event.key,
-        Key::Command('z') | Key::Command('Z') | Key::Command('\u{1A}')
-    ) || matches!(&event.key, Key::Text(text) if cmd && text.eq_ignore_ascii_case("z"));
-    if is_z && (cmd || matches!(&event.key, Key::Command(_))) {
-        if event.mods.shift {
-            s.redo_with_tx(tx);
-        } else {
-            s.undo_with_tx(tx);
-        }
-        return true;
-    }
-    let is_y = matches!(&event.key, Key::Command('y') | Key::Command('Y'))
-        || matches!(&event.key, Key::Text(text) if cmd && text.eq_ignore_ascii_case("y"));
-    if is_y && (cmd || matches!(&event.key, Key::Command(_))) {
-        s.redo_with_tx(tx);
-        return true;
-    }
-    let is_r = matches!(&event.key, Key::Command('r') | Key::Command('R'))
-        || matches!(&event.key, Key::Text(text) if (cmd || event.mods.alt) && text.eq_ignore_ascii_case("r"));
-    if is_r && !s.selection.is_empty() && s.reset_selected_offsets(tx) {
-        return true;
-    }
-    if matches!(&event.key, Key::Delete | Key::Backspace) {
-        if !s.selection.is_empty() {
-            s.delete_selected(tx);
-            return true;
-        }
-        return false;
     }
     let plain = !event.mods.alt && !event.mods.ctrl && !event.mods.logo && !event.mods.cmd;
     if plain {
@@ -947,11 +796,6 @@ fn canvas_key(s: &mut ViewerState, event: &KeyEvent, tx: &mut Tx) -> bool {
                 "-" | "_" => {
                     s.camera.zoom_by(1.0 / ZOOM_KEY_STEP, tx);
                     return true;
-                }
-                "r" | "R" => {
-                    if s.reset_selected_offsets(tx) {
-                        return true;
-                    }
                 }
                 _ => {}
             },
@@ -1034,47 +878,7 @@ fn canvas_drag(s: &mut ViewerState, drag: &mut Drag, tx: &mut Tx) {
             if button != PointerButton::Primary {
                 return;
             }
-            if let Some(editor) = &s.inline_edit {
-                let rect = s.inline_edit_rect(editor.node);
-                let world = s.camera.point_at_screen(at);
-                if rect.contains(world) {
-                    return;
-                }
-                s.commit_inline_edit(tx);
-                return;
-            }
-            if let Some(handle) = s.hit_edit_handle(at) {
-                match handle {
-                    edit::EditHandle::Resize { node, dir } => {
-                        s.select_target(node, false);
-                        if let Some(state) = s.begin_resize(node, dir, at) {
-                            s.interaction = Interaction::Resize(state);
-                        }
-                        tx.instant();
-                    }
-                    edit::EditHandle::Gap {
-                        container,
-                        index,
-                        horizontal,
-                    } => {
-                        s.select_target(container, false);
-                        if let Some(state) = s.begin_gap(container, index, horizontal, at) {
-                            s.interaction = Interaction::Gap(state);
-                        }
-                        tx.instant();
-                    }
-                    edit::EditHandle::Arrow { arrow, which } => {
-                        s.select_target(arrow, false);
-                        if let Some(state) = s.begin_arrow_drag(arrow, which, at) {
-                            s.interaction = Interaction::Arrow(state);
-                        }
-                        tx.instant();
-                    }
-                }
-                return;
-            }
             if let Some(target) = s.hit_test_screen(at) {
-                let kind = s.scene.node(target).map(|node| node.kind());
                 if s.select_target(target, mods.shift) {
                     tx.instant();
                 }
@@ -1082,16 +886,10 @@ fn canvas_drag(s: &mut ViewerState, drag: &mut Drag, tx: &mut Tx) {
                 if changed {
                     tx.instant();
                 }
-                let edit = if kind == Some(solidraw_core::ElementKind::Arrow) {
-                    None
-                } else {
-                    s.begin_node_drag(target, at, mods)
-                };
                 s.interaction = Interaction::Node {
                     target,
                     start: at,
                     moved: false,
-                    edit,
                 };
             } else {
                 let world = s.camera.point_at_screen(at);
@@ -1125,11 +923,10 @@ fn canvas_drag(s: &mut ViewerState, drag: &mut Drag, tx: &mut Tx) {
                     target,
                     start,
                     moved,
-                    edit,
                 } => {
                     let target = *target;
                     let started =
-                        !*moved && (at[0] - start[0]).hypot(at[1] - start[1]) > edit::DRAG_SLOP_PX;
+                        !*moved && (at[0] - start[0]).hypot(at[1] - start[1]) > DRAG_SLOP_PX;
                     if started {
                         *moved = true;
                         if s.dispatch_if_handled(target, "dragstart", *start, 0, 1, mods) {
@@ -1141,28 +938,6 @@ fn canvas_drag(s: &mut ViewerState, drag: &mut Drag, tx: &mut Tx) {
                         tx.instant();
                     }
                     if *moved && s.dispatch_if_handled(target, "drag", at, 0, 1, mods) {
-                        tx.instant();
-                    }
-                    let live_mods = tx.mods();
-                    if let Some(edit_state) = edit {
-                        edit_state.update_live_mods(live_mods);
-                        if s.update_node_drag(edit_state, at) {
-                            tx.instant();
-                        }
-                    }
-                }
-                Interaction::Resize(state) => {
-                    if s.update_resize(state, at) {
-                        tx.instant();
-                    }
-                }
-                Interaction::Gap(state) => {
-                    if s.update_gap(state, at) {
-                        tx.instant();
-                    }
-                }
-                Interaction::Arrow(state) => {
-                    if s.update_arrow_drag(state, at) {
                         tx.instant();
                     }
                 }
@@ -1201,12 +976,7 @@ fn canvas_drag(s: &mut ViewerState, drag: &mut Drag, tx: &mut Tx) {
                         s.fit_view(tx);
                     }
                 }
-                Interaction::Node {
-                    target,
-                    moved,
-                    edit,
-                    ..
-                } => {
+                Interaction::Node { target, moved, .. } => {
                     let released = if drag.cancelled() {
                         "pointercancel"
                     } else {
@@ -1224,45 +994,11 @@ fn canvas_drag(s: &mut ViewerState, drag: &mut Drag, tx: &mut Tx) {
                         if changed {
                             tx.instant();
                         }
-                        if drag.clicks == 2 && s.handles_event(target, "dblclick") {
-                            if s.dispatch_node_event(target, "dblclick", at, 0, 0, mods) {
-                                tx.instant();
-                            }
-                        } else if drag.clicks >= 2 {
-                            s.open_inline_edit(target, tx);
+                        if drag.clicks == 2
+                            && s.dispatch_if_handled(target, "dblclick", at, 0, 0, mods)
+                        {
+                            tx.instant();
                         }
-                    }
-                    if drag.cancelled() {
-                        if edit.is_some() {
-                            s.cancel_preview(tx);
-                        }
-                    } else if moved {
-                        if let Some(edit_state) = edit {
-                            s.finish_node_drag(edit_state, tx);
-                        }
-                    } else {
-                        s.drag_overlay = None;
-                    }
-                }
-                Interaction::Resize(state) => {
-                    if drag.cancelled() {
-                        s.cancel_preview(tx);
-                    } else {
-                        s.finish_resize(state, tx);
-                    }
-                }
-                Interaction::Gap(state) => {
-                    if drag.cancelled() {
-                        s.cancel_preview(tx);
-                    } else {
-                        s.finish_gap(state, tx);
-                    }
-                }
-                Interaction::Arrow(state) => {
-                    if drag.cancelled() {
-                        s.cancel_preview(tx);
-                    } else {
-                        s.finish_arrow_drag(state, tx);
                     }
                 }
                 Interaction::Marquee {
@@ -1496,37 +1232,33 @@ export default function Scene() {
     }
 
     #[test]
-    fn self_written_patch_echo_does_not_trigger_a_second_reload() {
-        let project = TempProject::new("echo");
+    fn timers_fire_while_a_gesture_is_in_progress() {
+        let project = TempProject::new("timers-gesture");
         let entry = project.write(
             "scene.tsx",
-            "export default function Scene() { return <row id=\"r\" gap={8}><box id=\"a\" w={80} h={40} /></row>; }\n",
+            r#"
+import { createSignal } from "solid-js";
+export default function Scene() {
+  const [done, setDone] = createSignal("no");
+  return <box id="b" w={80} h={40} onClick={() => setTimeout(() => setDone("yes"), 20)}>{done()}</box>;
+}
+"#,
         );
         let mut state = ViewerState::from_path(&entry, None).expect("viewer state");
-        let waker: Waker = Arc::new(|| {});
-        setup(&mut state, waker);
-        let loc = {
-            let scene = state.scene();
-            let id = scene.node_by_id("a").expect("box a");
-            scene.node(id).unwrap().source().unwrap().loc.clone()
+        let node = state.node_by_public_id("b").unwrap();
+        state.interaction = Interaction::Node {
+            target: node,
+            start: [0.0, 0.0],
+            moved: false,
         };
-        assert!(
-            state.apply_patch_ops(vec![solidraw_tsx::PatchOp::SetLiteralProp {
-                target: loc,
-                name: "dx".to_owned(),
-                value: solidraw_tsx::PropPatchValue::Number(12.0),
-            }])
-        );
+        state.dispatch_node_event(node, "click", [0.0, 0.0], 0, 0, rune::Mods::NONE);
         thread::sleep(Duration::from_millis(80));
-        for _ in 0..20 {
-            thread::sleep(Duration::from_millis(10));
-            let mut tx = Tx::default();
-            assert!(
-                !poll(&mut state, 0.0, &mut tx),
-                "self-written patch must be suppressed, not reloaded again"
-            );
-        }
-        let source = fs::read_to_string(&entry).unwrap();
-        assert!(source.contains("dx={12}"), "patch should persist: {source}");
+        assert!(poll(&mut state, 0.0, &mut Tx::default()));
+        let text = {
+            let scene = state.scene();
+            let node = scene.node_by_id("b").expect("box b");
+            scene.text_content(node)
+        };
+        assert_eq!(text, "yes");
     }
 }
