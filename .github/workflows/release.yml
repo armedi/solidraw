@@ -74,16 +74,22 @@ jobs:
           cp "$bin" "$stage/"
           cp LICENSE "$stage/"
           if [ "${{ runner.os }}" = "Windows" ]; then
-            (cd dist && 7z a "solidraw-${version}-${{ matrix.target }}.zip" "solidraw-${version}-${{ matrix.target }}")
+            archive="solidraw-${version}-${{ matrix.target }}.zip"
+            (cd dist && 7z a "$archive" "solidraw-${version}-${{ matrix.target }}")
           else
-            tar -C dist -czf "dist/solidraw-${version}-${{ matrix.target }}.tar.gz" "solidraw-${version}-${{ matrix.target }}"
+            archive="solidraw-${version}-${{ matrix.target }}.tar.gz"
+            tar -C dist -czf "dist/$archive" "solidraw-${version}-${{ matrix.target }}"
           fi
-          (cd dist && sha256sum "solidraw-${version}-${{ matrix.target }}"* > "solidraw-${version}-${{ matrix.target }}.sha256")
+          (cd dist && sha256sum "$archive" > "solidraw-${version}-${{ matrix.target }}.sha256")
       - name: Upload release artifact
         uses: actions/upload-artifact@v4
         with:
           name: solidraw-${{ matrix.target }}
-          path: dist/solidraw-${{ matrix.target }}*
+          path: |
+            dist/solidraw-*-${{ matrix.target }}.tar.gz
+            dist/solidraw-*-${{ matrix.target }}.zip
+            dist/solidraw-*-${{ matrix.target }}.sha256
+          if-no-files-found: error
 
   release:
     name: Attach archives to GitHub release
