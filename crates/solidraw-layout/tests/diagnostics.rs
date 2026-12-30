@@ -256,3 +256,25 @@ fn siblings_in_a_rotated_parent_are_compared_with_each_other() {
         [entry(DiagnosticCode::OverlappingNodes, "b", Some("a"))]
     );
 }
+
+#[test]
+fn a_rotated_circle_is_as_large_as_it_is_drawn() {
+    use DiagnosticCode::{FrameOverflow, OverlappingNodes};
+    let framed = |shape: &str| {
+        json!([["frame", {"id": "f", "w": 100, "h": 100, "pad": 2},
+            ["box", {"id": "c", "shape": shape, "w": 96, "h": 96, "rotation": 45}]]])
+    };
+    assert_eq!(found(framed("ellipse")), []);
+    assert_eq!(
+        found(framed("rect")),
+        [entry(FrameOverflow, "c", Some("f"))]
+    );
+    // The corners of the turned square would reach 20px past the circle.
+    let beside = |x: i32| {
+        json!([["canvas", {},
+            ["box", {"id": "c", "shape": "ellipse", "x": 0, "y": 0, "w": 100, "h": 100, "rotation": 45}],
+            ["box", {"id": "b", "x": x, "y": 40, "w": 40, "h": 20}]]])
+    };
+    assert_eq!(found(beside(105)), []);
+    assert_eq!(found(beside(90)), [entry(OverlappingNodes, "b", Some("c"))]);
+}

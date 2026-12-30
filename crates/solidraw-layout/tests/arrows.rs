@@ -489,3 +489,39 @@ fn a_note_in_a_rotated_parent_picks_a_side_that_is_free_as_drawn() {
         );
     }
 }
+
+#[test]
+fn a_rotated_note_is_placed_by_the_room_it_takes_as_drawn() {
+    let note = |props: Value, others: Vec<Value>| {
+        let mut all = json!({"id": "n", "anchor": "t", "w": 160, "h": 40, "rotation": 90});
+        all.as_object_mut()
+            .unwrap()
+            .extend(props.as_object().unwrap().clone());
+        let mut children = vec![
+            json!(["box", {"id": "t", "x": 400, "y": 400, "w": 80, "h": 40}]),
+            json!(["note", all, "Hi"]),
+        ];
+        children.extend(others);
+        let scene = canvas(children);
+        let turn = Turn::of(&scene.graph, &scene.result, scene.id("n"));
+        (turn.bounds(scene.rect("n")), scene)
+    };
+    // Drawn 40 wide and 160 high, with the usual gap on each side.
+    let upright = canvas(vec![
+        node("t", 400.0, 400.0),
+        json!(["note", {"id": "n", "anchor": "t", "side": "right"}, "Hi"]),
+    ]);
+    let gap = upright.rect("n").x - upright.rect("t").right();
+    let (right, scene) = note(json!({"side": "right"}), vec![]);
+    assert!((right.x - scene.rect("t").right() - gap).abs() < 1e-6);
+    let (below, scene) = note(json!({"side": "bottom"}), vec![]);
+    assert!((below.y - scene.rect("t").bottom() - gap).abs() < 1e-6);
+
+    // Above the upright note on the right, but in the way of the turned one.
+    let (picked, scene) = note(
+        json!({}),
+        vec![json!(["box", {"id": "o", "x": 485, "y": 345, "w": 80, "h": 30}])],
+    );
+    assert!(!picked.intersects(&scene.rect("o")), "{picked:?} covers it");
+    assert!(!picked.intersects(&scene.rect("t")));
+}

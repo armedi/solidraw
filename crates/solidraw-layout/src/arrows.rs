@@ -554,7 +554,7 @@ fn outline_inset(
 }
 
 /// Drawn outline of a box in its own coordinates, as a closed polygon.
-fn outline(layout: &ComputedLayout) -> Vec<Point> {
+pub(crate) fn outline(layout: &ComputedLayout) -> Vec<Point> {
     let rect = layout.rect;
     let center = rect.center();
     let arc = |center: Point, rx: f64, ry: f64, from: f64, to: f64, steps: u32| {

@@ -63,10 +63,18 @@ pub(crate) fn compute_viewport(
     };
 
     let base = match selection {
-        Some(id) if lone_frame => layout
-            .get(id)
-            .map(|entry| entry.rect)
-            .ok_or_else(|| ExportError::NoGeometry(format!("frame {id}")))?,
+        Some(id) if lone_frame => {
+            let rect = layout
+                .get(id)
+                .map(|entry| entry.rect)
+                .ok_or_else(|| ExportError::NoGeometry(format!("frame {id}")))?;
+            let angle = graph
+                .node(id)
+                .and_then(|node| node.prop(&PropName::Rotation))
+                .and_then(PropValue::as_degrees)
+                .unwrap_or(0.0);
+            rotated_rect_bounds(rect, rect.center(), angle)
+        }
         Some(id) => bounds_of_node(graph, layout, id)
             .ok_or_else(|| ExportError::NoGeometry(format!("element {id}")))?,
         None => root_bounds(graph, layout).unwrap_or(layout.bounds),

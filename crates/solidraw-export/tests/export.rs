@@ -840,3 +840,23 @@ fn text_background_and_border_are_exported() {
     // Only the page background is a rectangle for undecorated text.
     assert_eq!(svg("plain").matches("<rect").count(), 1);
 }
+
+#[test]
+fn a_selected_rotated_frame_is_exported_whole() {
+    let graph = build(&json!([["canvas", {},
+        ["frame", {"id": "f", "x": 20, "y": 200, "w": 300, "h": 40, "rotation": 90}]]]));
+    let solved = layout(&graph);
+    let options = ExportOptions {
+        element_id: Some("f".to_owned()),
+        scale: 1.0,
+        ..ExportOptions::default()
+    };
+    let png = export_png(&graph, &solved, &options).unwrap();
+    // Turning may leave a sliver of rounding, which a pixel is added for.
+    assert!(
+        (40..=41).contains(&png.width) && (300..=301).contains(&png.height),
+        "{}x{}",
+        png.width,
+        png.height
+    );
+}

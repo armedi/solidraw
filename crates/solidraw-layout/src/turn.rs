@@ -41,7 +41,8 @@ impl Turn {
         turn
     }
 
-    fn at(graph: &SceneGraph, id: NodeId, center: Option<Point>) -> Self {
+    /// The turn `id` adds to its content when its center is at `center`.
+    pub(crate) fn at(graph: &SceneGraph, id: NodeId, center: Option<Point>) -> Self {
         let degrees = graph
             .node(id)
             .and_then(|node| node.prop(&PropName::Rotation))

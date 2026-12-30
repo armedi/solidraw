@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use serde::{Deserialize, Serialize};
 use solidraw_core::{ElementKind, NodeId, PropName, PropValue, Rect, SceneGraph, SourceLoc};
 
+use crate::arrows::outline;
 use crate::references::{References, ancestors_or_self, common_ancestor};
 use crate::result::LayoutResult;
 use crate::style::has_explicit_size;
@@ -155,18 +156,28 @@ impl Check<'_> {
 
     /// Upright bounds of an element as drawn.
     fn drawn(&self, id: NodeId) -> Option<Rect> {
-        self.rect(id).map(|rect| self.turn(id).bounds(rect))
+        self.extents(id, self.turn(id))
     }
 
-    /// Bounds of `rect`, laid out in `id`, as seen from inside `viewer`.
-    fn seen_from(&self, viewer: NodeId, id: NodeId, rect: Rect) -> Rect {
-        self.turn(id).relative_to(self.turn(viewer)).bounds(rect)
+    /// Upright bounds of an element moved by `turn`. A turned circle takes less
+    /// room than its turned box.
+    fn extents(&self, id: NodeId, turn: Turn) -> Option<Rect> {
+        let layout = self.layout.get(id)?;
+        if turn.is_none() {
+            return Some(layout.rect);
+        }
+        Rect::from_points(outline(layout).into_iter().map(|point| turn.point(point)))
+    }
+
+    /// Bounds of an element as seen from inside `viewer`.
+    fn seen_from(&self, viewer: NodeId, id: NodeId) -> Option<Rect> {
+        self.extents(id, self.turn(id).relative_to(self.turn(viewer)))
     }
 
     /// Whether `inner` is drawn within `outer`.
     fn covers(&self, outer: NodeId, inner: NodeId) -> bool {
-        match (self.rect(outer), self.rect(inner)) {
-            (Some(rect), Some(content)) => contains(&rect, &self.seen_from(outer, inner, content)),
+        match (self.rect(outer), self.seen_from(outer, inner)) {
+            (Some(rect), Some(content)) => contains(&rect, &content),
             _ => false,
         }
     }
@@ -300,11 +311,17 @@ impl Check<'_> {
                     continue;
                 }
                 // The bounds of a slanted element reach past what is drawn.
-                let (a_turn, b_turn) = (turns[a], turns[b]);
-                if !(a_turn.is_none() && b_turn.is_none())
-                    && let (Some(a), Some(b)) = (self.rect(*a), self.rect(*b))
-                    && !b_turn.relative_to(a_turn).meets(b, a.inflate(-TOLERANCE))
-                {
+                let apart = |viewer: NodeId, other: NodeId| {
+                    let seen = self.extents(other, turns[&other].relative_to(turns[&viewer]));
+                    match (self.rect(viewer), seen) {
+                        (Some(rect), Some(seen)) => {
+                            let shared = intersection(&rect, &seen);
+                            shared.w <= TOLERANCE || shared.h <= TOLERANCE
+                        }
+                        _ => true,
+                    }
+                };
+                if !(turns[a].is_none() && turns[b].is_none()) && (apart(*a, *b) || apart(*b, *a)) {
                     continue;
                 }
                 let (first, second) = if rank[a] < rank[b] {
@@ -387,8 +404,12 @@ impl Check<'_> {
                 )
             });
             let overflowed = holder.filter(|holder| {
-                self.rect(*holder)
-                    .is_some_and(|rect| !contains(&rect, &self.seen_from(*holder, *id, text)))
+                self.rect(*holder).is_some_and(|rect| {
+                    !contains(
+                        &rect,
+                        &self.turn(*id).relative_to(self.turn(*holder)).bounds(text),
+                    )
+                })
             });
             let message = match overflowed {
                 _ if layout.clipped_text => format!("text does not fit in {}", self.name(*id)),
@@ -428,11 +449,13 @@ impl Check<'_> {
                 let Some(child) = self.graph.node(id) else {
                     continue;
                 };
-                let Some(rect) = self.rect(id) else { continue };
+                let Some(seen) = self.seen_from(*frame, id) else {
+                    continue;
+                };
                 if child.kind() == ElementKind::TextNode {
                     continue;
                 }
-                if !contains(&bounds, &self.seen_from(*frame, id, rect)) {
+                if !contains(&bounds, &seen) {
                     let message = format!("{} extends past {}", self.name(id), self.name(*frame));
                     self.report(
                         DiagnosticCode::FrameOverflow,

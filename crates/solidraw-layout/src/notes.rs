@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use solidraw_core::{NodeId, PropName, PropValue, Rect, SceneGraph, Side};
+use solidraw_core::{NodeId, Point, PropName, PropValue, Rect, SceneGraph, Side};
 
 use crate::arrows::solved_layout;
 use crate::references::ancestors_or_self;
@@ -31,7 +31,11 @@ pub(crate) fn place_note(
     };
     let target_rect = Turn::seen_from(graph, nodes, target, note).bounds(layout.rect);
     let around: Vec<NodeId> = ancestors_or_self(graph, target).collect();
+    // The room the note takes as drawn, when it has a rotation of its own.
+    let drawn =
+        Turn::at(graph, note, Some(Point::default())).bounds(Rect::new(-w / 2.0, -h / 2.0, w, h));
     let beside = |side: Side| {
+        let (w, h) = (drawn.w, drawn.h);
         let base = attached
             .get(&(target, side))
             .map_or(target_rect, |taken| taken.union(&target_rect));
@@ -43,6 +47,10 @@ pub(crate) fn place_note(
             Side::Right | Side::Center => (base.right() + NOTE_ANCHOR_MARGIN, center.y - h / 2.0),
         };
         Rect::new(x, y, w, h)
+    };
+    let upright = |drawn: Rect| {
+        let center = drawn.center();
+        Rect::new(center.x - w / 2.0, center.y - h / 2.0, w, h)
     };
     let authored = graph
         .node(note)
@@ -60,8 +68,11 @@ pub(crate) fn place_note(
         PREFERENCE
             .into_iter()
             .find(|side| {
-                let rect = beside(*side);
-                !others.iter().any(|(turn, other)| turn.meets(*other, rect))
+                let rect = upright(beside(*side));
+                let own = Turn::at(graph, note, Some(rect.center()));
+                !others
+                    .iter()
+                    .any(|(turn, other)| turn.relative_to(own).meets(*other, rect))
             })
             .unwrap_or(PREFERENCE[0])
     });
@@ -70,5 +81,5 @@ pub(crate) fn place_note(
         .entry((target, side))
         .and_modify(|taken| *taken = taken.union(&rect))
         .or_insert(rect);
-    rect
+    upright(rect)
 }
