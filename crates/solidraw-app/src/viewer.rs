@@ -2,6 +2,7 @@
 
 mod camera;
 mod hit;
+mod reference;
 mod render;
 mod turn;
 mod watch;
@@ -9,21 +10,23 @@ mod watch;
 use std::{
     cell::RefCell,
     collections::{BTreeSet, HashMap},
-    path::Path,
+    path::{Path, PathBuf},
     time::{Duration, Instant},
 };
 
 use rune::{
-    AppSpec, Color, Cursor, Cx, Drag, El, Key, KeyEvent, MagnifyEvent, Phase, PointerButton,
-    PointerEvent, TextStyle, Tx, WakeKey, Waker, WheelEvent, col, el, row, text,
+    AppSpec, Color, Cursor, Cx, Drag, El, ImageFilter, Key, KeyEvent, MagnifyEvent, Phase, Pixels,
+    PointerButton, PointerEvent, TextStyle, Tx, WakeKey, Waker, WheelEvent, col, el, row, text,
 };
 use solidraw_core::{
-    ElementKind, NodeId, Point, PropName, PropValue, Rect, SceneGraph, SourceLoc, Theme,
+    ElementKind, Node, NodeId, Point, PropName, PropValue, Rect, SceneGraph, SourceLoc, Theme,
     ThemeTokens,
 };
 use solidraw_export::MermaidPart;
 use solidraw_js::{EventPayload, JsError, QuickJsEngine};
-use solidraw_layout::{LayoutEngine, LayoutResult, Turn};
+use solidraw_layout::{
+    DiagnosticCode, LayoutDiagnostic, LayoutEngine, LayoutResult, Severity, Turn, diagnose,
+};
 
 use crate::{
     cli::OpenArgs,
@@ -34,6 +37,7 @@ use crate::{
 use camera::FIT_PADDING;
 pub use camera::ViewerCamera;
 use hit::{ARROW_HIT_TOLERANCE_PX, hit_test_world, marquee_hit};
+use reference::{SelectedPart, TargetRef};
 use render::{AssetCache, MermaidCache, arrow_tolerance_world, render_world};
 use turn::drawn_bounds;
 use watch::{FileWatch, discover_watched_files};
@@ -41,7 +45,10 @@ use watch::{FileWatch, discover_watched_files};
 const DEFAULT_VIEWPORT: [f32; 2] = [1280.0, 800.0];
 const ZOOM_KEY_STEP: f32 = std::f32::consts::SQRT_2;
 const TIMER_WAKE: WakeKey = WakeKey::new(1);
+const TOAST_WAKE: WakeKey = WakeKey::new(2);
+const TOAST_DURATION: Duration = Duration::from_millis(2200);
 const DRAG_SLOP_PX: f32 = 3.0;
+const GRID_TARGET_PX: f32 = 32.0;
 
 /// Viewer state driven by Rune's view/input loop.
 pub struct ViewerState {
@@ -53,17 +60,28 @@ pub struct ViewerState {
     layout: LayoutResult,
     theme: Theme,
     camera: ViewerCamera,
+    selection_nodes: BTreeSet<NodeId>,
     selection: BTreeSet<SourceLoc>,
+    selected_parts: Vec<SelectedPart>,
+    inspect: bool,
     marquee: Option<Marquee>,
     error: Option<String>,
+    sticky_error: bool,
     assets: AssetCache,
     mermaid: RefCell<MermaidCache>,
+    grid_tiles: RefCell<HashMap<u32, Pixels>>,
+    diagnostics: Vec<LayoutDiagnostic>,
     watch: Option<FileWatch>,
     interaction: Interaction,
     space_down: bool,
     hovered: Option<NodeId>,
+    hover_target: Option<TargetRef>,
     /// Where the pointer last was over the canvas.
     hover_at: [f32; 2],
+    context_menu: Option<ContextMenu>,
+    toast: Option<Toast>,
+    project_root: Option<PathBuf>,
+    single_file: bool,
     console_logs: Vec<String>,
     reported_errors: Vec<String>,
     /// When the scene's timer clock was last brought up to real time.
@@ -75,6 +93,24 @@ struct Marquee {
     current_world: Point,
 }
 
+#[derive(Clone, Debug)]
+struct ContextMenu {
+    at: [f32; 2],
+    target: TargetRef,
+}
+
+#[derive(Clone, Debug)]
+struct Toast {
+    message: String,
+    expires_at: Instant,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+struct NodeDispatch {
+    changed: bool,
+    default_prevented: bool,
+}
+
 #[derive(Default)]
 enum Interaction {
     #[default]
@@ -83,11 +119,13 @@ enum Interaction {
         before: [f32; 2],
         last: [f32; 2],
         moved: bool,
+        live_only: bool,
     },
     Node {
         target: NodeId,
         start: [f32; 2],
         moved: bool,
+        silent: bool,
     },
     Marquee {
         start: [f32; 2],
@@ -129,7 +167,21 @@ fn setup(s: &mut ViewerState, waker: Waker) {
 fn poll(s: &mut ViewerState, _time: f64, tx: &mut Tx) -> bool {
     let reloaded = poll_files(s, tx);
     let ticked = poll_timers(s, tx);
-    reloaded || ticked
+    let toasted = poll_toast(s, tx);
+    reloaded || ticked || toasted
+}
+
+fn poll_toast(s: &mut ViewerState, tx: &mut Tx) -> bool {
+    let expired = s
+        .toast
+        .as_ref()
+        .is_some_and(|toast| Instant::now() >= toast.expires_at);
+    if expired {
+        s.toast = None;
+        tx.cancel_wake(TOAST_WAKE);
+        tx.instant();
+    }
+    expired
 }
 
 /// Run scene timers that are due in real time and wake again for the next one.
@@ -175,6 +227,8 @@ fn poll_files(s: &mut ViewerState, tx: &mut Tx) -> bool {
 
 impl ViewerState {
     fn from_target(target: Target, page_index: usize) -> Self {
+        let project_root = target.root().map(Path::to_path_buf);
+        let single_file = matches!(&target, Target::File { .. });
         let pages = target.pages().to_vec();
         let engine = match &target {
             Target::Project { root, .. } => QuickJsEngine::with_project_root(root),
@@ -189,16 +243,27 @@ impl ViewerState {
             layout: LayoutResult::default(),
             theme: Theme::Light,
             camera: ViewerCamera::new(DEFAULT_VIEWPORT),
+            selection_nodes: BTreeSet::new(),
             selection: BTreeSet::new(),
+            selected_parts: Vec::new(),
+            inspect: false,
             marquee: None,
             error: None,
+            sticky_error: false,
             assets: RefCell::new(HashMap::new()),
             mermaid: RefCell::new(MermaidCache::new()),
+            grid_tiles: RefCell::new(HashMap::new()),
+            diagnostics: Vec::new(),
             watch: None,
             interaction: Interaction::Idle,
             space_down: false,
             hovered: None,
+            hover_target: None,
             hover_at: [0.0, 0.0],
+            context_menu: None,
+            toast: None,
+            project_root,
+            single_file,
             console_logs: Vec::new(),
             reported_errors: Vec::new(),
             timers_synced: Instant::now(),
@@ -230,16 +295,20 @@ impl ViewerState {
                 self.timers_synced = Instant::now();
                 if self.refresh_scene_and_layout() {
                     self.error = None;
+                    self.sticky_error = false;
                     self.refresh_diagnostics();
                     self.assets.borrow_mut().clear();
                     self.mermaid.borrow_mut().clear();
                     let mut tx = Tx::default();
                     self.camera
                         .fit_rect(drawn_bounds(&self.scene, &self.layout), &mut tx);
+                } else {
+                    self.sticky_error = true;
                 }
             }
             Err(error) => {
                 self.error = Some(format_js_error(error));
+                self.sticky_error = true;
             }
         }
     }
@@ -257,6 +326,30 @@ impl ViewerState {
                 self.scene = scene;
                 self.layout = layout;
                 self.mermaid.borrow_mut().prune(&self.scene);
+                self.diagnostics = diagnose(&self.scene, &self.layout)
+                    .iter()
+                    .cloned()
+                    .collect();
+                self.selection_nodes
+                    .retain(|id| self.scene.node(*id).is_some());
+                let live_parts: Vec<bool> = self
+                    .selected_parts
+                    .iter()
+                    .map(|selected| {
+                        self.scene
+                            .node(selected.node)
+                            .is_some_and(|node| node.kind() == ElementKind::Mermaid)
+                            && self.mermaid_parts(selected.node).is_some_and(|parts| {
+                                parts.iter().any(|part| {
+                                    part.kind == selected.part.kind && part.id == selected.part.id
+                                })
+                            })
+                    })
+                    .collect();
+                let mut live_parts = live_parts.into_iter();
+                self.selected_parts
+                    .retain(|_| live_parts.next().unwrap_or(false));
+                self.sync_selection_locs();
                 true
             }
             Err(error) => {
@@ -425,21 +518,19 @@ impl ViewerState {
         let Some(page) = self.pages.get(self.active_page).cloned() else {
             return false;
         };
-        // Reloading keeps node ids but moves source spans, which the selection is made of.
-        let selected = self.selected_node_ids();
+        self.context_menu = None;
         let result = self.engine.reload_scene(&page.entry);
         match result {
             Ok(_ops) => {
                 self.timers_synced = Instant::now();
                 if self.refresh_scene_and_layout() {
                     self.error = None;
-                    self.selection = selected
-                        .iter()
-                        .filter_map(|id| Some(self.scene.node(*id)?.source()?.loc.clone()))
-                        .collect();
+                    self.sticky_error = false;
                     self.refresh_diagnostics();
                     self.assets.borrow_mut().clear();
                     self.mermaid.borrow_mut().clear();
+                } else {
+                    self.sticky_error = true;
                 }
                 // Refresh even after a failed reload so newly added broken imports in other
                 // directories become watched and can recover.
@@ -448,6 +539,7 @@ impl ViewerState {
             }
             Err(error) => {
                 self.error = Some(format_js_error(error));
+                self.sticky_error = true;
                 self.refresh_watch();
                 true
             }
@@ -464,19 +556,25 @@ impl ViewerState {
             Ok(()) => {
                 self.timers_synced = Instant::now();
                 self.hovered = None;
+                self.hover_target = None;
+                self.context_menu = None;
                 if self.refresh_scene_and_layout() {
                     self.active_page = index;
                     self.error = None;
-                    self.selection.clear();
+                    self.sticky_error = false;
+                    self.clear_selection();
                     self.refresh_diagnostics();
                     self.assets.borrow_mut().clear();
                     self.mermaid.borrow_mut().clear();
+                } else {
+                    self.sticky_error = true;
                 }
                 self.refresh_watch();
                 true
             }
             Err(error) => {
                 self.error = Some(format_js_error(error));
+                self.sticky_error = true;
                 self.refresh_watch();
                 true
             }
@@ -497,36 +595,150 @@ impl ViewerState {
         tx.instant();
     }
 
-    fn select_target(&mut self, id: NodeId, additive: bool) -> bool {
-        let source = self
-            .scene
-            .node(id)
-            .and_then(|node| node.source().map(|source| source.loc.clone()));
-        let Some(source) = source else {
+    fn sync_selection_locs(&mut self) {
+        self.selection.clear();
+        for id in &self.selection_nodes {
+            if let Some(source) = self.scene.node(*id).and_then(Node::source) {
+                self.selection.insert(source.loc.clone());
+            }
+        }
+    }
+
+    fn clear_selection(&mut self) {
+        self.selection_nodes.clear();
+        self.selection.clear();
+        self.selected_parts.clear();
+    }
+
+    fn select_target_ref(&mut self, target: &TargetRef, additive: bool) -> bool {
+        let Some(node) = self.scene.node(target.node) else {
             return false;
         };
-        if additive {
-            if self.selection.contains(&source) {
-                self.selection.remove(&source);
+        if node.source().is_none() {
+            return false;
+        }
+        if let Some(part) = &target.part {
+            let selected = SelectedPart {
+                node: target.node,
+                part: part.clone(),
+            };
+            if additive {
+                if let Some(index) = self
+                    .selected_parts
+                    .iter()
+                    .position(|item| *item == selected)
+                {
+                    self.selected_parts.remove(index);
+                } else {
+                    self.selected_parts.push(selected);
+                }
             } else {
-                self.selection.insert(source);
+                self.clear_selection();
+                self.selected_parts.push(selected);
+            }
+            return true;
+        }
+        if additive {
+            if !self.selection_nodes.remove(&target.node) {
+                self.selection_nodes.insert(target.node);
             }
         } else {
-            self.selection.clear();
-            self.selection.insert(source);
+            self.clear_selection();
+            self.selection_nodes.insert(target.node);
         }
+        self.sync_selection_locs();
         true
     }
 
-    fn selected_node_ids(&self) -> Vec<NodeId> {
-        self.scene
-            .nodes()
-            .filter(|node| {
-                node.source()
-                    .is_some_and(|source| self.selection.contains(&source.loc))
-            })
-            .map(|node| node.id())
-            .collect()
+    fn is_interactive(&self, node: NodeId) -> bool {
+        [
+            "click",
+            "dblclick",
+            "pointerdown",
+            "pointerup",
+            "dragstart",
+            "drag",
+            "dragend",
+        ]
+        .iter()
+        .any(|event| self.handles_event(node, event))
+    }
+
+    fn copy_text(&mut self, text: String, tx: &mut Tx) {
+        let display = if text.contains('\n') {
+            format!("Copied {} references", text.lines().count())
+        } else {
+            format!("Copied: {text}")
+        };
+        self.toast = Some(Toast {
+            message: display,
+            expires_at: Instant::now() + TOAST_DURATION,
+        });
+        tx.copy(text);
+        tx.wake_after_key(TOAST_WAKE, TOAST_DURATION);
+        tx.instant();
+    }
+
+    fn copy_selected_or_hovered(&mut self, tx: &mut Tx) -> bool {
+        let refs = if !self.selection_nodes.is_empty() || !self.selected_parts.is_empty() {
+            self.selected_references()
+        } else if self.hover_target.is_some() {
+            self.target_at_screen(self.hover_at)
+                .and_then(|target| self.compact_ref_for_target(&target))
+                .into_iter()
+                .collect()
+        } else {
+            Vec::new()
+        };
+        if refs.is_empty() {
+            return false;
+        }
+        self.copy_text(refs.join("\n"), tx);
+        true
+    }
+
+    fn copy_target_reference(&mut self, target: &TargetRef, tx: &mut Tx) {
+        if let Some(text) = self.compact_ref_for_target(target) {
+            self.copy_text(text, tx);
+        }
+    }
+
+    fn copy_target_file_line(&mut self, target: &TargetRef, tx: &mut Tx) {
+        if let Some(text) = self.file_line_for_target(target) {
+            self.copy_text(text, tx);
+        }
+    }
+
+    fn copy_target_selector(&mut self, target: &TargetRef, tx: &mut Tx) {
+        if let Some(text) = self.selector_for_target(target) {
+            self.copy_text(text, tx);
+        }
+    }
+
+    fn zoom_to_target(&mut self, target: &TargetRef, tx: &mut Tx) {
+        let Some(rect) = self.target_world_rect(target) else {
+            return;
+        };
+        let viewport = self.camera.viewport();
+        let pad = 48.0_f32.min(viewport[0] * 0.25).min(viewport[1] * 0.25);
+        let avail_w = (viewport[0] - pad * 2.0).max(1.0);
+        let avail_h = (viewport[1] - pad * 2.0).max(1.0);
+        let fit = (avail_w / rect.w.max(1.0) as f32)
+            .min(avail_h / rect.h.max(1.0) as f32)
+            .min(2.0);
+        let center = rect.center();
+        let scale = fit.clamp(camera::MIN_SCALE, camera::MAX_SCALE);
+        let pan = [
+            viewport[0] * 0.5 - center.x as f32 * scale,
+            viewport[1] * 0.5 - center.y as f32 * scale,
+        ];
+        if self.camera.scale() != scale || self.camera.pan() != pan {
+            self.camera.set_view(scale, pan);
+            if self.inspect {
+                self.hover_target = self.target_at_screen(self.hover_at);
+            }
+            tx.instant();
+        }
     }
 
     /// Bring the scene's timer clock up to real time, running what is due.
@@ -620,6 +832,19 @@ impl ViewerState {
         buttons: i32,
         mods: rune::Mods,
     ) -> bool {
+        self.dispatch_node_event_outcome(node_id, event, screen, button, buttons, mods)
+            .changed
+    }
+
+    fn dispatch_node_event_outcome(
+        &mut self,
+        node_id: NodeId,
+        event: &str,
+        screen: [f32; 2],
+        button: i32,
+        buttons: i32,
+        mods: rune::Mods,
+    ) -> NodeDispatch {
         // Timers the handler starts must count from now, not from the last sync.
         let ticked = self.sync_timers();
         let world = self.camera.screen_to_world(screen);
@@ -638,19 +863,23 @@ impl ViewerState {
             "pointerId": 1,
         });
         let before = self.engine.scene().revision();
-        let result = self
-            .engine
-            .dispatch_event(node_id, event, EventPayload::from_json(payload));
+        let result =
+            self.engine
+                .dispatch_event_outcome(node_id, event, EventPayload::from_json(payload));
         let after = self.engine.scene().revision();
         match result {
-            Ok(()) => {
-                if after != before {
-                    if self.refresh_scene_and_layout() {
+            Ok(outcome) => {
+                let changed = if after != before {
+                    if self.refresh_scene_and_layout() && !self.sticky_error {
                         self.error = None;
                     }
                     true
                 } else {
                     ticked
+                };
+                NodeDispatch {
+                    changed,
+                    default_prevented: outcome.default_prevented,
                 }
             }
             Err(error) => {
@@ -658,9 +887,47 @@ impl ViewerState {
                     self.refresh_scene_and_layout();
                 }
                 self.error = Some(format_js_error(error));
-                true
+                self.sticky_error = false;
+                NodeDispatch {
+                    changed: true,
+                    default_prevented: false,
+                }
             }
         }
+    }
+
+    fn refresh_hover_after_camera(&mut self, tx: &mut Tx) {
+        let at = self.hover_at;
+        let target = self.target_at_screen(at);
+        let node = target.as_ref().map(|target| target.node);
+        let target_changed = self.hover_target != target;
+        self.hover_target = target;
+        if self.inspect {
+            if target_changed {
+                tx.instant();
+            }
+        } else if self.update_hover(node, at) {
+            tx.instant();
+        }
+    }
+
+    fn toggle_inspect(&mut self, tx: &mut Tx) {
+        self.inspect = !self.inspect;
+        self.context_menu = None;
+        if self.inspect {
+            if self.update_hover(None, self.hover_at) {
+                tx.instant();
+            }
+            self.hover_target = self.target_at_screen(self.hover_at);
+        } else {
+            let target = self.target_at_screen(self.hover_at);
+            let node = target.as_ref().map(|target| target.node);
+            self.hover_target = target;
+            if self.update_hover(node, self.hover_at) {
+                tx.instant();
+            }
+        }
+        tx.instant();
     }
 }
 
@@ -685,13 +952,62 @@ fn rune_color(color: solidraw_core::Rgba) -> Color {
     Color::srgba_u8(color.r, color.g, color.b, color.a)
 }
 
-/// Rune view: unscaled clipped viewport + live-transformed world layer + canvas-first HUD.
+/// Rune view: unscaled clipped viewport + live-transformed world layer + canvas-first chrome.
 pub fn view(s: &ViewerState, cx: &mut Cx<ViewerState>) -> El {
     let (window_w, window_h) = cx.window_size();
     s.camera.set_viewport([window_w, window_h]);
     let tokens = s.theme.tokens();
 
-    let world_children = render_world(s, &s.scene);
+    let mut world_children = render_world(s, &s.scene);
+    let zoom = s.camera.scale().max(0.01);
+    if s.inspect
+        && let Some(target) = &s.hover_target
+        && let Some(rect) = s.target_world_rect(target)
+    {
+        world_children.push(
+            el().key("inspect-highlight")
+                .absolute(rect.x as f32, rect.y as f32)
+                .size(rect.w.max(1.0) as f32, rect.h.max(1.0) as f32)
+                .radius((4.0 / zoom).min(12.0))
+                .fill(rune_color(tokens.selection).alpha(0.05))
+                .border(1.5 / zoom, rune_color(tokens.selection)),
+        );
+    }
+    if s.inspect {
+        let warning = rune_color(tokens.palette.orange.solid).alpha(0.9);
+        for (index, diagnostic) in s.diagnostics.iter().enumerate() {
+            if diagnostic.severity != Severity::Warning
+                || !matches!(
+                    diagnostic.code,
+                    DiagnosticCode::OverlappingNodes
+                        | DiagnosticCode::ClippedText
+                        | DiagnosticCode::FrameOverflow
+                )
+            {
+                continue;
+            }
+            let Some(rect) = diagnostic.bounds else {
+                continue;
+            };
+            world_children.push(
+                el().key(format!("inspect-warning-{index}"))
+                    .absolute(rect.x as f32, rect.y as f32)
+                    .size(rect.w.max(1.0) as f32, rect.h.max(1.0) as f32)
+                    .radius((4.0 / zoom).min(12.0))
+                    .border(1.2 / zoom, warning)
+                    .border_dash(5.0 / zoom, 4.0 / zoom),
+            );
+        }
+    }
+    for (index, rect) in s.selected_part_world_rects().iter().enumerate() {
+        world_children.push(
+            el().key(format!("selected-part-{index}"))
+                .absolute(rect.x as f32, rect.y as f32)
+                .size(rect.w.max(1.0) as f32, rect.h.max(1.0) as f32)
+                .radius((4.0 / zoom).min(12.0))
+                .border(2.0 / zoom, rune_color(tokens.selection)),
+        );
+    }
 
     let world = el()
         .key("world")
@@ -703,6 +1019,7 @@ pub fn view(s: &ViewerState, cx: &mut Cx<ViewerState>) -> El {
         .instant_changes()
         .children(world_children);
 
+    let grid = build_dot_grid(s, tokens, window_w, window_h);
     let mut viewport = el()
         .key("canvas-viewport")
         .w_full()
@@ -719,6 +1036,7 @@ pub fn view(s: &ViewerState, cx: &mut Cx<ViewerState>) -> El {
         .on_pointer_move_local(canvas_pointer_move)
         .on_hover_change(canvas_hover_change)
         .on_secondary_press_local(canvas_context_menu)
+        .child(grid)
         .child(world);
 
     if let Some(marquee) = &s.marquee {
@@ -743,22 +1061,39 @@ pub fn view(s: &ViewerState, cx: &mut Cx<ViewerState>) -> El {
         .fill(rune_color(tokens.canvas))
         .on_key(canvas_key)
         .on_key_up(canvas_key_up)
-        .child(viewport)
-        .child(build_hud(s, tokens));
+        .key_layer(canvas_key)
+        .key_layer_up(canvas_key_up)
+        .child(viewport);
+
+    if let Some(switcher) = build_page_switcher(s, tokens) {
+        root = root.child(switcher);
+    }
+    root = root.child(build_controls(s, tokens, window_h));
+    if let Some(label) = build_inspect_label(s, tokens, window_w, window_h) {
+        root = root.child(label);
+    }
 
     if let Some(error) = &s.error {
         let red = tokens.palette.red;
+        let top = if s.pages.len() > 1 { 58.0 } else { 12.0 };
         root = root.child(
             col()
                 .key("error-banner")
-                .absolute(12.0, 58.0)
-                .w(640.0)
-                .px(10.0)
-                .py(8.0)
+                .absolute(12.0, top)
+                .w(640.0_f32.min((window_w - 24.0).max(120.0)))
+                .px(12.0)
+                .py(9.0)
                 .gap(2.0)
-                .radius(6.0)
+                .radius(10.0)
                 .fill(rune_color(red.soft))
                 .border(1.0, rune_color(red.solid))
+                .shadow(4.0, 14.0, shadow_color(tokens))
+                .on_press(|s: &mut ViewerState, tx: &mut Tx| {
+                    if s.context_menu.is_some() {
+                        s.context_menu = None;
+                        tx.instant();
+                    }
+                })
                 .wheel_passes_below()
                 .child(
                     text(format!("Scene error: {error}"))
@@ -769,14 +1104,171 @@ pub fn view(s: &ViewerState, cx: &mut Cx<ViewerState>) -> El {
                 ),
         );
     }
+    if let Some(menu) = build_context_menu(s, tokens, window_w, window_h) {
+        root = root.child(menu);
+    }
+    if let Some(toast) = build_toast(s, tokens, window_w, window_h) {
+        root = root.child(toast);
+    }
     root
 }
 
-fn hud_button(key: String, label: String, active: bool, tokens: &'static ThemeTokens) -> El {
+fn shadow_color(tokens: &'static ThemeTokens) -> Color {
+    let alpha = if tokens.canvas.r < 64 { 120 } else { 30 };
+    Color::srgba_u8(0, 0, 0, alpha)
+}
+
+fn grid_levels(scale: f32) -> (f32, f32, f32) {
+    let scale = f64::from(scale.max(0.01));
+    let raw = f64::from(GRID_TARGET_PX) / scale;
+    let world_step = 2.0_f64.powf(raw.log2().floor());
+    let fine = (world_step * scale).clamp(16.0, 32.0) as f32;
+    let coarse = fine * 2.0;
+    let weight = ((fine - 16.0) / 16.0).clamp(0.0, 1.0);
+    (fine, coarse, weight)
+}
+
+fn grid_tile_pixels(s: &ViewerState, spacing: f32) -> Pixels {
+    let dim = ((spacing.round() as u32).max(5) | 1).min(65);
+    let mut cache = s.grid_tiles.borrow_mut();
+    cache
+        .entry(dim)
+        .or_insert_with(|| {
+            let mut rgba = vec![255u8; (dim * dim * 4) as usize];
+            for pixel in rgba.as_chunks_mut::<4>().0 {
+                pixel[3] = 0;
+            }
+            let center = (dim / 2) as i32;
+            let mut dot = |x: i32, y: i32, alpha: u8| {
+                if x >= 0 && y >= 0 && x < dim as i32 && y < dim as i32 {
+                    let index = ((y as u32 * dim + x as u32) * 4 + 3) as usize;
+                    rgba[index] = rgba[index].max(alpha);
+                }
+            };
+            dot(center, center, 255);
+            for (dx, dy, alpha) in [
+                (-1, 0, 72),
+                (1, 0, 72),
+                (0, -1, 72),
+                (0, 1, 72),
+                (-1, -1, 22),
+                (1, -1, 22),
+                (-1, 1, 22),
+                (1, 1, 22),
+            ] {
+                dot(center + dx, center + dy, alpha);
+            }
+            Pixels::from_rgba(dim, dim, rgba)
+        })
+        .clone()
+}
+
+fn build_dot_grid(
+    s: &ViewerState,
+    tokens: &'static ThemeTokens,
+    window_w: f32,
+    window_h: f32,
+) -> El {
+    let (fine, coarse, weight) = grid_levels(s.camera.scale());
+    s.camera.set_grid_spacing(fine, coarse);
+    let base = rune_color(tokens.muted);
+    let mut grid = el()
+        .key("dot-grid")
+        .absolute(0.0, 0.0)
+        .size(window_w, window_h);
+    if weight > 0.01 {
+        let tile = grid_tile_pixels(s, fine);
+        grid = grid.child(
+            el().key("dot-grid-fine")
+                .absolute(-fine, -fine)
+                .size(window_w + fine * 2.0, window_h + fine * 2.0)
+                .live_offset(&s.camera.live_grid_fine_offset)
+                .pixels_tile(&tile, [fine, fine])
+                .pixels_tint(base.alpha(0.32 * weight))
+                .image_filter(ImageFilter::Nearest),
+        );
+    }
+    let coarse_weight = 1.0 - weight;
+    if coarse_weight > 0.01 {
+        let tile = grid_tile_pixels(s, coarse);
+        grid = grid.child(
+            el().key("dot-grid-coarse")
+                .absolute(-coarse, -coarse)
+                .size(window_w + coarse * 2.0, window_h + coarse * 2.0)
+                .live_offset(&s.camera.live_grid_coarse_offset)
+                .pixels_tile(&tile, [coarse, coarse])
+                .pixels_tint(base.alpha(0.32 * coarse_weight))
+                .image_filter(ImageFilter::Nearest),
+        );
+    }
+    grid
+}
+
+fn build_inspect_label(
+    s: &ViewerState,
+    tokens: &'static ThemeTokens,
+    window_w: f32,
+    window_h: f32,
+) -> Option<El> {
+    if !s.inspect {
+        return None;
+    }
+    let target = s.hover_target.as_ref()?;
+    let label = s.inspect_label_for_target(target)?;
+    let rect = s.target_world_rect(target)?;
+    let pan = s.camera.pan();
+    let [screen_x, screen_y, _, screen_h] = s.camera.world_rect_to_screen(rect);
+    let approximate_width =
+        (label.chars().count() as f32 * 6.3 + 18.0).clamp(60.0, (window_w - 16.0).max(60.0));
+    let left = screen_x.clamp(8.0, (window_w - approximate_width - 8.0).max(8.0));
+    let top = if screen_y > 32.0 {
+        screen_y - 28.0
+    } else {
+        (screen_y + screen_h + 6.0).min((window_h - 34.0).max(8.0))
+    };
+    let layer = el()
+        .key("inspect-label-layer")
+        .absolute(0.0, 0.0)
+        .size(1.0, 1.0)
+        .origin(0.0, 0.0)
+        .live_offset(&s.camera.live_offset)
+        .child(
+            row()
+                .absolute(left - pan[0], top - pan[1])
+                .px(8.0)
+                .py(4.0)
+                .radius(6.0)
+                .fill(rune_color(tokens.surface))
+                .border(1.0, rune_color(tokens.border))
+                .shadow(3.0, 10.0, shadow_color(tokens))
+                .items_center()
+                .child(
+                    text(label)
+                        .key("inspect-label")
+                        .font(TextStyle::new(11.5, 500.0))
+                        .color(rune_color(tokens.text)),
+                ),
+        );
+    Some(layer)
+}
+
+fn hud_button(
+    key: impl Into<String>,
+    label: impl Into<String>,
+    active: bool,
+    tokens: &'static ThemeTokens,
+) -> El {
+    let key = key.into();
+    let label = label.into();
     let fill = if active {
         rune_color(tokens.selection).alpha(0.16)
     } else {
-        rune_color(tokens.surface)
+        Color::TRANSPARENT
+    };
+    let border = if active {
+        rune_color(tokens.selection).alpha(0.35)
+    } else {
+        Color::TRANSPARENT
     };
     el().key(key)
         .role("button")
@@ -784,10 +1276,12 @@ fn hud_button(key: String, label: String, active: bool, tokens: &'static ThemeTo
         .px(8.0)
         .h(26.0)
         .center()
-        .radius(5.0)
+        .radius(7.0)
         .fill(fill)
-        .border(1.0, rune_color(tokens.border))
+        .border(1.0, border)
+        .hover(rune_color(tokens.grid))
         .focusable(true)
+        .keyboard_focus_only()
         .cursor(Cursor::Pointer)
         .on_key(canvas_key)
         .on_key_up(canvas_key_up)
@@ -798,80 +1292,334 @@ fn hud_button(key: String, label: String, active: bool, tokens: &'static ThemeTo
         )
 }
 
-fn build_hud(s: &ViewerState, tokens: &'static ThemeTokens) -> El {
-    let mut hud = row()
-        .key("hud")
+fn build_page_switcher(s: &ViewerState, tokens: &'static ThemeTokens) -> Option<El> {
+    if s.pages.len() <= 1 {
+        return None;
+    }
+    let mut pill = row()
+        .key("page-switcher")
         .absolute(12.0, 12.0)
-        .padding(6.0)
-        .gap(6.0)
-        .radius(8.0)
+        .padding(4.0)
+        .gap(3.0)
+        .radius(999.0)
         .fill(rune_color(tokens.surface))
         .border(1.0, rune_color(tokens.border))
+        .shadow(4.0, 12.0, shadow_color(tokens))
         .items_center()
+        .on_press(|s: &mut ViewerState, tx: &mut Tx| {
+            if s.context_menu.is_some() {
+                s.context_menu = None;
+                tx.instant();
+            }
+        })
+        .wheel_passes_below();
+    for (index, page) in s.pages.iter().enumerate() {
+        let label = page.name.clone().unwrap_or_else(|| page.slug.clone());
+        let active = index == s.active_page;
+        let button = hud_button(format!("page-tab-{index}"), label, active, tokens).on_press(
+            move |s: &mut ViewerState, tx: &mut Tx| {
+                s.context_menu = None;
+                if s.switch_page(index) && s.active_page == index {
+                    s.fit_view(tx);
+                    tx.instant();
+                }
+            },
+        );
+        pill = pill.child(button);
+    }
+    Some(pill)
+}
+
+fn build_controls(s: &ViewerState, tokens: &'static ThemeTokens, window_h: f32) -> El {
+    let pill = row()
+        .key("viewer-controls")
+        .absolute(12.0, (window_h - 48.0).max(12.0))
+        .padding(4.0)
+        .gap(2.0)
+        .radius(999.0)
+        .fill(rune_color(tokens.surface))
+        .border(1.0, rune_color(tokens.border))
+        .shadow(4.0, 12.0, shadow_color(tokens))
+        .items_center()
+        .on_press(|s: &mut ViewerState, tx: &mut Tx| {
+            if s.context_menu.is_some() {
+                s.context_menu = None;
+                tx.instant();
+            }
+        })
         .wheel_passes_below();
 
-    if s.pages.len() > 1 {
-        for (index, page) in s.pages.iter().enumerate() {
-            let label = page.name.clone().unwrap_or_else(|| page.slug.clone());
-            let active = index == s.active_page;
-            let button = hud_button(format!("page-tab-{index}"), label, active, tokens).on_press(
-                move |s: &mut ViewerState, tx: &mut Tx| {
-                    if s.switch_page(index) && s.active_page == index {
-                        s.fit_view(tx);
-                        tx.instant();
-                    }
-                },
-            );
-            hud = hud.child(button);
-        }
-    }
-
-    let fit = hud_button("fit-view".to_owned(), "Fit".to_owned(), false, tokens)
-        .label("Fit view")
+    let zoom_out = hud_button("zoom-out", "−", false, tokens)
+        .label("Zoom out")
         .on_press(|s: &mut ViewerState, tx: &mut Tx| {
+            s.context_menu = None;
+            s.camera.zoom_by(1.0 / ZOOM_KEY_STEP, tx);
+        });
+    let zoom_indicator = text(format!("{:.0}%", s.camera.scale() * 100.0))
+        .key("zoom-indicator")
+        .px(5.0)
+        .font(TextStyle::new(12.0, 600.0))
+        .color(rune_color(tokens.muted));
+    let zoom_in = hud_button("zoom-in", "+", false, tokens)
+        .label("Zoom in")
+        .on_press(|s: &mut ViewerState, tx: &mut Tx| {
+            s.context_menu = None;
+            s.camera.zoom_by(ZOOM_KEY_STEP, tx);
+        });
+    let fit = hud_button("fit-view", "Fit", false, tokens)
+        .label("Fit view (0)")
+        .on_press(|s: &mut ViewerState, tx: &mut Tx| {
+            s.context_menu = None;
             s.fit_view(tx);
         });
-    hud = hud.child(fit);
-
-    hud = hud.child(
-        text(format!("{:.0}%", s.camera.scale() * 100.0))
-            .key("zoom-indicator")
-            .px(6.0)
-            .font(TextStyle::new(12.0, 500.0))
-            .color(rune_color(tokens.muted)),
-    );
-
     let theme_label = match s.theme {
         Theme::Light => "Dark",
         Theme::Dark => "Light",
     };
-    let theme_button = hud_button(
-        "theme-toggle".to_owned(),
-        theme_label.to_owned(),
-        false,
+    let theme_button = hud_button("theme-toggle", theme_label, false, tokens)
+        .label("Toggle theme")
+        .on_press(|s: &mut ViewerState, tx: &mut Tx| {
+            s.context_menu = None;
+            s.toggle_theme(tx);
+        });
+    let inspect_button = hud_button("inspect-toggle", "Inspect", s.inspect, tokens)
+        .label("Inspect (I)")
+        .on_press(|s: &mut ViewerState, tx: &mut Tx| {
+            s.toggle_inspect(tx);
+        });
+
+    pill.child(zoom_out)
+        .child(zoom_indicator)
+        .child(zoom_in)
+        .child(fit)
+        .child(theme_button)
+        .child(inspect_button)
+}
+
+fn context_menu_item(
+    key: &'static str,
+    label: &'static str,
+    shortcut: Option<&'static str>,
+    tokens: &'static ThemeTokens,
+    action: impl Fn(&mut ViewerState, &mut Tx) + 'static,
+) -> El {
+    let mut item = row()
+        .key(key)
+        .role("menuitem")
+        .label(label)
+        .w_full()
+        .h(30.0)
+        .px(10.0)
+        .gap(8.0)
+        .items_center()
+        .radius(7.0)
+        .hover(rune_color(tokens.grid))
+        .focusable(true)
+        .keyboard_focus_only()
+        .cursor(Cursor::Pointer)
+        .on_key(canvas_key)
+        .on_key_up(canvas_key_up)
+        .on_press(move |s: &mut ViewerState, tx: &mut Tx| {
+            action(s, tx);
+        })
+        .child(
+            text(label.to_owned())
+                .grow(1.0)
+                .font(TextStyle::new(12.0, 500.0))
+                .color(rune_color(tokens.text)),
+        );
+    if let Some(shortcut) = shortcut {
+        item = item.child(
+            text(shortcut.to_owned())
+                .font(TextStyle::new(11.0, 400.0))
+                .color(rune_color(tokens.muted)),
+        );
+    }
+    item
+}
+
+fn build_context_menu(
+    s: &ViewerState,
+    tokens: &'static ThemeTokens,
+    window_w: f32,
+    window_h: f32,
+) -> Option<El> {
+    let menu = s.context_menu.as_ref()?;
+    let node = s.scene.node(menu.target.node)?;
+    let width = 228.0;
+    let rows = 3 + usize::from(node.public_id().is_some());
+    let height = 12.0 + rows as f32 * 32.0;
+    let left = menu.at[0].clamp(8.0, (window_w - width - 8.0).max(8.0));
+    let top = menu.at[1].clamp(8.0, (window_h - height - 8.0).max(8.0));
+    let mut menu_el = col()
+        .key("context-menu")
+        .role("menu")
+        .label("Element reference picker")
+        .absolute(left, top)
+        .w(width)
+        .padding(6.0)
+        .gap(2.0)
+        .radius(10.0)
+        .fill(rune_color(tokens.surface))
+        .border(1.0, rune_color(tokens.border))
+        .shadow(8.0, 24.0, shadow_color(tokens))
+        .on_press(|_: &mut ViewerState| {})
+        .wheel_passes_below();
+
+    let copy_ref = context_menu_item(
+        "context-copy-reference",
+        "Copy reference",
+        Some("⌘L"),
         tokens,
+        |s, tx| {
+            let target = s.context_menu.as_ref().map(|menu| menu.target.clone());
+            s.context_menu = None;
+            if let Some(target) = target {
+                s.copy_target_reference(&target, tx);
+            }
+            tx.instant();
+        },
+    );
+    let copy_file_line = context_menu_item(
+        "context-copy-file-line",
+        "Copy file:line",
+        None,
+        tokens,
+        |s, tx| {
+            let target = s.context_menu.as_ref().map(|menu| menu.target.clone());
+            s.context_menu = None;
+            if let Some(target) = target {
+                s.copy_target_file_line(&target, tx);
+            }
+            tx.instant();
+        },
+    );
+    menu_el = menu_el.child(copy_ref).child(copy_file_line);
+    if node.public_id().is_some() {
+        let copy_selector = context_menu_item(
+            "context-copy-selector",
+            "Copy selector",
+            None,
+            tokens,
+            |s, tx| {
+                let target = s.context_menu.as_ref().map(|menu| menu.target.clone());
+                s.context_menu = None;
+                if let Some(target) = target {
+                    s.copy_target_selector(&target, tx);
+                }
+                tx.instant();
+            },
+        );
+        menu_el = menu_el.child(copy_selector);
+    }
+    let zoom = context_menu_item(
+        "context-zoom-element",
+        "Zoom to element",
+        None,
+        tokens,
+        |s, tx| {
+            let target = s.context_menu.as_ref().map(|menu| menu.target.clone());
+            s.context_menu = None;
+            if let Some(target) = target {
+                s.zoom_to_target(&target, tx);
+            }
+            tx.instant();
+        },
+    );
+    Some(menu_el.child(zoom))
+}
+
+fn build_toast(
+    s: &ViewerState,
+    tokens: &'static ThemeTokens,
+    window_w: f32,
+    window_h: f32,
+) -> Option<El> {
+    let toast = s.toast.as_ref()?;
+    let width = (toast.message.chars().count() as f32 * 6.4 + 26.0)
+        .clamp(96.0, (window_w - 24.0).max(96.0));
+    let left = ((window_w - width) * 0.5).max(12.0);
+    let top = (window_h - 54.0).max(12.0);
+    Some(
+        row()
+            .key("copy-toast")
+            .absolute(left, top)
+            .h(32.0)
+            .px(12.0)
+            .gap(6.0)
+            .radius(999.0)
+            .fill(rune_color(tokens.surface))
+            .border(1.0, rune_color(tokens.border))
+            .shadow(4.0, 12.0, shadow_color(tokens))
+            .items_center()
+            .wheel_passes_below()
+            .child(
+                text(toast.message.clone())
+                    .key("copy-toast-text")
+                    .font(TextStyle::new(12.0, 500.0))
+                    .color(rune_color(tokens.text)),
+            ),
     )
-    .label("Toggle theme")
-    .on_press(|s: &mut ViewerState, tx: &mut Tx| s.toggle_theme(tx));
-    hud.child(theme_button)
 }
 
 fn canvas_wheel(s: &mut ViewerState, event: WheelEvent, tx: &mut Tx) -> bool {
-    s.camera.handle_wheel(event, tx)
+    let had_menu = s.context_menu.take().is_some();
+    let live = !s.inspect && !had_menu;
+    let changed = s.camera.handle_wheel(event, tx, live);
+    if had_menu || s.inspect {
+        s.refresh_hover_after_camera(tx);
+        tx.instant();
+    }
+    changed || had_menu
 }
 
 fn canvas_magnify(s: &mut ViewerState, event: MagnifyEvent, tx: &mut Tx) -> bool {
-    s.camera.handle_magnify(event, tx)
+    let had_menu = s.context_menu.take().is_some();
+    let live = !s.inspect && !had_menu;
+    let changed = s.camera.handle_magnify(event, tx, live);
+    if had_menu || s.inspect {
+        s.refresh_hover_after_camera(tx);
+        tx.instant();
+    }
+    changed || had_menu
 }
 
 fn is_space(event: &KeyEvent) -> bool {
     matches!(&event.key, Key::Text(text) if text == " ")
 }
 
+fn is_reference_shortcut(event: &KeyEvent) -> bool {
+    match &event.key {
+        Key::Command('l') | Key::Command('L') => true,
+        Key::Text(text) => {
+            text.eq_ignore_ascii_case("l") && (event.mods.cmd || event.mods.ctrl || event.mods.logo)
+        }
+        _ => false,
+    }
+}
+
 fn canvas_key(s: &mut ViewerState, event: &KeyEvent, tx: &mut Tx) -> bool {
     if is_space(event) {
         s.space_down = true;
         return true;
+    }
+    if is_reference_shortcut(event) {
+        if !tx.key_repeat() {
+            s.copy_selected_or_hovered(tx);
+        }
+        return true;
+    }
+    if event.key == Key::Escape {
+        if s.context_menu.is_some() {
+            s.context_menu = None;
+            tx.instant();
+            return true;
+        }
+        if s.inspect {
+            s.toggle_inspect(tx);
+            return true;
+        }
+        return false;
     }
     let plain = !event.mods.alt && !event.mods.ctrl && !event.mods.logo && !event.mods.cmd;
     if plain {
@@ -887,6 +1635,10 @@ fn canvas_key(s: &mut ViewerState, event: &KeyEvent, tx: &mut Tx) -> bool {
                 }
                 "-" | "_" => {
                     s.camera.zoom_by(1.0 / ZOOM_KEY_STEP, tx);
+                    return true;
+                }
+                "i" | "I" if !tx.key_repeat() => {
+                    s.toggle_inspect(tx);
                     return true;
                 }
                 _ => {}
@@ -922,8 +1674,17 @@ fn canvas_pointer_move(s: &mut ViewerState, event: PointerEvent, tx: &mut Tx) {
         return;
     }
     let at = [event.window_x, event.window_y];
-    let hit = s.hit_test_screen(at);
+    let target = s.target_at_screen(at);
+    let hit = target.as_ref().map(|target| target.node);
     s.hover_at = at;
+    let hover_target_changed = s.hover_target != target;
+    s.hover_target = target;
+    if s.inspect {
+        if hover_target_changed {
+            tx.instant();
+        }
+        return;
+    }
     if s.update_hover(hit, at) {
         tx.instant();
     }
@@ -937,18 +1698,41 @@ fn canvas_pointer_move(s: &mut ViewerState, event: PointerEvent, tx: &mut Tx) {
 
 /// Leaving the canvas ends the hover: no pointer move reports it.
 fn canvas_hover_change(s: &mut ViewerState, inside: bool, tx: &mut Tx) {
-    if !inside && s.update_hover(None, s.hover_at) {
+    if inside {
+        return;
+    }
+    let had_target = s.hover_target.take().is_some();
+    let hover_changed = if s.inspect {
+        false
+    } else {
+        s.update_hover(None, s.hover_at)
+    };
+    if hover_changed || (s.inspect && had_target) {
         tx.instant();
     }
 }
 
 fn canvas_context_menu(s: &mut ViewerState, event: PointerEvent, tx: &mut Tx) {
     let at = [event.window_x, event.window_y];
-    if let Some(target) = s.hit_test_screen(at)
-        && s.dispatch_if_handled(target, "contextmenu", at, 2, 0, tx.mods())
-    {
+    s.context_menu = None;
+    let Some(target) = s.target_at_screen(at) else {
         tx.instant();
+        return;
+    };
+    let mut changed = false;
+    if s.handles_event(target.node, "contextmenu") {
+        let outcome =
+            s.dispatch_node_event_outcome(target.node, "contextmenu", at, 2, 0, tx.mods());
+        changed = outcome.changed;
+        if outcome.default_prevented {
+            tx.instant();
+            return;
+        }
     }
+    let target = s.target_at_screen(at).unwrap_or(target);
+    s.context_menu = Some(ContextMenu { at, target });
+    let _ = changed;
+    tx.instant();
 }
 
 fn canvas_drag(s: &mut ViewerState, drag: &mut Drag, tx: &mut Tx) {
@@ -958,30 +1742,46 @@ fn canvas_drag(s: &mut ViewerState, drag: &mut Drag, tx: &mut Tx) {
         Phase::Down => {
             tx.focus("canvas-viewport", false);
             let button = tx.button();
-            if button == PointerButton::Middle || (button == PointerButton::Primary && s.space_down)
-            {
+            let pan_gesture = button == PointerButton::Middle
+                || (button == PointerButton::Primary && s.space_down);
+            if s.context_menu.is_some() {
+                if button == PointerButton::Primary && !pan_gesture {
+                    s.context_menu = None;
+                    tx.instant();
+                    return;
+                }
+                s.context_menu = None;
+                tx.instant();
+            }
+            if pan_gesture {
                 s.interaction = Interaction::Pan {
                     before: s.camera.pan(),
                     last: at,
                     moved: false,
+                    live_only: !s.inspect,
                 };
                 return;
             }
             if button != PointerButton::Primary {
                 return;
             }
-            if let Some(target) = s.hit_test_screen(at) {
-                if s.select_target(target, mods.shift) {
+            if let Some(target) = s.target_at_screen(at) {
+                let interactive = s.is_interactive(target.node);
+                if (s.inspect || !interactive) && s.select_target_ref(&target, mods.shift) {
                     tx.instant();
                 }
-                let changed = s.dispatch_node_event(target, "pointerdown", at, 0, 1, mods);
-                if changed {
-                    tx.instant();
+                let silent = s.inspect;
+                if !silent {
+                    let changed = s.dispatch_node_event(target.node, "pointerdown", at, 0, 1, mods);
+                    if changed {
+                        tx.instant();
+                    }
                 }
                 s.interaction = Interaction::Node {
-                    target,
+                    target: target.node,
                     start: at,
                     moved: false,
+                    silent,
                 };
             } else {
                 let world = s.camera.point_at_screen(at);
@@ -1003,11 +1803,19 @@ fn canvas_drag(s: &mut ViewerState, drag: &mut Drag, tx: &mut Tx) {
         Phase::Move => {
             let mut interaction = std::mem::replace(&mut s.interaction, Interaction::Idle);
             match &mut interaction {
-                Interaction::Pan { last, moved, .. } => {
+                Interaction::Pan {
+                    last,
+                    moved,
+                    live_only,
+                    ..
+                } => {
                     let delta = [at[0] - last[0], at[1] - last[1]];
                     *last = at;
                     if delta != [0.0, 0.0] {
-                        s.camera.pan_by(delta, tx, true);
+                        s.camera.pan_by(delta, tx, *live_only);
+                        if s.inspect {
+                            s.refresh_hover_after_camera(tx);
+                        }
                         *moved = true;
                     }
                 }
@@ -1015,22 +1823,25 @@ fn canvas_drag(s: &mut ViewerState, drag: &mut Drag, tx: &mut Tx) {
                     target,
                     start,
                     moved,
+                    silent,
                 } => {
-                    let target = *target;
-                    let started =
-                        !*moved && (at[0] - start[0]).hypot(at[1] - start[1]) > DRAG_SLOP_PX;
-                    if started {
-                        *moved = true;
-                        if s.dispatch_if_handled(target, "dragstart", *start, 0, 1, mods) {
+                    if !*silent {
+                        let target = *target;
+                        let started =
+                            !*moved && (at[0] - start[0]).hypot(at[1] - start[1]) > DRAG_SLOP_PX;
+                        if started {
+                            *moved = true;
+                            if s.dispatch_if_handled(target, "dragstart", *start, 0, 1, mods) {
+                                tx.instant();
+                            }
+                        }
+                        let changed = s.dispatch_node_event(target, "pointermove", at, 0, 1, mods);
+                        if changed {
                             tx.instant();
                         }
-                    }
-                    let changed = s.dispatch_node_event(target, "pointermove", at, 0, 1, mods);
-                    if changed {
-                        tx.instant();
-                    }
-                    if *moved && s.dispatch_if_handled(target, "drag", at, 0, 1, mods) {
-                        tx.instant();
+                        if *moved && s.dispatch_if_handled(target, "drag", at, 0, 1, mods) {
+                            tx.instant();
+                        }
                     }
                 }
                 Interaction::Marquee {
@@ -1066,9 +1877,19 @@ fn canvas_drag(s: &mut ViewerState, drag: &mut Drag, tx: &mut Tx) {
                         );
                     } else if !moved && drag.clicks == 2 {
                         s.fit_view(tx);
+                    } else if moved {
+                        tx.instant();
                     }
                 }
-                Interaction::Node { target, moved, .. } => {
+                Interaction::Node {
+                    target,
+                    moved,
+                    silent,
+                    ..
+                } => {
+                    if silent {
+                        return;
+                    }
                     let released = if drag.cancelled() {
                         "pointercancel"
                     } else {
@@ -1107,15 +1928,15 @@ fn canvas_drag(s: &mut ViewerState, drag: &mut Drag, tx: &mut Tx) {
                     } else if moved {
                         let rect = Rect::from_corners(start_world, end_world);
                         let hits = marquee_hit(&s.scene, &s.layout, rect);
-                        if additive {
-                            s.selection.extend(hits);
-                        } else {
-                            s.selection = hits;
+                        if !additive {
+                            s.clear_selection();
                         }
+                        s.selection_nodes.extend(hits);
+                        s.sync_selection_locs();
                     } else if clicks == 2 {
                         s.fit_view(tx);
                     } else if !additive {
-                        s.selection.clear();
+                        s.clear_selection();
                     }
                     s.marquee = None;
                     tx.instant();
@@ -1342,6 +2163,7 @@ export default function Scene() {
             target: node,
             start: [0.0, 0.0],
             moved: false,
+            silent: false,
         };
         state.dispatch_node_event(node, "click", [0.0, 0.0], 0, 0, rune::Mods::NONE);
         thread::sleep(Duration::from_millis(80));

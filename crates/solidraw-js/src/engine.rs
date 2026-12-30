@@ -418,10 +418,8 @@ impl QuickJsEngine {
                 }
             }
 
-            let default_prevented: bool =
-                event_value.get("defaultPrevented").unwrap_or(false);
-            let propagation_stopped: bool =
-                event_value.get("propagationStopped").unwrap_or(false);
+            let default_prevented: bool = event_value.get("defaultPrevented").unwrap_or(false);
+            let propagation_stopped: bool = event_value.get("propagationStopped").unwrap_or(false);
             let settle_result = settle_ctx(ctx);
             finalize_session(&state);
             let new_rejections: Vec<String> = {

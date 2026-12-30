@@ -21,7 +21,7 @@ use rune::{
 };
 use solidraw_core::{
     ArrowHead, ColorRole, ElementKind, FontFamily, Node, NodeId, PropName, PropValue, Rect, Rgba,
-    SceneGraph, SourceLoc, Theme,
+    SceneGraph, Theme,
 };
 use solidraw_export::{MermaidPart, extract_mermaid_parts, inline_mermaid_svg};
 use solidraw_layout::{
@@ -341,7 +341,7 @@ struct Builder<'a> {
     graph: &'a SceneGraph,
     layout: &'a LayoutResult,
     theme: Theme,
-    selected: &'a BTreeSet<SourceLoc>,
+    selected: &'a BTreeSet<NodeId>,
     assets: &'a AssetCache,
     mermaid: &'a RefCell<MermaidCache>,
     zoom: f32,
@@ -355,7 +355,7 @@ impl<'a> Builder<'a> {
         graph: &'a SceneGraph,
         layout: &'a LayoutResult,
         theme: Theme,
-        selected: &'a BTreeSet<SourceLoc>,
+        selected: &'a BTreeSet<NodeId>,
         assets: &'a AssetCache,
         mermaid: &'a RefCell<MermaidCache>,
         zoom: f32,
@@ -387,8 +387,7 @@ impl<'a> Builder<'a> {
     }
 
     fn is_selected(&self, node: &Node) -> bool {
-        node.source()
-            .is_some_and(|source| self.selected.contains(&source.loc))
+        self.selected.contains(&node.id())
     }
 
     fn node_text_color(&self, node: &Node, id: NodeId) -> Option<Rgba> {
@@ -828,7 +827,8 @@ impl<'a> Builder<'a> {
 
         if selected {
             let radius = shape_radius(&shape);
-            container = container.child(rect_border(w, h, radius, self.tokens().selection, 2.0));
+            let ring = 2.0 / self.zoom.max(0.01);
+            container = container.child(rect_border(w, h, radius, self.tokens().selection, ring));
         }
 
         out.push(container);
@@ -1651,7 +1651,7 @@ pub fn render_world(s: &ViewerState, graph: &SceneGraph) -> Vec<El> {
         graph,
         &s.layout,
         s.theme,
-        &s.selection,
+        &s.selection_nodes,
         &s.assets,
         &s.mermaid,
         s.camera.scale(),

@@ -343,11 +343,8 @@ fn clicking_reactive_onclick_node_updates_scene_and_rendered_png() {
         "reactive onClick updated the scene"
     );
     assert!(
-        rt.state
-            .selected()
-            .iter()
-            .any(|loc| loc.file.ends_with("scene.tsx")),
-        "clicked box should be selected by SourceLoc"
+        rt.state.selected().is_empty(),
+        "interactive elements dispatch to SolidJS without being selected in default mode"
     );
     let elements = rt.elements();
     assert!(
@@ -374,9 +371,9 @@ fn reload_from_disk_preserves_camera_and_recovers_from_errors() {
     settle(&mut rt, 14);
     let camera_before = (rt.state.camera().scale(), rt.state.camera().pan());
 
-    // Select box a so selection persistence can be checked as well.
-    let a = rt.state.node_by_public_id("a").unwrap();
-    let rect = rt.state.layout().get(a).unwrap().rect;
+    // Select non-interactive box c so selection persistence can be checked as well.
+    let c = rt.state.node_by_public_id("c").unwrap();
+    let rect = rt.state.layout().get(c).unwrap().rect;
     let center = rt.state.camera().world_to_screen([
         rect.x as f32 + rect.w as f32 * 0.5,
         rect.y as f32 + rect.h as f32 * 0.5,
@@ -1830,4 +1827,574 @@ export default function Scene() {
     let mut painter = CpuPainter::new(2);
     let captured = capture_png(&mut rt, &mut painter, 1024, 768);
     assert!(captured.non_background > 100);
+}
+
+fn clipboard_text(board: &rune::clipboard::MemoryClipboard) -> Option<String> {
+    board.text().map(|text| text.as_str().to_owned())
+}
+
+fn open_project_page(fixture: &Fixture, page: &str) -> Runtime<ViewerState> {
+    let state = ViewerState::from_path(fixture.path(), Some(page)).expect("open project page");
+    assert_eq!(state.error(), None);
+    let mut rt = Runtime::new(state, view, (1024.0, 768.0), Env::new(false, 1.0));
+    attach_text(&mut rt.text.atlas);
+    rt.frame(0.0);
+    center_view_camera(&mut rt, 1.0);
+    rt
+}
+
+fn right_click(rt: &mut Runtime<ViewerState>, at: [f32; 2]) {
+    rt.pointer_move(at[0], at[1]);
+    rt.secondary_down(at[0], at[1]);
+    rt.secondary_up(at[0], at[1]);
+    settle(rt, 2);
+}
+
+fn has_element_key(rt: &Runtime<ViewerState>, key: &str) -> bool {
+    rt.elements()
+        .iter()
+        .any(|element| element.key.as_deref() == Some(key))
+}
+
+fn element_text_contains(rt: &Runtime<ViewerState>, key: &str, needle: &str) -> bool {
+    rt.elements().iter().any(|element| {
+        element.key.as_deref() == Some(key)
+            && element
+                .text
+                .as_deref()
+                .is_some_and(|text| text.contains(needle))
+    })
+}
+
+const REF_SCENE: &str = r#"export default function Scene() {
+  return (
+    <row id="root" gap={24}>
+      <box id="api" w={120} h={64}>API</box>
+      <text>Plain label</text>
+    </row>
+  );
+}
+"#;
+
+#[test]
+fn cmd_l_copies_selected_and_hovered_compact_inline_references() {
+    use rune::{Key, KeyEvent, Mods};
+
+    let fixture = Fixture::new("refs-inline");
+    fixture.write("pages/architecture.tsx", REF_SCENE);
+    let mut rt = open_project_page(&fixture, "architecture");
+    let board = rune::clipboard::memory();
+    rt.use_clipboard(&board);
+
+    // Hovered element with empty selection copies immediately without clicking.
+    let api = center_on_screen(&rt, "api");
+    rt.pointer_move(api[0], api[1]);
+    settle(&mut rt, 1);
+    assert!(rt.state.selected().is_empty());
+    rt.key(KeyEvent {
+        key: Key::Command('l'),
+        mods: Mods {
+            cmd: true,
+            ..Mods::default()
+        },
+    });
+    settle(&mut rt, 3);
+    assert_eq!(
+        clipboard_text(&board),
+        Some("pages/architecture.tsx:4 (<box id=\"api\">)".to_owned())
+    );
+    assert!(has_element_key(&rt, "copy-toast"));
+    assert!(element_text_contains(&rt, "copy-toast-text", "Copied:"));
+
+    // Selected element copies its reference even if the pointer is elsewhere.
+    let board_selected = rune::clipboard::memory();
+    rt.use_clipboard(&board_selected);
+    rt.pointer_move(1000.0, 740.0);
+    settle(&mut rt, 1);
+    rt.pointer_down(api[0], api[1]);
+    rt.pointer_up(api[0], api[1]);
+    settle(&mut rt, 2);
+    assert!(!rt.state.selected().is_empty());
+    rt.pointer_move(1000.0, 740.0);
+    settle(&mut rt, 1);
+    rt.key(KeyEvent {
+        key: Key::Command('l'),
+        mods: Mods {
+            cmd: true,
+            ..Mods::default()
+        },
+    });
+    settle(&mut rt, 3);
+    assert_eq!(
+        clipboard_text(&board_selected),
+        Some("pages/architecture.tsx:4 (<box id=\"api\">)".to_owned())
+    );
+
+    // Elements without a public id use the compact (<tag>) form.
+    let board_text = rune::clipboard::memory();
+    rt.use_clipboard(&board_text);
+    let plain = rt
+        .state
+        .scene()
+        .nodes()
+        .find(|node| {
+            node.kind() == solidraw_core::ElementKind::Text
+                && node.public_id().is_none()
+                && node.source().is_some_and(|source| source.loc.line == 5)
+        })
+        .expect("plain text node")
+        .id();
+    let rect = rt.state.layout().get(plain).expect("plain layout").rect;
+    let plain_center = rt.state.camera().world_to_screen([
+        (rect.x + rect.w * 0.5) as f32,
+        (rect.y + rect.h * 0.5) as f32,
+    ]);
+    // Clear selection by clicking empty canvas, then hover the un-id'd text.
+    rt.pointer_down(1000.0, 740.0);
+    rt.pointer_up(1000.0, 740.0);
+    settle(&mut rt, 2);
+    rt.pointer_move(plain_center[0], plain_center[1]);
+    settle(&mut rt, 1);
+    rt.key(KeyEvent {
+        key: Key::Command('l'),
+        mods: Mods {
+            cmd: true,
+            ..Mods::default()
+        },
+    });
+    settle(&mut rt, 3);
+    assert_eq!(
+        clipboard_text(&board_text),
+        Some("pages/architecture.tsx:5 (<text>)".to_owned())
+    );
+}
+
+#[test]
+fn cmd_l_over_mermaid_sub_element_copies_mermaid_part_reference() {
+    use rune::{Key, KeyEvent, Mods};
+
+    let fixture = Fixture::new("refs-mermaid");
+    fixture.write(
+        "pages/architecture.tsx",
+        r##"export default function Scene() {
+  return (
+    <col gap={12}>
+      <mermaid id="flow" w={400}>{`flowchart LR
+  api[API] --> db[(DB)]`}</mermaid>
+    </col>
+  );
+}
+"##,
+    );
+    let mut rt = open_project_page(&fixture, "architecture");
+    let board = rune::clipboard::memory();
+    rt.use_clipboard(&board);
+
+    let node = rt.state.node_by_public_id("flow").expect("mermaid node");
+    let (data, rect, parts) = {
+        let state = &rt.state;
+        let scene = state.scene();
+        let data = scene.node(node).unwrap().mermaid().unwrap().clone();
+        let rect = state.layout().get(node).unwrap().rect;
+        let parts = state.mermaid_parts(node).expect("mermaid parts");
+        (data, rect, parts)
+    };
+    let api = parts
+        .iter()
+        .find(|part| part.kind == solidraw_export::MermaidPartKind::Node && part.id == "api")
+        .expect("api part");
+    let scale = (rect.w / data.width).min(rect.h / data.height);
+    let offset_x = rect.x + (rect.w - data.width * scale) * 0.5;
+    let offset_y = rect.y + (rect.h - data.height * scale) * 0.5;
+    let world = [
+        (offset_x + (api.rect.x + api.rect.w * 0.5) * scale) as f32,
+        (offset_y + (api.rect.y + api.rect.h * 0.5) * scale) as f32,
+    ];
+    let at = rt.state.camera().world_to_screen(world);
+    rt.pointer_move(at[0], at[1]);
+    settle(&mut rt, 2);
+    assert!(rt.state.selected().is_empty());
+    assert!(!has_element_key(&rt, "inspect-label"));
+
+    rt.key(KeyEvent {
+        key: Key::Command('l'),
+        mods: Mods {
+            cmd: true,
+            ..Mods::default()
+        },
+    });
+    settle(&mut rt, 3);
+    assert_eq!(
+        clipboard_text(&board),
+        Some("pages/architecture.tsx:4 (<mermaid id=\"flow\">, node \"api\")".to_owned())
+    );
+}
+
+#[test]
+fn cmd_l_on_table_cells_copies_exact_cell_source_locations() {
+    use rune::{Key, KeyEvent, Mods};
+
+    let fixture = Fixture::new("refs-table");
+    let mut rt = open_scene(
+        &fixture,
+        r#"export default function Scene() {
+  return (
+    <table id="table" columns={[{}, {}]}>
+      <tr>
+        <text id="cell">Alpha</text>
+        <row id="layout-cell"><text>Nested</text></row>
+      </tr>
+    </table>
+  );
+}
+"#,
+    );
+    let board = rune::clipboard::memory();
+    rt.use_clipboard(&board);
+
+    let cell = center_on_screen(&rt, "cell");
+    rt.pointer_move(cell[0], cell[1]);
+    settle(&mut rt, 1);
+    rt.key(KeyEvent {
+        key: Key::Command('l'),
+        mods: Mods {
+            cmd: true,
+            ..Mods::default()
+        },
+    });
+    settle(&mut rt, 3);
+    assert_eq!(
+        clipboard_text(&board),
+        Some("scene.tsx:5 (<text id=\"cell\">)".to_owned())
+    );
+
+    let nested = {
+        let scene = rt.state.scene();
+        let id = scene
+            .nodes()
+            .find(|node| {
+                node.kind() == solidraw_core::ElementKind::Text
+                    && node.source().is_some_and(|source| source.loc.line == 6)
+                    && scene.text_content(node.id()) == "Nested"
+            })
+            .expect("nested text")
+            .id();
+        let rect = rt.state.layout().get(id).expect("nested layout").rect;
+        rt.state.camera().world_to_screen([
+            (rect.x + rect.w * 0.5) as f32,
+            (rect.y + rect.h * 0.5) as f32,
+        ])
+    };
+    rt.pointer_move(nested[0], nested[1]);
+    settle(&mut rt, 1);
+    rt.key(KeyEvent {
+        key: Key::Command('l'),
+        mods: Mods {
+            cmd: true,
+            ..Mods::default()
+        },
+    });
+    settle(&mut rt, 3);
+    assert_eq!(
+        clipboard_text(&board),
+        Some("scene.tsx:6 (<row id=\"layout-cell\">)".to_owned())
+    );
+}
+
+#[test]
+fn context_menu_items_copy_and_zoom_and_prevent_default_suppresses_it() {
+    use rune::{Key, KeyEvent, Mods, PointerButton};
+
+    let fixture = Fixture::new("context-menu");
+    let mut rt = open_scene(
+        &fixture,
+        r#"import { createSignal } from "solid-js";
+export default function Scene() {
+  const [blocked, setBlocked] = createSignal(false);
+  return (
+    <col gap={12}>
+      <text id="status">{blocked() ? "prevented" : "open"}</text>
+      <box id="a" w={120} h={64}>Alpha</box>
+      <box id="shield" w={120} h={64} onContextMenu={(event) => { event.preventDefault(); setBlocked(true); }}>Shield</box>
+    </col>
+  );
+}
+"#,
+    );
+    let board = rune::clipboard::memory();
+    rt.use_clipboard(&board);
+    let a = center_on_screen(&rt, "a");
+
+    right_click(&mut rt, a);
+    assert!(has_element_key(&rt, "context-menu"));
+    rt.click("context-copy-reference");
+    settle(&mut rt, 3);
+    assert_eq!(
+        clipboard_text(&board),
+        Some("scene.tsx:7 (<box id=\"a\">)".to_owned())
+    );
+    assert!(!has_element_key(&rt, "context-menu"));
+
+    right_click(&mut rt, a);
+    rt.click("context-copy-file-line");
+    settle(&mut rt, 3);
+    assert_eq!(clipboard_text(&board), Some("scene.tsx:7".to_owned()));
+
+    right_click(&mut rt, a);
+    rt.click("context-copy-selector");
+    settle(&mut rt, 3);
+    assert_eq!(clipboard_text(&board), Some("scene#a".to_owned()));
+
+    let before = (rt.state.camera().scale(), rt.state.camera().pan());
+    right_click(&mut rt, a);
+    assert!(has_element_key(&rt, "context-zoom-element"));
+    rt.click("context-zoom-element");
+    settle(&mut rt, 3);
+    assert!(!has_element_key(&rt, "context-menu"));
+    let after = (rt.state.camera().scale(), rt.state.camera().pan());
+    assert_ne!(after, before, "zoom to element changes the camera");
+    let rect = rt
+        .state
+        .layout()
+        .get(rt.state.node_by_public_id("a").unwrap())
+        .unwrap()
+        .rect;
+    let center = rt.state.camera().world_to_screen([
+        (rect.x + rect.w * 0.5) as f32,
+        (rect.y + rect.h * 0.5) as f32,
+    ]);
+    assert!(
+        (center[0] - 512.0).abs() < 2.0 && (center[1] - 384.0).abs() < 2.0,
+        "zoom to element centers it: {center:?}"
+    );
+
+    // onContextMenu with preventDefault suppresses the viewer menu.
+    let shield = center_on_screen(&rt, "shield");
+    right_click(&mut rt, shield);
+    assert!(!has_element_key(&rt, "context-menu"));
+    assert_eq!(text_of(&rt, "status"), "prevented");
+
+    // No selector item for elements without a public id.
+    let fixture_no_id = Fixture::new("context-menu-no-id");
+    let mut rt_no_id = open_scene(
+        &fixture_no_id,
+        r#"export default function Scene() {
+  return <box w={120} h={64}>Anon</box>;
+}
+"#,
+    );
+    let anon = {
+        let id = rt_no_id
+            .state
+            .scene()
+            .nodes()
+            .find(|node| node.kind() == solidraw_core::ElementKind::Box)
+            .expect("box")
+            .id();
+        let rect = rt_no_id.state.layout().get(id).unwrap().rect;
+        rt_no_id.state.camera().world_to_screen([
+            (rect.x + rect.w * 0.5) as f32,
+            (rect.y + rect.h * 0.5) as f32,
+        ])
+    };
+    right_click(&mut rt_no_id, anon);
+    assert!(has_element_key(&rt_no_id, "context-menu"));
+    assert!(!has_element_key(&rt_no_id, "context-copy-selector"));
+
+    // Dismissal on Escape, outside click, wheel zoom and middle-drag pan.
+    right_click(&mut rt, a);
+    rt.key(KeyEvent {
+        key: Key::Escape,
+        mods: Mods::default(),
+    });
+    settle(&mut rt, 2);
+    assert!(!has_element_key(&rt, "context-menu"));
+
+    right_click(&mut rt, a);
+    rt.pointer_down(1000.0, 740.0);
+    rt.pointer_up(1000.0, 740.0);
+    settle(&mut rt, 2);
+    assert!(!has_element_key(&rt, "context-menu"));
+
+    right_click(&mut rt, a);
+    rt.wheel_event(
+        rune::WheelEvent::new(0.0, 20.0)
+            .at(512.0, 384.0)
+            .precise(true),
+    );
+    settle(&mut rt, 2);
+    assert!(!has_element_key(&rt, "context-menu"));
+
+    right_click(&mut rt, a);
+    rt.button_down(900.0, 700.0, PointerButton::Middle);
+    rt.pointer_move(950.0, 730.0);
+    rt.button_up(950.0, 730.0, PointerButton::Middle);
+    settle(&mut rt, 2);
+    assert!(!has_element_key(&rt, "context-menu"));
+}
+
+#[test]
+fn inspect_mode_selects_interactive_elements_without_onclick_and_multi_select_copies() {
+    use rune::{Key, KeyEvent, Mods, PhysicalInput};
+
+    let fixture = Fixture::new("inspect-mode");
+    let mut rt = open_scene(
+        &fixture,
+        r#"import { createSignal } from "solid-js";
+export default function Scene() {
+  const [count, setCount] = createSignal(0);
+  return (
+    <col gap={12}>
+      <text id="count">{count()}</text>
+      <box id="btn" w={120} h={64} onClick={() => setCount((value) => value + 1)}>Button</box>
+      <box id="plain" w={120} h={64}>Plain</box>
+    </col>
+  );
+}
+"#,
+    );
+    let btn = center_on_screen(&rt, "btn");
+    let plain = center_on_screen(&rt, "plain");
+
+    // Default mode: SolidJS onClick fires and the interactive element is not selected.
+    rt.pointer_down(btn[0], btn[1]);
+    rt.pointer_up(btn[0], btn[1]);
+    settle(&mut rt, 3);
+    assert_eq!(text_of(&rt, "count"), "1");
+    assert!(rt.state.selected().is_empty());
+
+    // Toggle Inspect with I, hover shows outline + floating label.
+    rt.key(KeyEvent {
+        key: Key::Text("i".into()),
+        mods: Mods::default(),
+    });
+    settle(&mut rt, 2);
+    rt.pointer_move(btn[0], btn[1]);
+    settle(&mut rt, 2);
+    assert!(has_element_key(&rt, "inspect-highlight"));
+    assert!(element_text_contains(
+        &rt,
+        "inspect-label",
+        "<box id=\"btn\"> · scene.tsx:7"
+    ));
+
+    // Inspect click selects the interactive element without firing onClick.
+    rt.pointer_down(btn[0], btn[1]);
+    rt.pointer_up(btn[0], btn[1]);
+    settle(&mut rt, 3);
+    assert_eq!(text_of(&rt, "count"), "1");
+    assert!(rt.state.selected().iter().any(|loc| loc.line == 7));
+
+    // Shift+Click adds another element to the multi-selection.
+    rt.physical_input(PhysicalInput::Modifiers(Mods {
+        shift: true,
+        ..Mods::default()
+    }));
+    rt.pointer_move(plain[0], plain[1]);
+    rt.pointer_down(plain[0], plain[1]);
+    rt.pointer_up(plain[0], plain[1]);
+    rt.physical_input(PhysicalInput::Modifiers(Mods::default()));
+    settle(&mut rt, 3);
+    assert!(
+        rt.state.selected().iter().any(|loc| loc.line == 7)
+            && rt.state.selected().iter().any(|loc| loc.line == 8)
+    );
+
+    let board = rune::clipboard::memory();
+    rt.use_clipboard(&board);
+    rt.key(KeyEvent {
+        key: Key::Command('l'),
+        mods: Mods {
+            cmd: true,
+            ..Mods::default()
+        },
+    });
+    settle(&mut rt, 3);
+    assert_eq!(
+        clipboard_text(&board),
+        Some("scene.tsx:7 (<box id=\"btn\">)\nscene.tsx:8 (<box id=\"plain\">)".to_owned())
+    );
+
+    // Cmd+C must never trigger reference copying.
+    let board_c = rune::clipboard::memory();
+    rt.use_clipboard(&board_c);
+    rt.key(KeyEvent {
+        key: Key::Command('c'),
+        mods: Mods {
+            cmd: true,
+            ..Mods::default()
+        },
+    });
+    settle(&mut rt, 3);
+    assert_eq!(board_c.revision(), 0);
+    assert_eq!(clipboard_text(&board_c), None);
+}
+
+#[test]
+fn viewer_chrome_renders_dot_grid_controls_and_page_switcher() {
+    let fixture = Fixture::new("chrome");
+    let mut rt = setup_runtime(&fixture);
+    for key in [
+        "dot-grid",
+        "viewer-controls",
+        "zoom-out",
+        "zoom-in",
+        "zoom-indicator",
+        "fit-view",
+        "theme-toggle",
+        "inspect-toggle",
+    ] {
+        assert!(has_element_key(&rt, key), "missing chrome element {key}");
+    }
+    assert!(!has_element_key(&rt, "page-switcher"));
+    assert!(
+        has_element_key(&rt, "dot-grid-fine") || has_element_key(&rt, "dot-grid-coarse"),
+        "dot grid tile layer should render"
+    );
+    let before = rt.state.camera().scale();
+    rt.click("zoom-in");
+    settle(&mut rt, 2);
+    assert!(rt.state.camera().scale() > before);
+    rt.click("theme-toggle");
+    settle(&mut rt, 2);
+    assert!(has_element_key(&rt, "dot-grid"));
+
+    let fixture_pages = Fixture::new("chrome-pages");
+    fixture_pages.write(
+        "pages/index.tsx",
+        r#"export default function Page() { return <row id="one"><text id="label">First</text></row>; }"#,
+    );
+    fixture_pages.write(
+        "pages/second.tsx",
+        r#"export default function Page() { return <row id="two"><text id="label">Second</text></row>; }"#,
+    );
+    let state = ViewerState::from_path(fixture_pages.path(), None).expect("project");
+    let mut rt_pages = Runtime::new(state, view, (1024.0, 768.0), Env::new(false, 1.0));
+    attach_text(&mut rt_pages.text.atlas);
+    rt_pages.frame(0.0);
+    assert!(has_element_key(&rt_pages, "page-switcher"));
+    assert!(has_element_key(&rt_pages, "page-tab-1"));
+
+    // The dot grid paints visible pixels on an otherwise empty canvas in both themes.
+    let blank = Fixture::new("chrome-grid-pixels");
+    let mut rt_blank = open_scene(
+        &blank,
+        "export default function Scene() { return <row />; }",
+    );
+    let mut painter = CpuPainter::new(2);
+    let light = capture_png(&mut rt_blank, &mut painter, 1024, 768);
+    assert!(
+        light.non_background > 100,
+        "dot grid should paint visible dots in light theme ({} pixels)",
+        light.non_background
+    );
+    rt_blank.click("theme-toggle");
+    settle(&mut rt_blank, 2);
+    let dark = capture_png(&mut rt_blank, &mut painter, 1024, 768);
+    assert!(
+        dark.non_background > 100,
+        "dot grid should paint visible dots in dark theme ({} pixels)",
+        dark.non_background
+    );
+    assert_ne!(light.png, dark.png, "light and dark grids differ");
 }
