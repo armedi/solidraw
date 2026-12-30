@@ -27,7 +27,7 @@ export default function Counter() {
         when={count() > 0}
         fallback={<text id="hint" color="gray">Click Increase to start</text>}
       >
-        <note id="status" title="Running" anchor="increment" side="right">
+        <note id="status" title="Running" anchor="counter" side="right">
           The count is positive
         </note>
       </Show>

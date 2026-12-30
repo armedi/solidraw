@@ -9,7 +9,9 @@ use solidraw_core::{ElementKind, NodeId, Point, PropName, PropValue, SceneGraph}
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum ReferenceIssue {
     Missing,
-    Malformed,
+    MalformedEndpoint,
+    MalformedAnchor,
+    MalformedWaypoints,
     UnknownId(String),
     /// Arrows have no box, so nothing can attach to them.
     ArrowTarget(String),
@@ -23,7 +25,9 @@ impl fmt::Display for ReferenceIssue {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Missing => f.write_str("is missing"),
-            Self::Malformed => f.write_str("is neither an element id nor an [x, y] point"),
+            Self::MalformedEndpoint => f.write_str("is neither an element id nor an [x, y] point"),
+            Self::MalformedAnchor => f.write_str("must be a public element id"),
+            Self::MalformedWaypoints => f.write_str("must be a list of [x, y] points"),
             Self::UnknownId(id) => write!(f, "refers to unknown id \"{id}\""),
             Self::ArrowTarget(id) => write!(f, "refers to \"{id}\", which is an arrow"),
             Self::SelfAnchor(id) => write!(f, "refers to \"{id}\", which is part of the note"),
@@ -70,7 +74,7 @@ impl References {
             let resolved = match anchor {
                 None | Some(PropValue::Null) => Err(ReferenceIssue::Missing),
                 Some(PropValue::String(id)) => references.anchor_target(graph, note, id),
-                Some(_) => Err(ReferenceIssue::Malformed),
+                Some(_) => Err(ReferenceIssue::MalformedAnchor),
             };
             match resolved {
                 Ok(target) => {
@@ -181,7 +185,7 @@ impl References {
             {
                 Ok(())
             }
-            Some(_) => Err(ReferenceIssue::Malformed),
+            Some(_) => Err(ReferenceIssue::MalformedWaypoints),
         }
     }
 
@@ -197,7 +201,7 @@ impl References {
             Some(PropValue::String(id)) => self.lookup(graph, id).map(Endpoint::Node),
             Some(value) => parse_point(value)
                 .map(Endpoint::Point)
-                .ok_or(ReferenceIssue::Malformed),
+                .ok_or(ReferenceIssue::MalformedEndpoint),
         }
     }
 }

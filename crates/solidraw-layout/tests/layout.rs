@@ -1407,31 +1407,49 @@ fn box_label_prop_is_ignored_and_children_still_render() {
 
 #[test]
 fn box_wrap_wraps_children() {
-    let mut graph = SceneGraph::new();
-    let box_id = elem(
-        &mut graph,
-        NodeId::ROOT,
-        ElementKind::Box,
-        &[
-            ("w", PropValue::from(100.0)),
-            ("wrap", PropValue::from(true)),
-            ("align", PropValue::from("start")),
-        ],
-    );
-    let a = box_label(
-        &mut graph,
-        box_id,
-        "A",
-        &[("w", PropValue::from(60.0)), ("h", PropValue::from(20.0))],
-    );
-    let b = box_label(
-        &mut graph,
-        box_id,
-        "B",
-        &[("w", PropValue::from(60.0)), ("h", PropValue::from(20.0))],
-    );
-    let result = layout(&graph);
-    assert!(node(&result, b).rect.y > node(&result, a).rect.y);
+    for shape in [None, Some("ellipse"), Some("diamond")] {
+        let build = |wrap: bool| {
+            let mut graph = SceneGraph::new();
+            let mut props = vec![
+                ("w", PropValue::from(200.0)),
+                ("h", PropValue::from(60.0)),
+                ("align", PropValue::from("start")),
+            ];
+            if wrap {
+                props.push(("wrap", PropValue::from(true)));
+            }
+            if let Some(shape) = shape {
+                props.push(("shape", PropValue::from(shape)));
+            }
+            let box_id = elem(&mut graph, NodeId::ROOT, ElementKind::Box, &props);
+            let a = box_label(
+                &mut graph,
+                box_id,
+                "A",
+                &[("w", PropValue::from(60.0)), ("h", PropValue::from(30.0))],
+            );
+            let b = box_label(
+                &mut graph,
+                box_id,
+                "B",
+                &[("w", PropValue::from(60.0)), ("h", PropValue::from(30.0))],
+            );
+            (graph, a, b)
+        };
+        let (g0, a0, b0) = build(false);
+        let res0 = layout(&g0);
+        let a0 = node(&res0, a0).rect;
+        let b0 = node(&res0, b0).rect;
+        assert_close(b0.x, a0.x);
+        assert!(b0.y > a0.y, "shape={shape:?}");
+
+        let (g1, a1, b1) = build(true);
+        let res1 = layout(&g1);
+        let a1 = node(&res1, a1).rect;
+        let b1 = node(&res1, b1).rect;
+        assert!(b1.x > a1.x, "shape={shape:?} should wrap into a new column");
+        assert_close(b1.y, a1.y);
+    }
 }
 
 #[test]

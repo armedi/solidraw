@@ -114,7 +114,7 @@ fn every_route_goes_around_obstacles() {
         match route {
             "elbow" => assert!(is_orthogonal(path) && curves(path) == 0),
             "curve" => assert!(curves(path) > 0),
-            _ => assert!(curves(path) == 0),
+            _ => assert!(curves(path) == 0 && !is_orthogonal(path)),
         }
     }
 }

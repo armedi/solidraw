@@ -881,7 +881,7 @@ fn image_accepts_svg_file_sources() {
     ));
     std::fs::write(
         &path,
-        r##"<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20"><circle cx="10" cy="10" r="8" fill="#2563eb"/></svg>"##,
+        r##"<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20"><style>.dot{fill:#2563eb}</style><circle class="dot" cx="10" cy="10" r="8"/></svg>"##,
     )
     .unwrap();
     let path_text = path.to_string_lossy().to_string();
@@ -896,8 +896,21 @@ fn image_accepts_svg_file_sources() {
     )
     .unwrap();
     parse_svg(&svg);
-    assert!(svg.contains("<circle"), "{svg}");
-    assert!(svg.contains("#2563eb"), "{svg}");
+    let marker = "data:image/svg+xml;base64,";
+    let start = svg
+        .find(marker)
+        .expect("svg image is embedded as a data URI")
+        + marker.len();
+    let end = start + svg[start..].find('"').unwrap();
+    let decoded = base64::engine::general_purpose::STANDARD
+        .decode(&svg[start..end])
+        .unwrap();
+    let decoded = String::from_utf8(decoded).unwrap();
+    assert!(
+        decoded.contains("<style>.dot{fill:#2563eb}</style>"),
+        "{decoded}"
+    );
+    assert!(svg.contains("data-src="), "{svg}");
     let png = export_png(
         &graph,
         &solved,

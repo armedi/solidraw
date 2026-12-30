@@ -751,10 +751,15 @@ impl<'a> Emitter<'a> {
         if let Some(path) = resolve_asset_path(node, src)
             && let Some(text) = read_asset_text(&path)
             && (text.trim_start().starts_with('<')
-                || path.extension().is_some_and(|extension| extension == "svg"))
-            && let Some(markup) = render_svg_fragment(node.id(), &text, rect)
+                || path
+                    .extension()
+                    .and_then(|extension| extension.to_str())
+                    .is_some_and(|extension| extension.eq_ignore_ascii_case("svg")))
         {
-            self.out.push_str(&markup);
+            let encoded = base64::engine::general_purpose::STANDARD.encode(text.as_bytes());
+            let href = format!("data:image/svg+xml;base64,{encoded}");
+            self.out
+                .push_str(&image_element_with_source(&href, Some(src), rect));
             return;
         }
         if let Some((href, original)) = resolve_image_href(node, src) {

@@ -277,9 +277,7 @@ impl<'a> Builder<'a> {
                 | ElementKind::Svg
                 | ElementKind::Image
                 | ElementKind::Canvas
-        ) || (matches!(kind, ElementKind::Canvas)
-            && (node.prop(&PropName::Fill).is_some() || node.prop(&PropName::Stroke).is_some()))
-            || has_handlers
+        ) || has_handlers
             || node
                 .prop(&PropName::Opacity)
                 .and_then(parse_opacity)
