@@ -19,7 +19,7 @@ fn bundled_jsx_dts_declares_every_intrinsic_and_prop() {
             kind.as_str()
         );
     }
-    for legacy in ["geo: ", "stack: ", "mermaid: ", "rect: "] {
+    for legacy in ["geo: ", "stack: ", "rect: "] {
         assert!(
             !JSX_DTS.contains(legacy),
             "legacy tag `{legacy}` still present"
@@ -206,6 +206,11 @@ fn jsx_dts_enforces_the_single_way_schema() {
     assert!(!block("BoxProps").contains("label?: "));
     let svg = block("SvgProps");
     assert!(!svg.contains("code?: ") && !svg.contains("src?: "));
+    let mermaid = block("MermaidProps");
+    assert!(mermaid.contains("css?: string;"));
+    assert!(!mermaid.contains("code?: "));
+    assert!(!mermaid.contains("source?: "));
+    assert!(!mermaid.contains("src?: "));
     assert!(block("NoteProps").contains("anchor: string;"));
     assert!(!block("NoteProps").contains("anchor?:"));
     assert!(JSX_DTS.contains("onPointerDown?:"));

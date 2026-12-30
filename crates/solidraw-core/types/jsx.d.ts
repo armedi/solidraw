@@ -240,6 +240,13 @@ export type SvgProps = StyledProps & {
   children?: unknown;
 };
 
+export type MermaidProps = LayoutCommon & {
+  /** Author CSS scoped to this diagram, applied after Pele's theme variables. */
+  css?: string;
+  /** Mermaid diagram source, passed as children only. */
+  children?: unknown;
+};
+
 export type ImageProps = StyledProps & {
   src: string;
   children?: never;
@@ -264,6 +271,7 @@ export namespace JSX {
     tr: TableRowProps;
     note: NoteProps;
     svg: SvgProps;
+    mermaid: MermaidProps;
     image: ImageProps;
   }
 }

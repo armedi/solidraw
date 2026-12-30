@@ -49,6 +49,7 @@ pub enum ElementKind {
     Tr,
     Note,
     Svg,
+    Mermaid,
     Image,
 }
 
@@ -67,6 +68,7 @@ impl ElementKind {
         ElementKind::Tr,
         ElementKind::Note,
         ElementKind::Svg,
+        ElementKind::Mermaid,
         ElementKind::Image,
     ];
 
@@ -95,6 +97,7 @@ impl ElementKind {
             "tr" => Some(ElementKind::Tr),
             "note" => Some(ElementKind::Note),
             "svg" => Some(ElementKind::Svg),
+            "mermaid" => Some(ElementKind::Mermaid),
             "image" => Some(ElementKind::Image),
             _ => None,
         }
@@ -117,6 +120,7 @@ impl ElementKind {
             ElementKind::Tr => "tr",
             ElementKind::Note => "note",
             ElementKind::Svg => "svg",
+            ElementKind::Mermaid => "mermaid",
             ElementKind::Image => "image",
         }
     }

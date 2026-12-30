@@ -8,6 +8,7 @@
 pub mod diff;
 pub mod geometry;
 pub mod kind;
+pub mod mermaid;
 pub mod op;
 pub mod page;
 pub mod props;
@@ -23,6 +24,7 @@ pub use geometry::{
     nearest_on_segment,
 };
 pub use kind::{ElementKind, NodeId};
+pub use mermaid::MermaidData;
 pub use op::SceneOp;
 pub use page::{PageEntry, PagesMeta, natural_cmp, order_pages, order_slugs, page_slug};
 pub use props::{

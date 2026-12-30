@@ -96,6 +96,7 @@ define_prop_names! {
     ColSpan => "colSpan",
     RowSpan => "rowSpan",
     Src => "src",
+    Css => "css",
 }
 
 impl From<&str> for PropName {

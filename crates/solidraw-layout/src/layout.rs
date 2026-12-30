@@ -202,6 +202,10 @@ enum MeasureKind {
         style: TextStyle,
     },
     Media,
+    Intrinsic {
+        width: f64,
+        height: f64,
+    },
     Canvas {
         node_id: NodeId,
         inherited: TextStyle,
@@ -646,6 +650,24 @@ impl LayoutEngine {
                         stretched_h,
                     }
                 }
+                ElementKind::Mermaid => {
+                    if let Some(message) = node.mermaid_error() {
+                        MeasureKind::Text {
+                            text: mermaid_error_text(message),
+                            style: mermaid_error_style(),
+                        }
+                    } else if let Some(data) = node.mermaid() {
+                        let (width, height) = data
+                            .intrinsic_size()
+                            .unwrap_or((DEFAULT_MEDIA_WIDTH, DEFAULT_MEDIA_HEIGHT));
+                        MeasureKind::Intrinsic { width, height }
+                    } else {
+                        MeasureKind::Intrinsic {
+                            width: DEFAULT_MEDIA_WIDTH,
+                            height: DEFAULT_MEDIA_HEIGHT,
+                        }
+                    }
+                }
                 ElementKind::Svg | ElementKind::Image => MeasureKind::Media,
                 ElementKind::Box if is_box_island => MeasureKind::BoxIsland {
                     node_id,
@@ -1007,6 +1029,10 @@ impl LayoutEngine {
             None => {}
         }
 
+        let mermaid_error = kind == ElementKind::Mermaid && node.mermaid_error().is_some();
+        if mermaid_error && !has_explicit_size(props, &PropName::W) {
+            width = Dimension::from_length(360.0);
+        }
         style.size = TSize { width, height };
 
         let box_shape = if kind == ElementKind::Box {
@@ -1087,6 +1113,17 @@ impl LayoutEngine {
             ElementKind::Canvas => {
                 style.display = Display::Flex;
             }
+            ElementKind::Mermaid => {
+                style.display = Display::Flex;
+                if let Some((width, height)) = node
+                    .mermaid()
+                    .and_then(solidraw_core::MermaidData::intrinsic_size)
+                {
+                    style.aspect_ratio = Some((width / height) as f32);
+                } else if node.mermaid_error().is_none() {
+                    style.aspect_ratio = Some((DEFAULT_MEDIA_WIDTH / DEFAULT_MEDIA_HEIGHT) as f32);
+                }
+            }
             ElementKind::Svg | ElementKind::Image => {
                 style.aspect_ratio = Some((DEFAULT_MEDIA_WIDTH / DEFAULT_MEDIA_HEIGHT) as f32);
             }
@@ -1100,6 +1137,7 @@ impl LayoutEngine {
             ElementKind::Frame | ElementKind::Note => DEFAULT_CONTAINER_PADDING,
             ElementKind::Box => DEFAULT_BOX_PADDING,
             ElementKind::Canvas => DEFAULT_CANVAS_PADDING,
+            ElementKind::Mermaid if mermaid_error => 12.0,
             _ => 0.0,
         };
         let mut edges = if kind.is_layout_only() {
@@ -1172,6 +1210,19 @@ impl LayoutEngine {
                     width: DEFAULT_MEDIA_WIDTH as f32,
                     height: DEFAULT_MEDIA_HEIGHT as f32,
                 },
+                MeasureKind::Intrinsic { width, height } => {
+                    let (width, height) = (*width, *height);
+                    let computed_width = known_width.unwrap_or(width);
+                    let computed_height = match (known_width, known_height) {
+                        (_, Some(height)) => height,
+                        (Some(width_known), None) if width > 0.0 => width_known * (height / width),
+                        _ => height,
+                    };
+                    TSize {
+                        width: computed_width.max(0.0) as f32,
+                        height: computed_height.max(0.0) as f32,
+                    }
+                }
                 MeasureKind::Canvas {
                     node_id,
                     inherited,
@@ -1742,7 +1793,7 @@ impl LayoutEngine {
                 );
 
                 match node.kind() {
-                    ElementKind::Text => {
+                    ElementKind::Text | ElementKind::Mermaid => {
                         if let MeasureKind::Text { text, style } = &meta.measure {
                             let shaped = match built.text_constraints.get(&taffy_id) {
                                 Some(Some(width)) => self.text.shape(
@@ -2056,6 +2107,14 @@ fn table_cell_padding() -> taffy::geometry::Rect<LengthPercentage> {
         bottom: TABLE_CELL_PADDING_Y / 2.0,
         left: TABLE_CELL_PADDING_X / 2.0,
     })
+}
+
+fn mermaid_error_text(message: &str) -> String {
+    format!("Mermaid error\n{message}")
+}
+
+fn mermaid_error_style() -> TextStyle {
+    TextStyle::new(13.0, 500, solidraw_core::FontFamily::Sans)
 }
 
 /// Typography set on these elements is inherited by their content.

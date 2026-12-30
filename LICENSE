@@ -28,3 +28,10 @@ SoliDraw embeds Liberation Sans and Liberation Mono font files under
 crates/solidraw-layout/fonts/. Those fonts are licensed under the SIL Open Font
 License, Version 1.1. See crates/solidraw-layout/fonts/OFL.txt for the full
 license and copyright notice.
+
+Bundled Mermaid renderer
+
+SoliDraw embeds pele@1.13.0 under crates/solidraw-js/vendor/pele-1.13.0.global.js.
+Pele is Copyright (c) 2026 kepano and licensed under the MIT License. See
+crates/solidraw-js/vendor/pele-1.13.0.LICENSE.txt for the full license notice
+(including the ISC-licensed Lucide reset icon notice bundled by Pele).

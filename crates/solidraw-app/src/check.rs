@@ -231,5 +231,6 @@ fn code_name(code: DiagnosticCode) -> &'static str {
         DiagnosticCode::OverlappingNodes => "overlapping_nodes",
         DiagnosticCode::ClippedText => "clipped_text",
         DiagnosticCode::FrameOverflow => "frame_overflow",
+        DiagnosticCode::MermaidError => "mermaid_error",
     }
 }

@@ -106,6 +106,7 @@ All intrinsic tags are lowercase and DOM-free. Never access `window` or
 | `table` | Taffy Grid table with required `columns` (`ColumnDef[]`: `label`, `w`, `align`, `font`, `weight`, `color`), `title`, `w`, `striped`, `borders` (`rows`/`grid`/`none`). Column labels synthesize a bold header row; all labels omitted gives a headerless table. Rows are `<tr>` elements whose direct children are any primitive cell with optional `colSpan`/`rowSpan`; row props `footer`/`section`/`fill`. |
 | `note` | Callout anchored beside an element: `anchor` (required public id), `side` (top/right/bottom/left), `title`, text children, layout props. Missing or invalid anchors are errors. |
 | `svg` | Inline SVG markup via children only, e.g. `<svg w={64} h={64}>{'<circle cx="32" cy="32" r="16" />'}</svg>`; `w`, `h`. |
+| `mermaid` | Mermaid diagram rendered by embedded Pele: source as children only, preferably a template literal (``<mermaid>{`flowchart LR\n A --> B`}</mermaid>``); optional `css` scoped to the diagram and `w`/`h`; no per-project `pele` dependency. |
 | `image` | External project-relative image path (including `.svg`) or safe data URI via `src`; `w`, `h`. Remote URLs are not fetched during export. |
 
 Common layout props: `id`, `w`, `h`, `opacity`, `rotation`, `ref`. `x` and `y`

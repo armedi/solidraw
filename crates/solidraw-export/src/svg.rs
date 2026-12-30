@@ -16,6 +16,7 @@ use solidraw_layout::{
 
 use crate::ExportError;
 use crate::ExportOptions;
+use crate::mermaid::inline_mermaid_svg;
 
 /// Logical viewport of one export, in scene coordinates.
 #[derive(Clone, Debug)]
@@ -386,6 +387,11 @@ impl<'a> Emitter<'a> {
                     self.render_svg_asset(&node, entry.rect);
                 }
             }
+            ElementKind::Mermaid => {
+                if let Some(entry) = layout_entry.as_ref() {
+                    self.render_mermaid(&node, entry);
+                }
+            }
             ElementKind::Image => {
                 if let Some(entry) = layout_entry.as_ref() {
                     self.render_image_asset(&node, entry.rect);
@@ -658,6 +664,63 @@ impl<'a> Emitter<'a> {
             .prop_color(node, &PropName::Color, ColorRole::Text)
             .unwrap_or(self.tokens().text);
         draw_arrow(&mut self.out, arrow, stroke, label_color, self.theme);
+    }
+
+    fn render_mermaid(&mut self, node: &Node, entry: &ComputedLayout) {
+        if let Some(message) = node.mermaid_error() {
+            self.render_mermaid_error(entry, message);
+            return;
+        }
+        let Some(data) = node.mermaid() else {
+            self.render_mermaid_error(entry, "Mermaid diagram has not been rendered.");
+            return;
+        };
+        let css = node
+            .prop(&PropName::Css)
+            .and_then(PropValue::as_str)
+            .unwrap_or("");
+        match inline_mermaid_svg(&data.svg, self.theme, css) {
+            Ok(inlined) => {
+                if let Some(markup) = render_svg_fragment(node.id(), &inlined, entry.rect) {
+                    self.out.push_str(&markup);
+                } else {
+                    self.render_mermaid_error(entry, "Could not parse the rendered Mermaid SVG.");
+                }
+            }
+            Err(error) => self.render_mermaid_error(entry, &error.to_string()),
+        }
+    }
+
+    fn render_mermaid_error(&mut self, entry: &ComputedLayout, message: &str) {
+        let red = self.tokens().palette.red;
+        draw_rect(
+            &mut self.out,
+            entry.rect,
+            6.0,
+            Some(red.soft),
+            Some(red.solid),
+            1.0,
+        );
+        let lines = if entry.text_lines.is_empty() {
+            vec![LaidOutLine {
+                text: format!("Mermaid error\n{message}"),
+                rect: Rect::new(
+                    entry.rect.x + 12.0,
+                    entry.rect.y + 12.0,
+                    (entry.rect.w - 24.0).max(0.0),
+                    36.0,
+                ),
+                baseline: entry.rect.y + 28.0,
+                font_size: 13.0,
+                line_height: 18.2,
+                weight: 500,
+                family: FontFamily::Sans,
+                role: LineRole::Body,
+            }]
+        } else {
+            entry.text_lines.clone()
+        };
+        draw_lines(&mut self.out, &lines, red.text, red.text);
     }
 
     fn render_svg_asset(&mut self, node: &Node, rect: Rect) {

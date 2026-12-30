@@ -200,6 +200,7 @@ are DOM-free: accessing `window` or `document` throws the DOM-free error.
 | `<tr>` | Table row | direct children are any SoliDraw primitive cells (optionally `colSpan`/`rowSpan`); `footer`, `section`, `fill`, `id`, `ref`, pointer events |
 | `<note>` | Callout anchored beside an element | `anchor` (required public id), `title`, `side` (`top`, `right`, `bottom`, `left`; auto-chosen if omitted), `gap`, `pad`, `align`, `justify`, `wrap`, text children; missing or invalid anchors are errors |
 | `<svg>` | Inline SVG asset | inline SVG markup via children only; `w`, `h` (default 160×120 aspect) |
+| `<mermaid>` | Mermaid diagram rendered by embedded Pele | Mermaid source as children only, preferably a template literal so newlines survive (``<mermaid>{`flowchart LR\n A --> B`}</mermaid>``); optional `css` scoped to the diagram, `w`, `h` (one explicit dimension scales proportionally), `id`, layout props and pointer events. Uses no browser or project `pele` install |
 | `<image>` | Local image asset | `src` project-relative path (including `.svg`) or safe data URI; `w`, `h`; remote URLs are not fetched during export and draw a placeholder |
 
 ### Common props
@@ -218,6 +219,7 @@ are DOM-free: accessing `window` or `document` throws the DOM-free error.
 | `fromPort`, `toPort`, `route`, `startHead`, `endHead`, `bend`, `waypoints` | Arrow routing and caps. Ports: `top`, `right`, `bottom`, `left`, `center`. `route`: `straight`, `elbow`, `curve` (`elbow` keeps crisp corners). |
 | `anchor`, `side`, `colSpan`, `rowSpan` | Note attachment (required for `<note>`) and table cell spans on direct `<tr>` children (`>= 1`). |
 | `src` | Image asset source for `<image>`; local paths (including `.svg`) are embedded in SVG and PNG output. |
+| `css` | Author CSS scoped to a `<mermaid>` diagram, applied after Pele's light/dark `--pele-*` theme variables. |
 | `data-overlay` | Boolean or `"false"`/string marker that suppresses overlap warnings for an intentional overlay on that element (or all of a `<canvas>`'s content). |
 | `ref`, `data-*` | Opaque Solid refs and extra attributes; non-semantic props are preserved on scene nodes. |
 
