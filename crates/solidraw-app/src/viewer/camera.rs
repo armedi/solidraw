@@ -26,10 +26,24 @@ pub struct ViewerCamera {
     scale: f32,
     pan: [f32; 2],
     viewport: Cell<[f32; 2]>,
+    /// Screen-point spacing of the fine and coarse dot-grid layers.
+    grid_spacing: Cell<[f32; 2]>,
     /// Live uniform scale bound to the world layer.
     pub live_scale: rune::Live<f32>,
     /// Live screen offset bound to the world layer.
     pub live_offset: rune::Live<[f32; 2]>,
+    /// Live screen offset of the fine dot-grid tile.
+    pub live_grid_fine_offset: rune::Live<[f32; 2]>,
+    /// Live screen offset of the coarse dot-grid tile.
+    pub live_grid_coarse_offset: rune::Live<[f32; 2]>,
+}
+
+fn grid_offset(pan: f32, spacing: f32) -> f32 {
+    if pan.is_finite() && spacing.is_finite() && spacing > 0.0 {
+        (pan + spacing * 0.5).rem_euclid(spacing)
+    } else {
+        0.0
+    }
 }
 
 impl ViewerCamera {
@@ -38,9 +52,43 @@ impl ViewerCamera {
             scale: 1.0,
             pan: [0.0, 0.0],
             viewport: Cell::new(viewport),
+            grid_spacing: Cell::new([24.0, 48.0]),
             live_scale: rune::Live::new(1.0),
             live_offset: rune::Live::new([0.0, 0.0]),
+            live_grid_fine_offset: rune::Live::new([
+                grid_offset(0.0, 24.0),
+                grid_offset(0.0, 24.0),
+            ]),
+            live_grid_coarse_offset: rune::Live::new([
+                grid_offset(0.0, 48.0),
+                grid_offset(0.0, 48.0),
+            ]),
         }
+    }
+
+    /// Updates the screen-point spacing of the two dot-grid tile layers for the current zoom.
+    pub fn set_grid_spacing(&self, fine: f32, coarse: f32) {
+        let spacing = [fine, coarse];
+        if spacing
+            .iter()
+            .all(|value| value.is_finite() && *value > 0.0)
+            && self.grid_spacing.get() != spacing
+        {
+            self.grid_spacing.set(spacing);
+            self.publish_grid_offsets();
+        }
+    }
+
+    fn publish_grid_offsets(&self) {
+        let [fine, coarse] = self.grid_spacing.get();
+        self.live_grid_fine_offset.set([
+            grid_offset(self.pan[0], fine),
+            grid_offset(self.pan[1], fine),
+        ]);
+        self.live_grid_coarse_offset.set([
+            grid_offset(self.pan[0], coarse),
+            grid_offset(self.pan[1], coarse),
+        ]);
     }
 
     pub fn scale(&self) -> f32 {
@@ -72,6 +120,7 @@ impl ViewerCamera {
         self.pan = pan;
         self.live_scale.set(scale);
         self.live_offset.set(pan);
+        self.publish_grid_offsets();
     }
 
     fn clamp_scale(&self, scale: f32) -> f32 {
@@ -81,6 +130,7 @@ impl ViewerCamera {
     fn sync_live(&self, tx: &mut Tx, live_only: bool) {
         self.live_scale.set(self.scale);
         self.live_offset.set(self.pan);
+        self.publish_grid_offsets();
         if live_only {
             tx.live_only();
         } else {
@@ -186,15 +236,19 @@ impl ViewerCamera {
 
     /// Wheel handling: plain wheel zooms anchored at the cursor; Shift/Ctrl/Cmd/Alt or touch
     /// wheel pans. Mirrors Rune's `WheelMode::Zoom`.
-    pub fn handle_wheel(&mut self, event: WheelEvent, tx: &mut Tx) -> bool {
+    pub fn handle_wheel(&mut self, event: WheelEvent, tx: &mut Tx, live: bool) -> bool {
         let modified = !event.touch
             && (event.mods.shift || event.mods.ctrl || event.mods.cmd || event.mods.alt);
         if modified || event.touch {
             if event.touch && event.dx == 0.0 && event.dy == 0.0 {
-                tx.live_only();
+                if live {
+                    tx.live_only();
+                } else {
+                    tx.instant();
+                }
                 return true;
             }
-            self.pan_by([event.dx, event.dy], tx, true);
+            self.pan_by([event.dx, event.dy], tx, live);
             return true;
         }
         if event.dy.is_finite() && event.dy != 0.0 {
@@ -203,18 +257,18 @@ impl ViewerCamera {
             let factor = (event.dy.clamp(-30.0, 30.0) / 100.0).exp();
             self.zoom_at(self.scale * factor, [event.x, event.y], tx);
         } else if event.dx != 0.0 {
-            self.pan_by([event.dx, 0.0], tx, true);
+            self.pan_by([event.dx, 0.0], tx, live);
         }
         true
     }
 
     /// Trackpad/touchscreen pinch zoom anchored at the pointer; synthetic Ctrl+wheel
     /// (`wheel == true`) pans vertically as in Rune's `WheelMode::Zoom`.
-    pub fn handle_magnify(&mut self, event: MagnifyEvent, tx: &mut Tx) -> bool {
+    pub fn handle_magnify(&mut self, event: MagnifyEvent, tx: &mut Tx, live: bool) -> bool {
         if event.wheel {
             let dy = event.delta * 200.0;
             if dy.is_finite() && dy != 0.0 {
-                self.pan_by([0.0, dy], tx, true);
+                self.pan_by([0.0, dy], tx, live);
             }
             return true;
         }

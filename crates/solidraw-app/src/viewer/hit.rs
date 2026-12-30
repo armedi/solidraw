@@ -2,7 +2,7 @@
 
 use std::collections::BTreeSet;
 
-use solidraw_core::{ElementKind, Node, NodeId, Point, PropName, Rect, SceneGraph, SourceLoc};
+use solidraw_core::{ElementKind, Node, NodeId, Point, PropName, Rect, SceneGraph};
 use solidraw_layout::{LayoutResult, Turn};
 
 /// Screen-space pointer slop used when picking arrows, in points.
@@ -153,36 +153,28 @@ pub fn hit_test_world(
 }
 
 /// All attached visual nodes/arrows whose bounds intersect a world-space marquee rectangle.
-pub fn marquee_hit(
-    graph: &SceneGraph,
-    layout: &LayoutResult,
-    marquee: Rect,
-) -> BTreeSet<SourceLoc> {
+pub fn marquee_hit(graph: &SceneGraph, layout: &LayoutResult, marquee: Rect) -> BTreeSet<NodeId> {
     let mut selected = BTreeSet::new();
     for id in graph.descendants(NodeId::ROOT) {
         let Some(node) = graph.node(id) else {
             continue;
         };
-        if !is_hittable(node) {
+        if !is_hittable(node) || node.source().is_none() {
             continue;
         }
         let Some(entry) = layout.get(id) else {
             continue;
         };
-        if Turn::of(graph, layout, id).meets(entry.rect, marquee)
-            && let Some(source) = node.source()
-        {
-            selected.insert(source.loc.clone());
+        if Turn::of(graph, layout, id).meets(entry.rect, marquee) {
+            selected.insert(id);
         }
     }
     for (id, arrow) in &layout.arrows {
         let Some(node) = graph.node(*id) else {
             continue;
         };
-        if Turn::of(graph, layout, *id).meets(arrow.bounds(), marquee)
-            && let Some(source) = node.source()
-        {
-            selected.insert(source.loc.clone());
+        if node.source().is_some() && Turn::of(graph, layout, *id).meets(arrow.bounds(), marquee) {
+            selected.insert(*id);
         }
     }
     selected
