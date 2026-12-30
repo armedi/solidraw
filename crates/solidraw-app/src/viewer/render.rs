@@ -24,12 +24,12 @@ use solidraw_core::{
     SceneGraph, SourceLoc, Theme,
 };
 use solidraw_layout::{
-    ComputedLayout, LaidOutLine, LayoutResult, LineRole, ResolvedShape, RoutedArrow,
+    ComputedLayout, LaidOutLine, LayoutResult, LineRole, ResolvedShape, RoutedArrow, Turn,
 };
 
 use crate::viewer::ViewerState;
 use crate::viewer::hit::ARROW_HIT_TOLERANCE_PX;
-use crate::viewer::turn::Turn;
+use crate::viewer::turn::Place;
 
 pub type AssetCache = RefCell<HashMap<String, Option<Pixels>>>;
 

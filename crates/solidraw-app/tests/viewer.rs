@@ -1184,3 +1184,59 @@ export default function Scene() {
         element.rect
     );
 }
+
+#[test]
+fn an_unpainted_canvas_does_not_take_clicks_from_what_shows_through_it() {
+    let fixture = Fixture::new("clear-canvas");
+    let rt = open_scene(
+        &fixture,
+        r##"
+export default function Scene() {
+  return (
+    <canvas id="cv" w={700} h={500}>
+      <box id="seen" x={50} y={50} w={200} h={100} />
+      <canvas id="clear" x={150} y={50} w={200} h={100} />
+      <box id="hidden" x={50} y={250} w={200} h={100} />
+      <canvas id="painted" x={150} y={250} w={200} h={100} fill="#ffffff" />
+      <frame id="holder" x={400} y={50} w={200} h={200}>
+        <canvas id="inner" w={100} h={100} />
+      </frame>
+    </canvas>
+  );
+}
+"##,
+    );
+    for (x, y, name) in [
+        (200.0, 100.0, "seen"),
+        (300.0, 100.0, "clear"),
+        (200.0, 300.0, "painted"),
+    ] {
+        assert_eq!(
+            rt.state.hit_test_screen(on_canvas(&rt, x, y)),
+            rt.state.node_by_public_id(name),
+            "({x},{y})"
+        );
+    }
+    assert_eq!(
+        rt.state.hit_test_screen(center_on_screen(&rt, "inner")),
+        rt.state.node_by_public_id("inner")
+    );
+}
+
+#[test]
+fn fitting_the_view_uses_the_rotated_size() {
+    let zoom = |name: &str, props: &str| {
+        let fixture = Fixture::new(name);
+        let rt = open_scene(
+            &fixture,
+            &format!("export default function Scene() {{ return <box id=\"a\" {props} />; }}"),
+        );
+        rt.state.camera().scale()
+    };
+    let turned = zoom("fit-turned", "w={30} h={800} rotation={90}");
+    let upright = zoom("fit-upright", "w={800} h={30}");
+    assert!(
+        (turned - upright).abs() < 0.01,
+        "{turned} should be {upright}"
+    );
+}

@@ -1347,3 +1347,34 @@ fn an_arrow_end_dropped_inside_a_rotated_parent_lands_under_the_pointer() {
     let compact: String = edited.chars().filter(|c| !c.is_whitespace()).collect();
     assert!(compact.contains("to={{x:240,y:60}}"), "{edited}");
 }
+
+#[test]
+fn the_end_of_a_rotated_arrow_lands_under_the_pointer() {
+    let source = r#"export default function Scene() {
+  return (
+    <canvas id="cv" w={700} h={700}>
+      <arrow id="e" from={{ x: 200, y: 300 }} to={{ x: 400, y: 300 }} route="straight" rotation={90} />
+    </canvas>
+  );
+}
+"#;
+    let fixture = Fixture::new("own-rotation");
+    let mut rt = setup(&fixture, source);
+    // Drawn from (300,200) down to (300,400).
+    let on_arrow = turned_point(&rt, 300.0, 260.0);
+    click(&mut rt, on_arrow);
+    let from = turned_point(&rt, 300.0, 400.0);
+    let to = turned_point(&rt, 360.0, 450.0);
+    drag(&mut rt, from, to);
+    assert_ne!(fixture.read(), source, "the drag should be written");
+    let edge = rt.state.node_by_public_id("e").unwrap();
+    let path = rt.state.layout().arrow(edge).unwrap().path.clone();
+    let end = match *path.segments.last().unwrap() {
+        PathSegment::Line { to } | PathSegment::Cubic { to, .. } => to,
+    };
+    let middle = path.start.lerp(end, 0.5);
+    let drawn = Point::new(middle.x - (end.y - middle.y), middle.y + (end.x - middle.x));
+    let origin = node_rect(&rt, "cv");
+    let goal = Point::new(origin.x + 360.0, origin.y + 450.0);
+    assert!(drawn.distance(goal) < 0.3, "{drawn:?} should be {goal:?}");
+}

@@ -5,6 +5,7 @@ mod common;
 use common::{Scene, overlap, scene};
 use serde_json::{Value, json};
 use solidraw_core::{ArrowHead, CubicBezier, Path, PathSegment, Point, Rect, Side};
+use solidraw_layout::Turn;
 
 fn node(id: &str, x: f64, y: f64) -> Value {
     json!(["box", {"id": id, "x": x, "y": y, "w": 80, "h": 40}])
@@ -373,4 +374,77 @@ fn routed_layout_round_trips_through_json() {
     assert_eq!(arrow["route"], "ortho");
     assert_eq!(arrow["segments"][0]["type"], "line");
     assert!(arrow["start"]["x"].is_number() && arrow["labelRect"]["w"].is_number());
+}
+
+#[test]
+fn arrows_attach_to_the_turned_outline_of_a_rotated_box() {
+    for route in ["straight", "curve", "ortho"] {
+        let scene = canvas(vec![
+            json!(["box", {"id": "bar", "x": 0, "y": 200, "w": 200, "h": 30, "rotation": 90}]),
+            node("b", 400.0, 195.0),
+            json!(["arrow", {"id": "e", "from": "bar", "to": "b", "route": route}]),
+        ]);
+        let bar = scene.rect("bar").center();
+        let arrow = scene.arrow("e");
+        assert_eq!(arrow.start_side, Some(Side::Right));
+        // Drawn 30 wide and 200 high.
+        assert!(
+            (arrow.path.start.x - (bar.x + 15.0)).abs() < 1e-6,
+            "{route}: {:?} from {bar:?}",
+            arrow.path.start
+        );
+        assert!((arrow.path.start.y - bar.y).abs() < 100.0);
+        assert_eq!(arrow.path.segments.len(), 1, "{route} runs directly");
+    }
+}
+
+#[test]
+fn arrows_touch_a_slanted_outline() {
+    let scene = canvas(vec![
+        json!(["box", {"id": "a", "x": 100, "y": 100, "w": 200, "h": 40, "radius": 0, "rotation": 45}]),
+        node("b", 500.0, 100.0),
+        json!(["arrow", {"id": "e", "from": "a", "to": "b", "route": "straight"}]),
+    ]);
+    let center = scene.rect("a").center();
+    let start = scene.arrow("e").path.start;
+    // Turn the start back upright: it has to be on the box's border.
+    let (dx, dy) = (start.x - center.x, start.y - center.y);
+    let half = std::f64::consts::FRAC_1_SQRT_2;
+    let upright = Point::new(center.x + (dx + dy) * half, center.y + (dy - dx) * half);
+    assert!(
+        on_border(upright, &scene.rect("a")),
+        "{upright:?} is not on {:?}",
+        scene.rect("a")
+    );
+    assert_eq!(scene.arrow("e").path.segments.len(), 1);
+}
+
+#[test]
+fn an_arrow_inside_a_rotated_parent_reaches_a_box_outside_it() {
+    let scene = canvas(vec![
+        json!(["canvas", {"id": "in", "x": 100, "y": 100, "w": 200, "h": 200, "pad": 0, "rotation": 90},
+            json!(["box", {"id": "a", "x": 80, "y": 80, "w": 40, "h": 40}]),
+            json!(["arrow", {"id": "e", "from": "a", "to": "b", "route": "straight"}])
+        ]),
+        json!(["box", {"id": "b", "x": 500, "y": 180, "w": 80, "h": 40}]),
+    ]);
+    let turn = Turn::of(&scene.graph, &scene.result, scene.id("e"));
+    let drawn = turn.point(end(&scene.arrow("e").path));
+    assert!(
+        on_border(drawn, &scene.rect("b")) && (drawn.x - scene.rect("b").x).abs() < 1e-6,
+        "{drawn:?} should be on the left of {:?}",
+        scene.rect("b")
+    );
+}
+
+#[test]
+fn a_note_keeps_clear_of_its_rotated_target() {
+    let scene = canvas(vec![
+        json!(["box", {"id": "bar", "x": 200, "y": 200, "w": 200, "h": 30, "rotation": 90}]),
+        json!(["note", {"id": "n", "anchor": "bar", "side": "bottom"}, "Hi"]),
+    ]);
+    let bar = scene.rect("bar").center();
+    let note = scene.rect("n");
+    let gap = note.y - (bar.y + 100.0);
+    assert!((0.0..40.0).contains(&gap), "gap below the bar is {gap}");
 }

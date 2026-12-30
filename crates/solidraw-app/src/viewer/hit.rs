@@ -3,9 +3,7 @@
 use std::collections::BTreeSet;
 
 use solidraw_core::{ElementKind, Node, NodeId, Point, PropName, Rect, SceneGraph, SourceLoc};
-use solidraw_layout::LayoutResult;
-
-use super::turn::Turn;
+use solidraw_layout::{LayoutResult, Turn};
 
 /// Screen-space pointer slop used when picking arrows, in points.
 pub const ARROW_HIT_TOLERANCE_PX: f64 = 6.0;
@@ -29,6 +27,16 @@ fn is_leaf_visual(graph: &SceneGraph, node: &Node) -> bool {
         )
 }
 
+/// Whether a layout-only element shows or handles anything itself.
+fn is_styled(node: &Node) -> bool {
+    node.prop(&PropName::Fill).is_some()
+        || node.prop(&PropName::Stroke).is_some()
+        || node
+            .props()
+            .iter()
+            .any(|(name, value)| value.is_handler() && name.as_str().starts_with("on"))
+}
+
 fn is_hittable(node: &Node) -> bool {
     match node.kind() {
         ElementKind::Box
@@ -45,12 +53,7 @@ fn is_hittable(node: &Node) -> bool {
         ElementKind::Root | ElementKind::TextNode => false,
         _ => {
             // Layout-only containers become pickable when styled or carrying an event handler.
-            node.prop(&PropName::Fill).is_some()
-                || node.prop(&PropName::Stroke).is_some()
-                || node
-                    .props()
-                    .iter()
-                    .any(|(name, value)| value.is_handler() && name.as_str().starts_with("on"))
+            is_styled(node)
         }
     }
 }
@@ -70,7 +73,7 @@ pub fn hit_test_world(
     arrow_tolerance: f64,
 ) -> Option<NodeId> {
     let order: Vec<NodeId> = graph.descendants(NodeId::ROOT).collect();
-    let front = order.into_iter().rev().find(|id| {
+    let under_pointer = order.into_iter().rev().filter(|id| {
         graph.node(*id).is_some_and(is_hittable)
             && layout.get(*id).is_some_and(|entry| {
                 entry
@@ -78,6 +81,32 @@ pub fn hit_test_world(
                     .contains(Turn::of(graph, layout, *id).undo_point(world))
             })
     });
+    let mut front = None;
+    for id in under_pointer {
+        let clear = graph
+            .node(id)
+            .is_some_and(|node| node.kind() == ElementKind::Canvas && !is_styled(node));
+        match front {
+            // What shows through an unpainted canvas is picked before the canvas, unless the
+            // canvas lies in it.
+            Some(canvas) => {
+                let mut around = std::iter::successors(Some(canvas), |id| graph.parent(*id));
+                if around.any(|outer| outer == id) {
+                    break;
+                }
+                if !clear {
+                    front = Some(id);
+                    break;
+                }
+            }
+            None => {
+                front = Some(id);
+                if !clear {
+                    break;
+                }
+            }
+        }
+    }
     if let Some(id) = front
         && graph
             .node(id)

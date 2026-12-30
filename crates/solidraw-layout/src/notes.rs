@@ -8,6 +8,7 @@ use crate::arrows::solved_layout;
 use crate::references::ancestors_or_self;
 use crate::result::ComputedLayout;
 use crate::style::NOTE_ANCHOR_MARGIN;
+use crate::turn::Turn;
 
 /// Sides tried, in order, when a note does not choose one.
 const PREFERENCE: [Side; 4] = [Side::Right, Side::Bottom, Side::Left, Side::Top];
@@ -28,12 +29,13 @@ pub(crate) fn place_note(
     let Some((target, layout)) = solved_layout(graph, nodes, target) else {
         return Rect::new(0.0, 0.0, w, h);
     };
+    let target_rect = Turn::seen_from(graph, nodes, target, note).bounds(layout.rect);
     let around: Vec<NodeId> = ancestors_or_self(graph, target).collect();
     let beside = |side: Side| {
         let base = attached
             .get(&(target, side))
-            .map_or(layout.rect, |taken| taken.union(&layout.rect));
-        let center = layout.rect.center();
+            .map_or(target_rect, |taken| taken.union(&target_rect));
+        let center = target_rect.center();
         let (x, y) = match side {
             Side::Top => (center.x - w / 2.0, base.y - NOTE_ANCHOR_MARGIN - h),
             Side::Bottom => (center.x - w / 2.0, base.bottom() + NOTE_ANCHOR_MARGIN),

@@ -1,6 +1,7 @@
 //! `<arrow>` resolution: endpoints, sides, shared ports, routes and labels.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::f64::consts::{FRAC_PI_2, TAU};
 
 use solidraw_core::{
     ArrowHead, Direction, ElementKind, NodeId, Path, Point, PropName, PropValue, Props, Rect,
@@ -18,6 +19,7 @@ use crate::route::{
 use crate::style::{TextStyle, parse_px_prop};
 use crate::table::to_output_lines;
 use crate::text::{ShapedText, TextSystem, WrapMode};
+use crate::turn::Turn;
 
 /// Corner radius of `route="ortho"`.
 const ORTHO_RADII: [f64; 3] = [8.0, 4.0, 2.0];
@@ -70,7 +72,7 @@ pub(crate) fn flow_axis(props: &Props) -> (bool, bool) {
 #[derive(Clone, Copy)]
 struct End {
     node: Option<NodeId>,
-    /// Zero-sized for an explicit point.
+    /// As seen from the arrow's parent. Zero-sized for an explicit point.
     rect: Rect,
     /// Box side the arrow attaches to, or the authored port of a point.
     side: Option<Side>,
@@ -85,6 +87,10 @@ struct Pending {
     /// Position of each end along its side, relative to the side's middle.
     offsets: [f64; 2],
     waypoints: Vec<Point>,
+    /// Drawn outline of each end that is turned relative to the arrow.
+    outlines: [Option<Vec<Point>>; 2],
+    /// Turn of the arrow's parent. Arrows are only comparable within the same one.
+    frame: Turn,
 }
 
 /// Route every attached arrow whose endpoints resolve.
@@ -103,15 +109,21 @@ pub(crate) fn route_arrows(
 
     let mut routed = BTreeMap::new();
     let mut in_the_way = Vec::new();
-    let mut channels: Vec<(Point, Point)> = Vec::new();
+    let mut channels: Vec<(Turn, (Point, Point))> = Vec::new();
     for arrow in &pending {
         let Some(node) = graph.node(arrow.id) else {
             continue;
         };
-        let found = obstacles(graph, references, nodes, &arrow.ends);
+        let found = obstacles(graph, references, nodes, arrow);
         let terminals = terminals(nodes, arrow, &found);
+        // The bounds of a slanted end reach past its outline, so a direct line may enter them.
+        let slanted: Vec<NodeId> = (0..2)
+            .filter(|end| arrow.outlines[*end].is_some())
+            .filter(|end| !on_edge(terminals[*end].point, &arrow.ends[*end].rect))
+            .filter_map(|end| arrow.ends[end].node)
+            .collect();
         // A box that covers an endpoint is a backdrop, not an obstacle.
-        let boxes: Vec<Rect> = found
+        let found: Vec<(NodeId, Rect)> = found
             .into_iter()
             .filter(|(owner, rect)| {
                 arrow.ends.iter().any(|end| end.node == Some(*owner))
@@ -119,11 +131,25 @@ pub(crate) fn route_arrows(
                         .iter()
                         .any(|t| strictly_inside(t.point, rect) || strictly_inside(t.lead, rect))
             })
-            .map(|(_, rect)| rect)
             .collect();
-        let (path, points) = draw(arrow, node.props(), &terminals, &boxes, &channels);
+        let boxes: Vec<Rect> = found.iter().map(|(_, rect)| *rect).collect();
+        let in_line: Vec<Rect> = found
+            .iter()
+            .filter(|(owner, _)| !slanted.contains(owner))
+            .map(|(_, rect)| *rect)
+            .collect();
+        let near: Vec<(Point, Point)> = channels
+            .iter()
+            .filter(|(frame, _)| *frame == arrow.frame)
+            .map(|(_, channel)| *channel)
+            .collect();
+        let (path, points) = draw(arrow, node.props(), &terminals, &boxes, &in_line, &near);
         if matches!(arrow.route, Route::Ortho | Route::Elbow) {
-            channels.extend(points.windows(2).map(|pair| (pair[0], pair[1])));
+            channels.extend(
+                points
+                    .windows(2)
+                    .map(|pair| (arrow.frame, (pair[0], pair[1]))),
+            );
         }
         let head = |name: &PropName, default: ArrowHead| {
             node.prop(name)
@@ -152,7 +178,7 @@ pub(crate) fn route_arrows(
         .filter_map(|arrow| routed.get(&arrow.id))
         .map(|arrow| flatten(&arrow.path))
         .collect();
-    let mut labels: Vec<Rect> = Vec::new();
+    let mut labels: Vec<(Turn, Rect)> = Vec::new();
     for (index, (arrow, boxes)) in pending.iter().zip(&in_the_way).enumerate() {
         let Some((shaped, style, size)) = graph
             .node(arrow.id)
@@ -163,11 +189,16 @@ pub(crate) fn route_arrows(
         let others: Vec<&[Point]> = traces
             .iter()
             .enumerate()
-            .filter(|(other, _)| *other != index)
+            .filter(|(other, _)| *other != index && pending[*other].frame == arrow.frame)
             .map(|(_, trace)| trace.as_slice())
             .collect();
-        let rect = place_label(&traces[index], size, boxes, &labels, &others);
-        labels.push(rect);
+        let near: Vec<Rect> = labels
+            .iter()
+            .filter(|(frame, _)| *frame == arrow.frame)
+            .map(|(_, label)| *label)
+            .collect();
+        let rect = place_label(&traces[index], size, boxes, &near, &others);
+        labels.push((arrow.frame, rect));
         let mut lines = shaped.lines;
         for line in &mut lines {
             // Center each line of a multi-line label.
@@ -181,6 +212,10 @@ pub(crate) fn route_arrows(
         }
     }
     routed
+}
+
+fn on_edge(point: Point, rect: &Rect) -> bool {
+    !rect.inflate(-0.5).contains(point)
 }
 
 fn strictly_inside(point: Point, rect: &Rect) -> bool {
@@ -205,15 +240,26 @@ fn prepare(
     let resolve = |prop: &PropName| match references.endpoint(graph, id, prop).ok()? {
         Endpoint::Node(target) => {
             let (target, layout) = solved_layout(graph, nodes, target)?;
-            Some((Some(target), layout.rect))
+            let turn = Turn::seen_from(graph, nodes, target, id);
+            let outline = (!turn.is_none()).then(|| {
+                outline(layout)
+                    .into_iter()
+                    .map(|point| turn.point(point))
+                    .collect::<Vec<_>>()
+            });
+            let rect = outline
+                .as_ref()
+                .and_then(|points| Rect::from_points(points.iter().copied()))
+                .unwrap_or(layout.rect);
+            Some((Some(target), rect, outline))
         }
         Endpoint::Point(point) => {
             let point = to_scene(point);
-            Some((None, Rect::new(point.x, point.y, 0.0, 0.0)))
+            Some((None, Rect::new(point.x, point.y, 0.0, 0.0), None))
         }
     };
-    let (from, from_rect) = resolve(&PropName::From)?;
-    let (to, to_rect) = resolve(&PropName::To)?;
+    let (from, from_rect, from_outline) = resolve(&PropName::From)?;
+    let (to, to_rect, to_outline) = resolve(&PropName::To)?;
     let waypoints: Vec<Point> = node
         .prop(&PropName::Waypoints)
         .and_then(PropValue::as_array)
@@ -317,6 +363,11 @@ fn prepare(
         ],
         offsets: [0.0; 2],
         waypoints,
+        outlines: [from_outline, to_outline],
+        // The root is never turned, so this is the turn of everything around the arrow.
+        frame: node.parent().map_or(Turn::NONE, |parent| {
+            Turn::seen_from(graph, nodes, parent, NodeId::ROOT)
+        }),
     })
 }
 
@@ -485,6 +536,78 @@ fn outline_inset(
     }
 }
 
+/// Drawn outline of a box in its own coordinates, as a closed polygon.
+fn outline(layout: &ComputedLayout) -> Vec<Point> {
+    let rect = layout.rect;
+    let center = rect.center();
+    let arc = |center: Point, rx: f64, ry: f64, from: f64, to: f64, steps: u32| {
+        (0..=steps).map(move |step| {
+            let angle = from + (to - from) * f64::from(step) / f64::from(steps);
+            Point::new(center.x + rx * angle.cos(), center.y + ry * angle.sin())
+        })
+    };
+    match layout.resolved_shape {
+        Some(ResolvedShape::Ellipse) => {
+            arc(center, rect.w / 2.0, rect.h / 2.0, 0.0, TAU, 96).collect()
+        }
+        Some(ResolvedShape::Diamond) => vec![
+            Point::new(rect.right(), center.y),
+            Point::new(center.x, rect.bottom()),
+            Point::new(rect.x, center.y),
+            Point::new(center.x, rect.y),
+        ],
+        Some(ResolvedShape::Rect { radius } | ResolvedShape::Pill { radius }) if radius > 0.0 => [
+            (rect.right() - radius, rect.bottom() - radius),
+            (rect.x + radius, rect.bottom() - radius),
+            (rect.x + radius, rect.y + radius),
+            (rect.right() - radius, rect.y + radius),
+        ]
+        .into_iter()
+        .zip(0..4)
+        .flat_map(|((x, y), quarter)| {
+            let from = FRAC_PI_2 * f64::from(quarter);
+            arc(Point::new(x, y), radius, radius, from, from + FRAC_PI_2, 12)
+        })
+        .collect(),
+        _ => vec![
+            Point::new(rect.right(), rect.bottom()),
+            Point::new(rect.x, rect.bottom()),
+            Point::new(rect.x, rect.y),
+            Point::new(rect.right(), rect.y),
+        ],
+    }
+}
+
+/// How far inside its bounds a turned outline is, going in from `edge` against `outward`.
+fn turned_inset(outline: &[Point], edge: Point, outward: Dir) -> f64 {
+    // (along the side, into the box), measured from the edge.
+    let place = |point: Point| {
+        let (x, y) = (point.x - edge.x, point.y - edge.y);
+        match outward {
+            Dir::Right => (y, -x),
+            Dir::Left => (y, x),
+            Dir::Down => (x, -y),
+            Dir::Up => (x, y),
+        }
+    };
+    outline
+        .iter()
+        .zip(outline.iter().cycle().skip(1))
+        .filter_map(|(a, b)| {
+            let ((a, depth_a), (b, depth_b)) = (place(*a), place(*b));
+            if a.min(b) > 1e-6 || a.max(b) < -1e-6 {
+                return None;
+            }
+            if (b - a).abs() < 1e-9 {
+                return Some(depth_a.min(depth_b));
+            }
+            Some(depth_a + (depth_b - depth_a) * (-a / (b - a)).clamp(0.0, 1.0))
+        })
+        .reduce(f64::min)
+        .unwrap_or(0.0)
+        .max(0.0)
+}
+
 fn terminals(nodes: &Nodes, arrow: &Pending, obstacles: &[(NodeId, Rect)]) -> [Terminal; 2] {
     let mut out = [0, 1].map(|index| {
         let end = &arrow.ends[index];
@@ -524,7 +647,10 @@ fn terminals(nodes: &Nodes, arrow: &Pending, obstacles: &[(NodeId, Rect)]) -> [T
             .node
             .and_then(|id| nodes.get(&id))
             .and_then(|layout| layout.resolved_shape.as_ref());
-        let inset = outline_inset(shape, offset, half_length, half_depth);
+        let inset = match &arrow.outlines[index] {
+            Some(outline) => turned_inset(outline, edge, outward),
+            None => outline_inset(shape, offset, half_length, half_depth),
+        };
         let exit = if end.inward {
             outward.opposite()
         } else {
@@ -566,8 +692,9 @@ fn obstacles(
     graph: &SceneGraph,
     references: &References,
     nodes: &Nodes,
-    ends: &[End; 2],
+    arrow: &Pending,
 ) -> Vec<(NodeId, Rect)> {
+    let ends = &arrow.ends;
     let open: BTreeSet<NodeId> = ends
         .iter()
         .filter_map(|end| end.node)
@@ -584,7 +711,13 @@ fn obstacles(
         };
         if open.contains(&id) {
             if let Some(layout) = layout {
-                out.extend(layout.text_lines.iter().map(|line| (id, line.rect)));
+                let turn = Turn::seen_from(graph, nodes, id, arrow.id);
+                out.extend(
+                    layout
+                        .text_lines
+                        .iter()
+                        .map(|line| (id, turn.bounds(line.rect))),
+                );
             }
             stack.extend(
                 node.children()
@@ -603,7 +736,12 @@ fn obstacles(
             && layout.rect.w > 0.0
             && layout.rect.h > 0.0
         {
-            out.push((id, layout.rect));
+            let end = ends.iter().find(|end| end.node == Some(id));
+            let rect = end.map_or_else(
+                || Turn::seen_from(graph, nodes, id, arrow.id).bounds(layout.rect),
+                |end| end.rect,
+            );
+            out.push((id, rect));
         }
     }
     out
@@ -615,6 +753,7 @@ fn draw(
     props: &Props,
     terminals: &[Terminal; 2],
     boxes: &[Rect],
+    in_line: &[Rect],
     channels: &[(Point, Point)],
 ) -> (Path, Vec<Point>) {
     let [start, end] = terminals;
@@ -634,10 +773,10 @@ fn draw(
             direct.extend_from_slice(&arrow.waypoints);
             direct.push(end.point);
             let path = polyline(&direct);
-            if !arrow.waypoints.is_empty() || path_is_clear(&path, boxes) {
+            if !arrow.waypoints.is_empty() || path_is_clear(&path, in_line) {
                 return (path, direct);
             }
-            let points = pull_taut(&ortho(&[]), &half_clear(boxes, terminals));
+            let points = pull_taut(&ortho(&[]), &half_clear(in_line, terminals));
             (polyline(&points), points)
         }
         Route::Curve => {
@@ -647,10 +786,10 @@ fn draw(
             let bend = parse_px_prop(props, &PropName::Bend).unwrap_or(0.0);
             let path = bezier(start, end, bend);
             // An authored bend is a decision, not something to correct.
-            if bend != 0.0 || path_is_clear(&path, boxes) {
+            if bend != 0.0 || path_is_clear(&path, in_line) {
                 return (path, Vec::new());
             }
-            let points = pull_taut(&ortho(&[]), &half_clear(boxes, terminals));
+            let points = pull_taut(&ortho(&[]), &half_clear(in_line, terminals));
             (rounded_clear(&points, &CURVE_RADII, boxes), Vec::new())
         }
     }

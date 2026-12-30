@@ -16,6 +16,7 @@ mod route;
 mod style;
 mod table;
 mod text;
+mod turn;
 
 use thiserror::Error;
 
@@ -32,6 +33,7 @@ pub use style::{
 pub use text::{
     FONT_MONO_BOLD, FONT_MONO_REGULAR, FONT_SANS_BOLD, FONT_SANS_REGULAR, TextSystem, bundled_fonts,
 };
+pub use turn::Turn;
 
 /// Errors returned by layout solving.
 #[derive(Debug, Error)]

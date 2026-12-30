@@ -17,9 +17,10 @@ use solidraw_core::{
     CubicBezier, ElementKind, NodeId, Path as ScenePath, PathSegment, Point, PropName, PropValue,
     Rect, SourceLoc, ThemeTokens,
 };
+use solidraw_layout::Turn;
 use solidraw_tsx::{PatchError, PatchOp, PropPatchValue, apply_patch, generate_readable_id};
 
-use super::{ViewerState, rune_color, turn::Turn};
+use super::{ViewerState, rune_color, turn::Place};
 
 pub(super) const HANDLE_SCREEN_PX: f64 = 9.0;
 const HANDLE_HIT_PX: f64 = 9.0;
@@ -272,8 +273,8 @@ pub(super) struct ArrowDragState {
     pub which: ArrowHandleKind,
     start_screen: [f32; 2],
     moved: bool,
-    /// The turn the arrow is drawn with when the drag starts.
-    turn: Turn,
+    /// Where the pointer last was.
+    pointer: Point,
     pub target_box: Option<NodeId>,
     pub target_point: Option<(f64, f64)>,
     pub missing_id: bool,
@@ -1389,7 +1390,7 @@ impl ViewerState {
             which,
             start_screen: at_screen,
             moved: false,
-            turn: self.turn_of(arrow),
+            pointer: self.camera.point_at_screen(at_screen),
             target_box: None,
             target_point: None,
             missing_id: false,
@@ -1481,6 +1482,27 @@ impl ViewerState {
         None
     }
 
+    /// Apply an edit that puts a point of `arrow` at `world`. An arrow with a rotation of its own
+    /// turns about the middle of its path, which the edit moves, so repeat until it settles.
+    fn follow_pointer(
+        &mut self,
+        arrow: NodeId,
+        world: Point,
+        mut edit: impl FnMut(&mut Self, Point) -> bool,
+    ) -> bool {
+        let mut local = self.turn_of(arrow).undo_point(world);
+        let mut changed = false;
+        for _ in 0..32 {
+            changed |= edit(self, local);
+            let next = self.turn_of(arrow).undo_point(world);
+            if point_distance(next, local) < 0.02 {
+                break;
+            }
+            local = next;
+        }
+        changed
+    }
+
     pub(super) fn update_arrow_drag(
         &mut self,
         state: &mut ArrowDragState,
@@ -1495,8 +1517,9 @@ impl ViewerState {
             state.moved = true;
         }
         let world = self.camera.point_at_screen(at_screen);
+        state.pointer = world;
         // The arrow's points are authored inside the turn it is drawn with.
-        let local = state.turn.undo_point(world);
+        let local = self.turn_of(state.arrow).undo_point(world);
         match state.which {
             ArrowHandleKind::From | ArrowHandleKind::To => {
                 let prop_name = if state.which == ArrowHandleKind::From {
@@ -1558,9 +1581,9 @@ impl ViewerState {
                     }
                 }
             }
-            ArrowHandleKind::Bend => {
+            ArrowHandleKind::Bend => self.follow_pointer(state.arrow, world, |s, local| {
                 if state.waypoint_mode {
-                    let origin = self.arrow_origin(state.arrow);
+                    let origin = s.arrow_origin(state.arrow);
                     state.waypoints[state.waypoint_index] = (
                         round_tenth(local.x - origin.x),
                         round_tenth(local.y - origin.y),
@@ -1576,26 +1599,26 @@ impl ViewerState {
                             ]))
                         })
                         .collect();
-                    let _ = self.scene.set_prop(
+                    let _ = s.scene.set_prop(
                         state.arrow,
                         PropName::Waypoints,
                         PropValue::Array(points),
                     );
-                    self.reflow_preview();
+                    s.reflow_preview();
                     true
                 } else {
-                    let Some((start, end, _mid)) = self.arrow_handle_points(state.arrow) else {
+                    let Some((start, end, _mid)) = s.arrow_handle_points(state.arrow) else {
                         return false;
                     };
                     let bend = round_tenth(bend_from_pointer(start, end, local));
                     state.bent = true;
-                    let _ =
-                        self.scene
-                            .set_prop(state.arrow, PropName::Bend, PropValue::Number(bend));
-                    self.reflow_preview();
+                    let _ = s
+                        .scene
+                        .set_prop(state.arrow, PropName::Bend, PropValue::Number(bend));
+                    s.reflow_preview();
                     true
                 }
-            }
+            }),
         }
     }
 
@@ -1653,7 +1676,25 @@ impl ViewerState {
                         return;
                     };
                     PropPatchValue::String(public_id)
-                } else if let Some((x, y)) = state.target_point {
+                } else if let Some((mut x, mut y)) = state.target_point {
+                    if !Turn::own(&self.scene, &self.layout, state.arrow).is_none() {
+                        let origin = self.arrow_origin(state.arrow);
+                        let end = if state.which == ArrowHandleKind::From {
+                            PropName::From
+                        } else {
+                            PropName::To
+                        };
+                        self.follow_pointer(state.arrow, state.pointer, |s, local| {
+                            (x, y) = (local.x, local.y);
+                            let point = PropValue::Object(BTreeMap::from([
+                                ("x".to_owned(), PropValue::Number(x - origin.x)),
+                                ("y".to_owned(), PropValue::Number(y - origin.y)),
+                            ]));
+                            let _ = s.scene.set_prop(state.arrow, end.clone(), point);
+                            s.reflow_preview();
+                            true
+                        });
+                    }
                     let parent = self.scene.parent(state.arrow);
                     let origin = parent
                         .and_then(|parent| self.layout.get(parent))
