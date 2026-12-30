@@ -13,8 +13,8 @@ use crate::references::{
 };
 use crate::result::{ComputedLayout, LineRole, ResolvedShape, RoutedArrow};
 use crate::route::{
-    self, CLEARANCE, Dir, Terminal, bezier, flatten, length_inside, ortho_points, path_is_clear,
-    polyline, pull_taut, rounded_clear, spline,
+    self, Blockers, CLEARANCE, Dir, Terminal, bezier, flatten, length_inside, ortho_points,
+    path_is_clear, polyline, pull_taut, rounded_clear, spline,
 };
 use crate::style::{TextStyle, parse_px_prop};
 use crate::table::to_output_lines;
@@ -116,7 +116,8 @@ pub(crate) fn route_arrows(
         };
         let found = obstacles(graph, references, nodes, arrow);
         let terminals = terminals(nodes, arrow, &found);
-        // The bounds of a slanted end reach past its outline, so a direct line may enter them.
+        // The bounds of a slanted end reach past its outline, so a direct line may enter them,
+        // but not the outline.
         let slanted: Vec<NodeId> = (0..2)
             .filter(|end| arrow.outlines[*end].is_some())
             .filter(|end| !on_edge(terminals[*end].point, &arrow.ends[*end].rect))
@@ -138,12 +139,28 @@ pub(crate) fn route_arrows(
             .filter(|(owner, _)| !slanted.contains(owner))
             .map(|(_, rect)| *rect)
             .collect();
+        let outlines: Vec<&[Point]> = (0..2)
+            .filter(|end| {
+                found
+                    .iter()
+                    .any(|(owner, _)| arrow.ends[*end].node == Some(*owner))
+            })
+            .filter_map(|end| arrow.outlines[end].as_deref())
+            .collect();
+        let around = Blockers {
+            boxes: &boxes,
+            outlines: &outlines,
+        };
+        let in_line = Blockers {
+            boxes: &in_line,
+            outlines: &outlines,
+        };
         let near: Vec<(Point, Point)> = channels
             .iter()
             .filter(|(frame, _)| *frame == arrow.frame)
             .map(|(_, channel)| *channel)
             .collect();
-        let (path, points) = draw(arrow, node.props(), &terminals, &boxes, &in_line, &near);
+        let (path, points) = draw(arrow, node.props(), &terminals, around, in_line, &near);
         if matches!(arrow.route, Route::Ortho | Route::Elbow) {
             channels.extend(
                 points
@@ -752,17 +769,26 @@ fn draw(
     arrow: &Pending,
     props: &Props,
     terminals: &[Terminal; 2],
-    boxes: &[Rect],
-    in_line: &[Rect],
+    around: Blockers,
+    in_line: Blockers,
     channels: &[(Point, Point)],
 ) -> (Path, Vec<Point>) {
     let [start, end] = terminals;
-    let ortho =
-        |channels: &[(Point, Point)]| ortho_points(start, &arrow.waypoints, end, boxes, channels);
+    let ortho = |channels: &[(Point, Point)]| {
+        ortho_points(start, &arrow.waypoints, end, around.boxes, channels)
+    };
+    let taut = || {
+        let boxes = half_clear(in_line.boxes, terminals);
+        let blockers = Blockers {
+            boxes: &boxes,
+            ..in_line
+        };
+        pull_taut(&ortho(&[]), blockers)
+    };
     match arrow.route {
         Route::Ortho => {
             let points = ortho(channels);
-            (rounded_clear(&points, &ORTHO_RADII, boxes), points)
+            (rounded_clear(&points, &ORTHO_RADII, around), points)
         }
         Route::Elbow => {
             let points = ortho(channels);
@@ -776,7 +802,7 @@ fn draw(
             if !arrow.waypoints.is_empty() || path_is_clear(&path, in_line) {
                 return (path, direct);
             }
-            let points = pull_taut(&ortho(&[]), &half_clear(in_line, terminals));
+            let points = taut();
             (polyline(&points), points)
         }
         Route::Curve => {
@@ -789,8 +815,8 @@ fn draw(
             if bend != 0.0 || path_is_clear(&path, in_line) {
                 return (path, Vec::new());
             }
-            let points = pull_taut(&ortho(&[]), &half_clear(in_line, terminals));
-            (rounded_clear(&points, &CURVE_RADII, boxes), Vec::new())
+            let points = taut();
+            (rounded_clear(&points, &CURVE_RADII, around), Vec::new())
         }
     }
 }

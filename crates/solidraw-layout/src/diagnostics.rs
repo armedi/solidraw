@@ -8,6 +8,7 @@ use solidraw_core::{ElementKind, NodeId, PropName, PropValue, Rect, SceneGraph, 
 use crate::references::{References, ancestors_or_self, common_ancestor};
 use crate::result::LayoutResult;
 use crate::style::has_explicit_size;
+use crate::turn::Turn;
 
 /// Overhang and overlap up to this many pixels is rounding, not a problem.
 const TOLERANCE: f64 = 0.5;
@@ -148,6 +149,28 @@ impl Check<'_> {
         self.layout.get(id).map(|layout| layout.rect)
     }
 
+    fn turn(&self, id: NodeId) -> Turn {
+        Turn::of(self.graph, self.layout, id)
+    }
+
+    /// Upright bounds of an element as drawn.
+    fn drawn(&self, id: NodeId) -> Option<Rect> {
+        self.rect(id).map(|rect| self.turn(id).bounds(rect))
+    }
+
+    /// Bounds of `rect`, laid out in `id`, as seen from inside `viewer`.
+    fn seen_from(&self, viewer: NodeId, id: NodeId, rect: Rect) -> Rect {
+        self.turn(id).relative_to(self.turn(viewer)).bounds(rect)
+    }
+
+    /// Whether `inner` is drawn within `outer`.
+    fn covers(&self, outer: NodeId, inner: NodeId) -> bool {
+        match (self.rect(outer), self.rect(inner)) {
+            (Some(rect), Some(content)) => contains(&rect, &self.seen_from(outer, inner, content)),
+            _ => false,
+        }
+    }
+
     /// `<box id="api">`, or `<box>` without a public id.
     fn name(&self, id: NodeId) -> String {
         let kind = self.kind(id);
@@ -171,9 +194,10 @@ impl Check<'_> {
                 "id \"{public_id}\" is already used by an earlier <{}>; references resolve to that one",
                 self.kind(original)
             );
-            let bounds = self
-                .rect(*id)
-                .or_else(|| self.layout.arrow(*id).map(|arrow| arrow.bounds()));
+            let bounds = self.drawn(*id).or_else(|| {
+                let arrow = self.layout.arrow(*id)?;
+                Some(self.turn(*id).bounds(arrow.bounds()))
+            });
             self.report(
                 DiagnosticCode::DuplicateId,
                 *id,
@@ -211,7 +235,7 @@ impl Check<'_> {
                     None,
                     vec![prop],
                     message,
-                    self.rect(*id),
+                    self.drawn(*id),
                 );
             }
         }
@@ -258,8 +282,10 @@ impl Check<'_> {
         let mut drawn: Vec<(NodeId, Rect)> = order
             .iter()
             .filter(|id| self.is_drawn(**id))
-            .filter_map(|id| Some((*id, self.rect(*id)?)))
+            .filter_map(|id| Some((*id, self.drawn(*id)?)))
             .collect();
+        let turns: HashMap<NodeId, Turn> =
+            drawn.iter().map(|(id, _)| (*id, self.turn(*id))).collect();
         drawn.sort_by(|a, b| a.1.x.total_cmp(&b.1.x));
 
         // Pairs as (earlier, later) in document order.
@@ -271,6 +297,14 @@ impl Check<'_> {
                 }
                 let shared = intersection(a_rect, b_rect);
                 if shared.w <= TOLERANCE || shared.h <= TOLERANCE {
+                    continue;
+                }
+                // The bounds of a slanted element reach past what is drawn.
+                let (a_turn, b_turn) = (turns[a], turns[b]);
+                if !(a_turn.is_none() && b_turn.is_none())
+                    && let (Some(a), Some(b)) = (self.rect(*a), self.rect(*b))
+                    && !b_turn.relative_to(a_turn).meets(b, a.inflate(-TOLERANCE))
+                {
                     continue;
                 }
                 let (first, second) = if rank[a] < rank[b] {
@@ -328,10 +362,7 @@ impl Check<'_> {
             return true;
         }
         let free = matches!(self.kind(common), ElementKind::Canvas | ElementKind::Root);
-        free && match (self.rect(a), self.rect(b)) {
-            (Some(a), Some(b)) => contains(&a, &b) || contains(&b, &a),
-            _ => false,
-        }
+        free && (self.covers(a, b) || self.covers(b, a))
     }
 
     fn clipped_text(&mut self, order: &[NodeId]) {
@@ -357,7 +388,7 @@ impl Check<'_> {
             });
             let overflowed = holder.filter(|holder| {
                 self.rect(*holder)
-                    .is_some_and(|rect| !contains(&rect, &text))
+                    .is_some_and(|rect| !contains(&rect, &self.seen_from(*holder, *id, text)))
             });
             let message = match overflowed {
                 _ if layout.clipped_text => format!("text does not fit in {}", self.name(*id)),
@@ -379,7 +410,7 @@ impl Check<'_> {
                 related,
                 Vec::new(),
                 message,
-                Some(text),
+                Some(self.turn(*id).bounds(text)),
             );
         }
     }
@@ -401,7 +432,7 @@ impl Check<'_> {
                 if child.kind() == ElementKind::TextNode {
                     continue;
                 }
-                if !contains(&bounds, &rect) {
+                if !contains(&bounds, &self.seen_from(*frame, id, rect)) {
                     let message = format!("{} extends past {}", self.name(id), self.name(*frame));
                     self.report(
                         DiagnosticCode::FrameOverflow,
@@ -409,7 +440,7 @@ impl Check<'_> {
                         Some(*frame),
                         Vec::new(),
                         message,
-                        Some(rect),
+                        self.drawn(id),
                     );
                 } else if !self.is_pinned_frame(id) {
                     // Content can still stick out of a child that fits.

@@ -448,3 +448,44 @@ fn a_note_keeps_clear_of_its_rotated_target() {
     let gap = note.y - (bar.y + 100.0);
     assert!((0.0..40.0).contains(&gap), "gap below the bar is {gap}");
 }
+
+#[test]
+fn a_direct_arrow_does_not_cross_the_fill_of_its_slanted_box() {
+    for route in ["curve", "straight"] {
+        for (from, to) in [("a", "b"), ("b", "a")] {
+            let scene = canvas(vec![
+                json!(["box", {"id": "a", "x": 100, "y": 100, "w": 200, "h": 30, "radius": 0, "rotation": 30}]),
+                node("b", 420.0, 260.0),
+                json!(["arrow", {"id": "e", "from": from, "to": to, "route": route}]),
+            ]);
+            let turn = Turn::of(&scene.graph, &scene.result, scene.id("a"));
+            let inside = scene.rect("a").inflate(-0.5);
+            let path = &scene.arrow("e").path;
+            assert!(
+                !samples(path)
+                    .iter()
+                    .any(|point| inside.contains(turn.undo_point(*point))),
+                "{route} from {from} crosses the box: {path:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_note_in_a_rotated_parent_picks_a_side_that_is_free_as_drawn() {
+    let scene = canvas(vec![
+        json!(["canvas", {"id": "in", "x": 0, "y": 0, "w": 100, "h": 300, "pad": 0, "rotation": 90},
+            json!(["note", {"id": "n", "anchor": "t"}, "Hi"])
+        ]),
+        json!(["box", {"id": "t", "x": 500, "y": 400, "w": 80, "h": 40}]),
+        json!(["box", {"id": "below", "x": 440, "y": 450, "w": 200, "h": 100}]),
+    ]);
+    let turn = Turn::of(&scene.graph, &scene.result, scene.id("n"));
+    let note = turn.bounds(scene.rect("n"));
+    for name in ["t", "below"] {
+        assert!(
+            !note.intersects(&scene.rect(name)),
+            "{note:?} covers {name}"
+        );
+    }
+}

@@ -52,13 +52,16 @@ pub(crate) fn place_note(
         // `center` would cover the target; choose a side instead.
         .filter(|side| *side != Side::Center);
     let side = authored.unwrap_or_else(|| {
+        let others: Vec<(Turn, Rect)> = nodes
+            .iter()
+            .filter(|(id, _)| !around.contains(id))
+            .map(|(id, layout)| (Turn::seen_from(graph, nodes, *id, note), layout.rect))
+            .collect();
         PREFERENCE
             .into_iter()
             .find(|side| {
                 let rect = beside(*side);
-                !nodes
-                    .iter()
-                    .any(|(id, layout)| !around.contains(id) && layout.rect.intersects(&rect))
+                !others.iter().any(|(turn, other)| turn.meets(*other, rect))
             })
             .unwrap_or(PREFERENCE[0])
     });

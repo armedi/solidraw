@@ -209,3 +209,50 @@ fn json_is_complete_ordered_and_deterministic() {
     let back: LayoutDiagnostics = serde_json::from_str(&json).unwrap();
     assert_eq!(serde_json::to_string(&back).unwrap(), json);
 }
+
+#[test]
+fn rotated_elements_are_checked_as_drawn() {
+    use DiagnosticCode::{ClippedText, FrameOverflow, OverlappingNodes};
+    // Upright, the bar spans x 0..200, y 85..115. Turned, x 85..115, y 0..200.
+    let bar = |rotation: i32, x: i32, y: i32| {
+        json!([["canvas", {},
+            ["box", {"id": "bar", "x": 0, "y": 85, "w": 200, "h": 30, "rotation": rotation}],
+            ["box", {"id": "b", "x": x, "y": y, "w": 40, "h": 40}]]])
+    };
+    let overlap = [entry(OverlappingNodes, "b", Some("bar"))];
+    assert_eq!(found(bar(0, 180, 80)), overlap);
+    assert_eq!(found(bar(90, 180, 80)), []);
+    assert_eq!(found(bar(0, 80, 10)), []);
+    assert_eq!(found(bar(90, 80, 10)), overlap);
+    // In a corner of the bounds of the slanted bar, but not on the bar.
+    assert_eq!(found(bar(45, 130, 30)), []);
+    assert_eq!(found(bar(45, 130, 130)), overlap);
+
+    let frame = |rotation: i32| {
+        json!([["frame", {"id": "f", "w": 300, "h": 100, "pad": 0},
+            ["box", {"id": "bar", "w": 200, "h": 30, "rotation": rotation}]]])
+    };
+    assert_eq!(found(frame(0)), []);
+    assert_eq!(found(frame(90)), [entry(FrameOverflow, "bar", Some("f"))]);
+
+    let text = |rotation: i32| {
+        json!([["box", {"id": "b", "w": 300, "h": 40},
+            ["text", {"id": "t", "rotation": rotation}, "a fairly long line of text"]]])
+    };
+    assert_eq!(found(text(0)), []);
+    assert_eq!(found(text(90)), [entry(ClippedText, "t", Some("b"))]);
+}
+
+#[test]
+fn siblings_in_a_rotated_parent_are_compared_with_each_other() {
+    let row = |dx: i32| {
+        json!([["row", {"rotation": 30, "gap": 0},
+            ["box", {"id": "a", "w": 100, "h": 60}],
+            ["box", {"id": "b", "w": 100, "h": 60, "dx": dx}]]])
+    };
+    assert_eq!(found(row(0)), [], "touching is fine");
+    assert_eq!(
+        found(row(-20)),
+        [entry(DiagnosticCode::OverlappingNodes, "b", Some("a"))]
+    );
+}

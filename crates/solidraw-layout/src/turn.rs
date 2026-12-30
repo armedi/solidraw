@@ -88,10 +88,15 @@ impl Turn {
         let inside = |id: &NodeId| Some(*id) != shared;
         let there = Self::nested(ancestors_or_self(graph, id).take_while(inside).map(own));
         let here = Self::nested(around.iter().copied().take_while(inside).map(own));
-        if here.is_none() {
-            there
+        there.relative_to(here)
+    }
+
+    /// This turn as seen from inside an element drawn with `viewer`.
+    pub(crate) fn relative_to(self, viewer: Self) -> Self {
+        if viewer.is_none() {
+            self
         } else {
-            here.inverse().after(there)
+            viewer.inverse().after(self)
         }
     }
 

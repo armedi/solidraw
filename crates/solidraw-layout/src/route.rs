@@ -90,14 +90,59 @@ pub(crate) fn length_inside(a: Point, b: Point, rect: &Rect) -> f64 {
     (leave - enter).max(0.0) * a.distance(b)
 }
 
+/// Length of the segment `a..b` inside a convex polygon with its corners in
+/// clockwise order, as drawn.
+fn length_in_outline(a: Point, b: Point, outline: &[Point]) -> f64 {
+    let (mut enter, mut leave) = (0.0_f64, 1.0_f64);
+    for (from, to) in outline.iter().zip(outline.iter().cycle().skip(1)) {
+        let side = from.distance(*to);
+        if side < EPS {
+            continue;
+        }
+        // Distance to the inner side of this edge.
+        let depth =
+            |p: Point| ((to.x - from.x) * (p.y - from.y) - (to.y - from.y) * (p.x - from.x)) / side;
+        let (start, delta) = (depth(a), depth(b) - depth(a));
+        if delta.abs() < EPS {
+            if start <= EPS {
+                return 0.0;
+            }
+        } else if delta > 0.0 {
+            enter = enter.max(-start / delta);
+        } else {
+            leave = leave.min(-start / delta);
+        }
+    }
+    (leave - enter).max(0.0) * a.distance(b)
+}
+
+/// What a line keeps out of: boxes, and the outlines of slanted ends.
+#[derive(Clone, Copy)]
+pub(crate) struct Blockers<'a> {
+    pub boxes: &'a [Rect],
+    pub outlines: &'a [&'a [Point]],
+}
+
+impl Blockers<'_> {
+    fn block(&self, a: Point, b: Point) -> bool {
+        self.boxes
+            .iter()
+            .any(|rect| length_inside(a, b, rect) > 0.01)
+            || self
+                .outlines
+                .iter()
+                .any(|outline| length_in_outline(a, b, outline) > 0.01)
+    }
+
+    fn clear(&self, points: &[Point]) -> bool {
+        !points.windows(2).any(|pair| self.block(pair[0], pair[1]))
+    }
+}
+
 fn crosses(points: &[Point], rect: &Rect) -> bool {
     points
         .windows(2)
         .any(|pair| length_inside(pair[0], pair[1], rect) > 0.01)
-}
-
-fn is_clear(points: &[Point], obstacles: &[Rect]) -> bool {
-    !obstacles.iter().any(|rect| crosses(points, rect))
 }
 
 // --- orthogonal search -------------------------------------------------------
@@ -413,34 +458,34 @@ fn rounded(points: &[Point], radius: f64) -> Path {
 
 /// Round corners with the first radius that does not cut into a box the sharp
 /// polyline avoids.
-pub(crate) fn rounded_clear(points: &[Point], radii: &[f64], obstacles: &[Rect]) -> Path {
-    let avoided: Vec<Rect> = obstacles
+pub(crate) fn rounded_clear(points: &[Point], radii: &[f64], blockers: Blockers) -> Path {
+    let boxes: Vec<Rect> = blockers
+        .boxes
         .iter()
         .filter(|rect| !crosses(points, rect))
         .copied()
         .collect();
+    let avoided = Blockers {
+        boxes: &boxes,
+        ..blockers
+    };
     radii
         .iter()
         .map(|radius| rounded(points, *radius))
-        .find(|path| is_clear(&flatten(path), &avoided))
+        .find(|path| path_is_clear(path, avoided))
         .unwrap_or_else(|| polyline(points))
 }
 
 /// Replace runs of orthogonal corners by direct lines where nothing is in the
 /// way.
-pub(crate) fn pull_taut(points: &[Point], obstacles: &[Rect]) -> Vec<Point> {
-    let blocked = |a: Point, b: Point| {
-        obstacles
-            .iter()
-            .any(|rect| length_inside(a, b, rect) > 0.01)
-    };
+pub(crate) fn pull_taut(points: &[Point], blockers: Blockers) -> Vec<Point> {
     let mut out = Vec::new();
     let mut index = 0;
     while index < points.len() {
         out.push(points[index]);
         index = (index + 2..points.len())
             .rev()
-            .find(|far| !blocked(points[index], points[*far]))
+            .find(|far| !blockers.block(points[index], points[*far]))
             .unwrap_or(index + 1);
     }
     out
@@ -461,9 +506,9 @@ pub(crate) fn flatten(path: &Path) -> Vec<Point> {
     points
 }
 
-/// Whether a path stays outside every box.
-pub(crate) fn path_is_clear(path: &Path, obstacles: &[Rect]) -> bool {
-    is_clear(&flatten(path), obstacles)
+/// Whether a path stays outside everything it has to.
+pub(crate) fn path_is_clear(path: &Path, blockers: Blockers) -> bool {
+    blockers.clear(&flatten(path))
 }
 
 // --- curves ------------------------------------------------------------------
