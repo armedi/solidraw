@@ -9,7 +9,7 @@ use std::{
 
 use rquickjs::{Function, Object, Value};
 use solidraw_core::{NodeId, SceneGraph, SceneOp};
-use solidraw_tsx::{GraphOptions, ModuleGraph, prepare_module_graph_with_runtime, source_hash};
+use solidraw_tsx::{GraphOptions, ModuleGraph, prepare_module_graph_with_runtime};
 
 use crate::{
     error::JsError,
@@ -109,8 +109,6 @@ pub struct QuickJsEngine {
     last_root: Option<PathBuf>,
     last_entry: Option<PathBuf>,
     session: Option<Session>,
-    /// Hashes of the project sources behind the current scene, by canonical path.
-    loaded_sources: HashMap<PathBuf, u64>,
     empty_scene: RefCell<SceneGraph>,
 }
 
@@ -128,7 +126,6 @@ impl QuickJsEngine {
             last_root: None,
             last_entry: None,
             session: None,
-            loaded_sources: HashMap::new(),
             empty_scene: RefCell::new(SceneGraph::new()),
         }
     }
@@ -140,7 +137,6 @@ impl QuickJsEngine {
             last_root: None,
             last_entry: None,
             session: None,
-            loaded_sources: HashMap::new(),
             empty_scene: RefCell::new(SceneGraph::new()),
         }
     }
@@ -196,15 +192,6 @@ impl QuickJsEngine {
             .unwrap_or_default()
     }
 
-    /// Whether `source` is the exact text the current scene was loaded from.
-    /// `None` when `path` is not one of the scene's modules.
-    pub fn is_loaded_source(&self, path: &Path, source: &str) -> Option<bool> {
-        let path = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-        self.loaded_sources
-            .get(&path)
-            .map(|hash| *hash == source_hash(source))
-    }
-
     /// Milliseconds on the timer clock until the next pending timer is due.
     pub fn next_timer_delay(&self) -> Option<f64> {
         let session = self.session.as_ref()?;
@@ -245,7 +232,6 @@ impl QuickJsEngine {
         let session = Session::create(table)?;
         let old = self.session.replace(session);
         drop(old);
-        self.loaded_sources = loaded_sources(&graph);
         self.last_root = Some(root);
         self.last_entry = Some(entry_path.to_path_buf());
         Ok(())
@@ -266,7 +252,6 @@ impl QuickJsEngine {
             .map(|session| session.fingerprint)
             .unwrap_or_default();
         if table.fingerprint == old_fingerprint {
-            self.loaded_sources = loaded_sources(&graph);
             return Ok(Vec::new());
         }
 
@@ -315,7 +300,6 @@ impl QuickJsEngine {
 
         let old_session = self.session.replace(new_session);
         drop(old_session);
-        self.loaded_sources = loaded_sources(&graph);
         self.last_root = Some(root);
         self.last_entry = Some(entry_path.to_path_buf());
         Ok(ops)
@@ -486,18 +470,6 @@ impl JsEngine for QuickJsEngine {
     fn scene(&self) -> std::cell::Ref<'_, SceneGraph> {
         QuickJsEngine::scene(self)
     }
-}
-
-fn loaded_sources(graph: &ModuleGraph) -> HashMap<PathBuf, u64> {
-    graph
-        .modules
-        .values()
-        .filter_map(|module| {
-            let path = module.path.as_ref()?;
-            let path = fs::canonicalize(path).unwrap_or_else(|_| path.clone());
-            Some((path, module.source_hash?))
-        })
-        .collect()
 }
 
 fn prepare_graph(root: &Path, entry: &Path) -> Result<ModuleGraph, JsError> {
