@@ -14,7 +14,7 @@ mod mermaid;
 mod reload;
 mod session;
 
-pub use engine::{EventPayload, JsEngine, QuickJsEngine};
+pub use engine::{EventOutcome, EventPayload, JsEngine, QuickJsEngine};
 pub use error::JsError;
 
 /// Exact error message thrown when a scene accesses `window` or `document`.

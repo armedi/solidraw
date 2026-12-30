@@ -47,6 +47,15 @@ pub trait JsEngine {
     fn scene(&self) -> std::cell::Ref<'_, SceneGraph>;
 }
 
+/// What an event dispatch observed after JS handlers ran.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct EventOutcome {
+    /// Whether a handler called `event.preventDefault()`.
+    pub default_prevented: bool,
+    /// Whether a handler stopped bubbling with `event.stopPropagation()`.
+    pub propagation_stopped: bool,
+}
+
 /// JSON-like data passed to a JS event handler.
 #[derive(Clone, Debug, PartialEq)]
 pub struct EventPayload(pub serde_json::Value);
@@ -167,6 +176,19 @@ impl QuickJsEngine {
         event: &str,
         payload: impl Into<EventPayload>,
     ) -> Result<(), JsError> {
+        let payload = payload.into();
+        self.dispatch_event_impl(node_id, event, &payload)
+            .map(|_| ())
+    }
+
+    /// Dispatch an event and report what its handlers did (for example whether
+    /// `event.preventDefault()` suppressed a default action).
+    pub fn dispatch_event_outcome(
+        &mut self,
+        node_id: NodeId,
+        event: &str,
+        payload: impl Into<EventPayload>,
+    ) -> Result<EventOutcome, JsError> {
         let payload = payload.into();
         self.dispatch_event_impl(node_id, event, &payload)
     }
@@ -317,7 +339,7 @@ impl QuickJsEngine {
         node_id: NodeId,
         event: &str,
         payload: &EventPayload,
-    ) -> Result<(), JsError> {
+    ) -> Result<EventOutcome, JsError> {
         let session = self.session.as_ref().ok_or(JsError::NoScene)?;
         let payload_json = match &payload.0 {
             serde_json::Value::Object(_) => serde_json::to_string(&payload.0)
@@ -335,7 +357,7 @@ impl QuickJsEngine {
         let path = {
             let state = session.state.borrow();
             if state.graph.node(node_id).is_none() || !state.graph.is_attached(node_id) {
-                return Ok(());
+                return Ok(EventOutcome::default());
             }
             let mut path = Vec::new();
             let mut cursor = Some(node_id);
@@ -396,6 +418,10 @@ impl QuickJsEngine {
                 }
             }
 
+            let default_prevented: bool =
+                event_value.get("defaultPrevented").unwrap_or(false);
+            let propagation_stopped: bool =
+                event_value.get("propagationStopped").unwrap_or(false);
             let settle_result = settle_ctx(ctx);
             finalize_session(&state);
             let new_rejections: Vec<String> = {
@@ -414,7 +440,11 @@ impl QuickJsEngine {
                     stack: None,
                 });
             }
-            settle_result
+            settle_result?;
+            Ok(EventOutcome {
+                default_prevented,
+                propagation_stopped,
+            })
         });
         resolve_mermaids(&state, &mut self.mermaid)?;
         result
@@ -474,6 +504,7 @@ impl JsEngine for QuickJsEngine {
         payload: EventPayload,
     ) -> Result<(), JsError> {
         self.dispatch_event_impl(node_id, event, &payload)
+            .map(|_| ())
     }
 
     fn scene(&self) -> std::cell::Ref<'_, SceneGraph> {
