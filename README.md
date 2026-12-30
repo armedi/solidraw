@@ -8,9 +8,9 @@
 
 SoliDraw v2 turns **SolidJS** `.tsx` scenes into deterministic diagrams. Your
 `.tsx` files on disk are the single source of truth. One `solidraw` binary
-evaluates scenes with an embedded JavaScript runtime, solves layout, validates
-diagnostics and exports SVG or PNG — without a browser, dev server, or
-background helper process.
+evaluates scenes with an embedded JavaScript runtime and Pele Mermaid renderer,
+solves layout, validates diagnostics and exports SVG or PNG — without a browser,
+dev server, or background helper process.
 
 ```text
 TSX source → parse/transform → embedded Solid runtime → scene graph
@@ -34,8 +34,10 @@ solidraw open .
 run the actual Solid runtime; `npm install` installs them. No bundler config or
 Solid compiler package is needed — the binary transforms TSX itself.
 
-`solidraw open` shows the project in the desktop canvas and reloads it when a source
-file changes. The viewer is read-only; edit the `.tsx` source to change a scene.
+`solidraw open` opens the project in the pure interactive Rune desktop viewer and
+reloads it when a source file changes. It runs SolidJS events, picks element
+references, and offers Inspect mode, but never modifies `.tsx` files; edit the
+source to change a scene.
 
 ## Installing `solidraw`
 
@@ -105,7 +107,7 @@ my-app/
   tsconfig.json         # JSX import source solidraw mapped to solidraw-jsx.d.ts
   solidraw-jsx.d.ts     # bundled v2 lowercase JSX declarations
   pages/
-    index.tsx           # starter <frame> scene with row/col/box/arrow
+    index.tsx           # starter <frame> with <mermaid> diagram and summary <box>
 ```
 
 The starter page checks cleanly with zero diagnostics. `--scratch` targets
@@ -174,11 +176,33 @@ so the printed manual and the skill file are the same bytes and cannot drift.
 
 ### `solidraw open [path] [--page <slug>] [--scratch]`
 
-Opens the Rune desktop viewer on an infinite canvas, with the same target and page
-options as `export`. It reloads when a source file changes, runs event handlers
-and timers, and dispatches pointer and drag events. Pan, zoom, page switching,
-selection, and theme toggling are preview-only; the viewer never modifies source
-files.
+Opens the pure interactive Rune desktop viewer on an infinite canvas, with the
+same target and page options as `export`. It reloads when a source file changes,
+runs SolidJS event handlers and timers in real time, and dispatches pointer and
+drag events. The viewer is read-only and never modifies source files; edit the
+`.tsx` source to change a scene. Reload errors show a banner and keep the last
+good frame visible.
+
+| Input | Behavior |
+|-------|----------|
+| `Cmd+L` / `Ctrl+L` | Copies compact references for the current selection, or for the hovered element when nothing is selected; multiple references are newline-separated. |
+| Right-click | Opens the element reference picker: Copy reference, Copy file:line, Copy selector (only with a public `id`), and Zoom to element. A scene `onContextMenu` that calls `preventDefault()` suppresses the menu. |
+| `I` | Toggles Inspect mode: hover shows an outline, source label, and layout-warning outlines; clicks select elements without firing scene handlers. |
+| `Esc` | Closes the context menu, then exits Inspect mode. |
+| Click / `Shift`+click / drag | Selects elements, toggles multi-selection, or draws a marquee on empty canvas. Outside Inspect, elements with click/press/drag handlers run those handlers instead of being selected. |
+| Wheel or pinch | Zooms at the cursor; modifier+wheel pans. |
+| `Space`+drag, middle-drag | Pans the canvas. |
+| `0` / `1`, double-click empty space | Fits the page. |
+| `+` / `-` | Zooms in or out. |
+
+`Cmd+C` is not intercepted, so normal copy behavior remains unchanged. Compact
+references look like:
+
+```text
+pages/index.tsx:12 (<box id="api">)
+pages/index.tsx:6 (<mermaid id="request-path">, node "api")
+index#api
+```
 
 ## Primitives
 
@@ -186,22 +210,34 @@ All intrinsic tags are lowercase and intent-first. Layout tags compose children
 and solve layout automatically; prefer them over absolute coordinates. Scenes
 are DOM-free: accessing `window` or `document` throws the DOM-free error.
 
+### One way to create something
+
+Each intent has exactly one authoring path; there are no legacy aliases or
+overlapping tag roles. Use `<mermaid>` for auto-laid-out diagrams; `<row>`,
+`<col>`, and `<grid>` for layout-only structure (they draw no chrome); `<frame>`
+for a titled artboard; `<box>` for a styled card or shape; `<canvas>` only for
+free positioning; `<arrow>` between SoliDraw elements; `<note anchor>` for
+anchored callouts; `<table columns>` with `<tr>` rows for tabular data;
+`<image src>` for file assets; and `<svg>` children for inline markup. Content is
+children-only: put text and inline markup in children, and use `src` only on
+`<image>`.
+
 | Tag | Role | Key props |
 |-----|------|-----------|
+| `<frame>` | Titled artboard / exportable section, optionally fixed size | `title`, `w`, `h`, `pad`, `gap`, `align`, `justify`, `wrap`, `fill`, `stroke` |
 | `<row>` | Layout-only horizontal flex container | `gap`, `align`, `justify`, `wrap`, `w`, `h`; draws no surface, border, padding, or title |
 | `<col>` | Layout-only vertical flex container | same as `<row>` |
 | `<grid>` | Layout-only grid container | `cols` (column count or array of fixed pixels / `"auto"` / `"<n>fr"`), `gap`, `align`, `justify`, `wrap`, `w`, `h` |
-| `<frame>` | Titled artboard / exportable section, optionally fixed size | `title`, `w`, `h`, `pad`, `gap`, `align`, `justify`, `wrap`, `fill`, `stroke` |
 | `<canvas>` | The only free-positioning container | direct children use `x`/`y` in canvas coordinates; `pad`, `fill`, `stroke` |
-| `<box>` | Styled surface / shape / card | `shape` (`rect`, `pill`, `diamond`, `ellipse`, `cylinder`), `fill`, `stroke`, `radius`, `pad`, `gap`, `align`, `justify`, `wrap`, `w`, `h`, and children only (no `label`) |
+| `<box>` | Styled surface / shape / card | `shape` (`rect`, `pill`, `diamond`, `ellipse`, `cylinder`), `fill`, `stroke`, `color`, `radius`, `size`, `weight`, `font`, `pad`, `gap`, `align`, `justify`, `wrap`, `w`, `h`, and children for text and child primitives |
 | `<text>` | Text block | text children, `size` (`s`/`m`/`l`/`xl`), `weight` (`normal`/`medium`/`bold`), `font` (`sans`/`mono`), `color`, `align` (inside its box or table cell), `w`, `h` |
-| `<arrow>` | Connector | `from`/`to` (public id or `[x,y]`), `fromPort`/`toPort`, `route` (`straight`, `elbow`, `curve`), `startHead`/`endHead` (`none`, `arrow`, `triangle`, `circle`, `diamond`, `bar`), `label`, `bend`, `waypoints` (`[x,y]` tuples); no children; `elbow` has crisp corners |
+| `<arrow>` | Connector | `from`/`to` (public id or `[x,y]`), `fromPort`/`toPort`, `route` (`straight`, `elbow`, `curve`), `startHead`/`endHead` (`none`, `arrow`, `triangle`, `circle`, `diamond`, `bar`), `label`, `bend`, `waypoints` (`[x,y]` tuples), `fill`, `stroke`, `color`, `radius`; no children; `elbow` has crisp corners |
+| `<note>` | Callout anchored beside an element | `anchor` (required public id), `title`, `side` (`top`, `right`, `bottom`, `left`, `center`; auto-chosen if omitted), `gap`, `pad`, `align`, `justify`, `wrap`, text children; missing or invalid anchors are errors |
+| `<mermaid>` | Mermaid diagram rendered by embedded Pele | Mermaid source as children only, preferably a template literal so newlines survive (``<mermaid>{`flowchart LR\n A --> B`}</mermaid>``); optional `css` scoped to the diagram, `w`, `h` (one explicit dimension scales proportionally), `id`, layout props and pointer events. Uses no browser or project `pele` install |
 | `<table>` | Auto-height Taffy Grid table | required `columns` (`ColumnDef[]`: `label`, `w`, `align`, `font`, `weight`, `color`), `title`, `w`, `striped`, `borders` (`rows`/`grid`/`none`), `fill`, `stroke`; labels auto-synthesize a header row |
 | `<tr>` | Table row | direct children are any SoliDraw primitive cells (optionally `colSpan`/`rowSpan`); `footer`, `section`, `fill`, `id`, `ref`, pointer events |
-| `<note>` | Callout anchored beside an element | `anchor` (required public id), `title`, `side` (`top`, `right`, `bottom`, `left`; auto-chosen if omitted), `gap`, `pad`, `align`, `justify`, `wrap`, text children; missing or invalid anchors are errors |
-| `<svg>` | Inline SVG asset | inline SVG markup via children only; `w`, `h` (default 160×120 aspect) |
-| `<mermaid>` | Mermaid diagram rendered by embedded Pele | Mermaid source as children only, preferably a template literal so newlines survive (``<mermaid>{`flowchart LR\n A --> B`}</mermaid>``); optional `css` scoped to the diagram, `w`, `h` (one explicit dimension scales proportionally), `id`, layout props and pointer events. Uses no browser or project `pele` install |
-| `<image>` | Local image asset | `src` project-relative path (including `.svg`) or safe data URI; `w`, `h`; remote URLs are not fetched during export and draw a placeholder |
+| `<image>` | Local image asset | `src` project-relative path (including `.svg`) or safe data URI; `w`, `h`, `fill`, `stroke`, `color`, `radius`; remote URLs are not fetched during export and draw a placeholder |
+| `<svg>` | Inline SVG asset | inline SVG markup via children only; `w`, `h`, `fill`, `stroke`, `color`, `radius` |
 
 ### Common props
 
@@ -218,6 +254,7 @@ are DOM-free: accessing `window` or `document` throws the DOM-free error.
 | `title`, `shape`, `label` | Frame/table/note heading, box silhouette, and `<arrow>` label only. |
 | `fromPort`, `toPort`, `route`, `startHead`, `endHead`, `bend`, `waypoints` | Arrow routing and caps. Ports: `top`, `right`, `bottom`, `left`, `center`. `route`: `straight`, `elbow`, `curve` (`elbow` keeps crisp corners). |
 | `anchor`, `side`, `colSpan`, `rowSpan` | Note attachment (required for `<note>`) and table cell spans on direct `<tr>` children (`>= 1`). |
+| `columns`, `striped`, `borders`, `footer`, `section` | Table column definitions, body-row striping, divider style (`rows`/`grid`/`none`), and footer/section row markers. |
 | `src` | Image asset source for `<image>`; local paths (including `.svg`) are embedded in SVG and PNG output. |
 | `css` | Author CSS scoped to a `<mermaid>` diagram, applied after Pele's light/dark `--pele-*` theme variables. |
 | `data-overlay` | Boolean or `"false"`/string marker that suppresses overlap warnings for an intentional overlay on that element (or all of a `<canvas>`'s content). |
@@ -245,16 +282,45 @@ set `colSpan`/`rowSpan`. `<tr section>` spans the full table width as a tinted
 group row, and `<tr footer>` adds a stronger top rule and bold default text.
 `striped` alternates body row backgrounds, `borders` selects `rows` (default),
 `grid`, or `none`, and `fill` colors individual rows. Column tracks are solved
-with Taffy Grid; cells keep their own `SourceLoc` for pick/reference.
+with Taffy Grid; cells keep their own `SourceLoc` for pick/reference. A
+`<box shape="pill">` cell stretches to fill its grid track; wrap it in a
+`<row justify="center" align="center">` to keep the pill compact.
 
 ### Arrows and notes
 
 Arrow endpoints resolve public ids first, otherwise an `[x, y]` tuple point in
-the arrow parent's coordinate space; `{x, y}` objects are rejected. Missing or
-malformed endpoints, invalid `waypoints`, unknown ids, arrows targeting arrows,
-and missing/invalid/self/cyclic note anchors are `unresolved_reference` errors.
-An anchored note is placed out of flow beside its target; multiple notes on one
-side stack outward. Unanchored notes remain errors.
+the arrow parent's coordinate space. Missing or malformed endpoints, invalid
+`waypoints`, unknown ids, arrows targeting arrows, and missing/invalid/self/cyclic
+note anchors are `unresolved_reference` errors. An anchored note is placed out of
+flow beside its target; multiple notes on one side stack outward. Unanchored
+notes remain errors. `<arrow>` and `<note>` reference SoliDraw elements, not
+Mermaid sub-elements; anchor to the `<mermaid>` id or an enclosing `<frame>`.
+
+Notes and arrows that are direct children of a `<frame>` may paint outside its
+bounds; a note nested deeper inside another container is clipped to the frame.
+Anchor a callout to the frame's public id when it should sit outside it, and
+inspect the exported image visually because clipping is not always diagnosed.
+
+### Mermaid diagrams
+
+`<mermaid>` renders Mermaid source (flowchart, sequence, state, ER, or other
+diagrams) with embedded Pele; neither a browser nor a project `pele` install is
+needed. Pass source as children, preferably a template literal:
+
+```tsx
+const highlight = `
+  :scope { --pele-accent: #e03131; }
+  .pele-node[data-id="api"] rect { fill: #dbe4ff; stroke: var(--pele-accent); }
+`;
+
+<mermaid id="arch" css={highlight}>{`flowchart LR
+  api[API] --> db[(Database)]`}</mermaid>
+```
+
+`css` is scoped to the diagram and applied after Pele's light/dark `--pele-*`
+theme variables; target nodes with `.pele-node[data-id="…"]`. One explicit `w` or
+`h` scales the diagram proportionally. Empty or invalid source reports a
+`mermaid_error` diagnostic at the element's source location.
 
 ## Pages and projects
 
@@ -317,7 +383,7 @@ project as `solidraw-jsx.d.ts` and configures:
 
 That makes `tsc --noEmit` check scenes against the v2 lowercase schema and
 resolves `import type { PagesMeta } from "solidraw"`. The declarations cover all
-13 intrinsics, all semantic props and enums, lengths, colors, grid columns,
+14 intrinsics, all semantic props and enums, lengths, colors, grid columns,
 endpoints, pointer event payloads, and the `data-overlay` marker. The bundled
 copy is embedded into `solidraw-core` and `init` via `include_str!`; the
 `examples/` directory mirrors it so the examples can be typechecked on their own.
@@ -330,6 +396,7 @@ Diagnostics come from the solved layout and scene graph:
 |------|----------|---------|
 | `duplicate_id` | error | A public `id` is already used by an earlier element; references resolve to the first user |
 | `unresolved_reference` | error | Arrow `from`/`to` or note `anchor` is missing, malformed, unknown, points at an arrow, or forms a note cycle |
+| `mermaid_error` | error | `<mermaid>` source is empty or Pele cannot parse/render it |
 | `overlapping_nodes` | warning | Two unrelated drawn elements cover each other beyond 0.5 px tolerance; bare layout containers without visible fill/stroke do not count |
 | `clipped_text` | warning | Text extends past the box it belongs to |
 | `frame_overflow` | warning | Content extends past a `<frame>` with an explicit size |
@@ -364,15 +431,15 @@ SoliDraw v2 is a Rust workspace with a deliberately layered, JS-free core:
 
 | Crate | Responsibility |
 |-------|----------------|
-| `solidraw-core` | Rune-free and JS-free scene graph, lowercase intrinsics, semantic props/values, structural source identity, scene ops and deterministic diffing, geometry/hit-test helpers, light/dark design tokens and palettes, page conventions (`pages/_meta.ts`, natural ordering), and the bundled `jsx.d.ts` (`include_str!`). |
-| `solidraw-layout` | Deterministic headless layout: Taffy flex/grid containers and grid-backed tables, arrow routing (`straight`/`elbow`/`curve`), anchored notes, cosmic-text shaping with bundled Liberation fonts, shared table chrome, and `diagnose` for `check`. |
+| `solidraw-core` | Rune-free and JS-free scene graph, lowercase intrinsics, semantic props/values, structural source identity, scene ops and deterministic diffing, geometry/hit-test helpers, light/dark design tokens and palettes, Mermaid data/errors, page conventions (`pages/_meta.ts`, natural ordering), and the bundled `jsx.d.ts` (`include_str!`). |
+| `solidraw-layout` | Deterministic headless layout: Taffy flex/grid containers and grid-backed tables, arrow routing (`straight`/`elbow`/`curve`), anchored notes, Mermaid intrinsic sizing, cosmic-text shaping with bundled Liberation fonts, shared table chrome, and `diagnose` for `check`. |
 | `solidraw-tsx` | Oxc-based TypeScript stripping, Solid-universal JSX lowering with exact original source spans, module graph/resolver over `node_modules` and tsconfig paths, and page metadata extraction. |
-| `solidraw-js` | Embedded QuickJS-NG runtime implementing the `@solidjs/universal` renderer directly against `SceneGraph`; DOM-free globals, deterministic timers/microtasks, event dispatch, structural reload diffing, handler lifecycle, and error/console capture. |
-| `solidraw-export` | Direct deterministic SVG emitter plus headless CPU rasterizer (`resvg`/tiny-skia) for PNG; theme colors, dashed/styled strokes, rounded shapes, arrowheads, text lines, embedded assets/fonts, and element crops. |
-| `solidraw-app` | The `solidraw` binary: clap CLI, target/page discovery, scene loading, diagnostic/export orchestration, init templates, and embedded skill manual. |
+| `solidraw-js` | Embedded QuickJS-NG runtime implementing the `@solidjs/universal` renderer directly against `SceneGraph`, plus a lazy embedded Pele Mermaid renderer with bounded source cache; DOM-free globals, deterministic timers/microtasks, event dispatch, structural reload diffing, handler lifecycle, and error/console capture. |
+| `solidraw-export` | Direct deterministic SVG emitter plus headless CPU rasterizer (`resvg`/tiny-skia) for PNG; theme colors, dashed/styled strokes, rounded shapes, arrowheads, text lines, embedded assets/fonts, Mermaid CSS cascade inlining and sub-element hit indexing, and element crops. |
+| `solidraw-app` | The `solidraw` binary: clap CLI, target/page discovery, scene loading, diagnostic/export orchestration, init templates, embedded skill manual, and the pure interactive Rune desktop viewer with reference picker and Inspect mode. |
 
-The desktop canvas behind `solidraw open` is built on Rune inside `solidraw-app`
-(the workspace pins Rune for that crate only).
+The pure interactive viewer behind `solidraw open` is built on Rune inside
+`solidraw-app` (the workspace pins Rune for that crate only).
 
 ## Examples
 
@@ -382,9 +449,9 @@ The desktop canvas behind `solidraw open` is built on Rune inside `solidraw-app`
 
 | Scene | Demonstrates |
 |-------|--------------|
-| `examples/architecture.tsx` | `<frame>`/`<row>`/`<col>` layout, styled `<box>` nodes with children, labelled `<arrow>` routing, cylinder `<box>` |
-| `examples/plans.tsx` | `<frame>`/`<row>` layout, `<table columns>` with `<tr>` text cells, `striped`, footer row, and reactive `<For>` rows |
-| `examples/counter.tsx` | `createSignal` state, `onClick` updates, `<Show>` with fallback and a conditional `<note>` |
+| `examples/architecture.tsx` | `<mermaid>` with scoped author `css` (`--pele-accent` and `.pele-node[data-id]`), an anchored `<note>`, and `<frame>`/`<col>`/`<row>`/`<box>` layout |
+| `examples/plans.tsx` | Column-first `<table columns>` + `<tr>`, `striped`, a rich `<box shape="pill">` status cell, reactive `<For>` over a signal, and `<tr footer>` with `colSpan` |
+| `examples/counter.tsx` | `createSignal` state, `onClick` updates, `<Show>` with fallback, and an anchored `<note>` |
 
 Typecheck and iterate on them:
 

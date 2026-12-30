@@ -19,25 +19,16 @@ const STARTER_PAGE: &str = r#"export const name = "Overview";
 
 export default function Page() {
   return (
-    <frame id="system" title="Overview" pad={32} gap={24}>
-      <row id="layers" gap={96} align="center">
-        <box id="client" fill="blue">
-          <text>Client</text>
-        </box>
-        <col id="services" gap={12}>
-          <box id="api">
-            <text>API</text>
-          </box>
-          <box id="worker">
-            <text>Worker</text>
-          </box>
-        </col>
-        <box id="db" shape="cylinder">
-          <text>Database</text>
-        </box>
-      </row>
-      <arrow from="client" to="api" label="request" />
-      <arrow from="worker" to="db" label="query" />
+    <frame id="overview" title="Overview" pad={32} gap={24}>
+      <mermaid id="request-path">{`
+        flowchart LR
+          client[Client] -->|request| api[API]
+          api -->|query| db[(Database)]
+      `}</mermaid>
+      <box id="summary" fill="blue" pad={16} gap={4} w="fill">
+        <text weight="bold">How it works</text>
+        <text>The API is the only service that reads the database.</text>
+      </box>
     </frame>
   );
 }

@@ -174,7 +174,7 @@ fn end_to_end_init_check_export_scratch_isolated() {
         solidraw_core::jsx_dts()
     );
     let starter = fs::read_to_string(scratch.join("pages/index.tsx")).unwrap();
-    for tag in ["<frame", "<row", "<col", "<box", "<arrow"] {
+    for tag in ["<frame", "<mermaid", "<box", "<text"] {
         assert!(starter.contains(tag), "starter missing {tag}:\n{starter}");
     }
 
@@ -183,6 +183,7 @@ fn end_to_end_init_check_export_scratch_isolated() {
     assert_eq!(report["ok"], true, "{report}");
     assert_eq!(report["summary"]["pages"], 1);
     assert_eq!(report["summary"]["errors"], 0);
+    assert_eq!(report["summary"]["warnings"], 0);
     assert_eq!(report["diagnostics"].as_array().unwrap().len(), 0);
     assert_eq!(report["pages"][0]["slug"], "index");
     assert_eq!(report["pages"][0]["name"], "Overview");
@@ -242,14 +243,14 @@ fn end_to_end_init_check_export_scratch_isolated() {
     assert_eq!(scaled_width, width * 2);
     assert_eq!(scaled_height, height * 2);
 
-    let element_path = out.join("db.svg");
+    let element_path = out.join("summary.svg");
     env.ok(
         temp.path(),
         &[
             "export",
             "--scratch",
             "--element",
-            "index#db",
+            "index#summary",
             "--format",
             "svg",
             "--out",
@@ -643,6 +644,7 @@ fn skill_prints_manual_and_example_checks_clean() {
     let report: Value = serde_json::from_str(&stdout(&check)).unwrap();
     assert_eq!(report["ok"], true);
     assert_eq!(report["summary"]["errors"], 0);
+    assert_eq!(report["summary"]["warnings"], 0);
 }
 
 #[test]
