@@ -816,3 +816,27 @@ fn embedded_image_and_svg_fragment_rasterize_their_content() {
         "expected visible blue SVG fragment pixels"
     );
 }
+
+#[test]
+fn text_background_and_border_are_exported() {
+    let graph = build(&json!([
+        ["text", {"id": "t", "fill": "#ffff00", "stroke": "#ff0000", "radius": 4}, "Beta"],
+        ["text", {"id": "plain"}, "Beta"]
+    ]));
+    let solved = layout(&graph);
+    let svg = |id: &str| {
+        export_svg(
+            &graph,
+            &solved,
+            ExportOptions::default().with_element_id(id),
+        )
+        .unwrap()
+    };
+    let badge = svg("t");
+    assert!(
+        badge.contains("#ffff00") && badge.contains("#ff0000"),
+        "{badge}"
+    );
+    // Only the page background is a rectangle for undecorated text.
+    assert_eq!(svg("plain").matches("<rect").count(), 1);
+}

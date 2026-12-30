@@ -19,7 +19,7 @@ mod transform;
 pub use error::TsxError;
 pub use graph::{
     GraphOptions, ModuleGraph, ModuleId, PreparedModule, prepare_module_graph,
-    prepare_module_graph_with_runtime,
+    prepare_module_graph_with_runtime, source_hash,
 };
 pub use loc::format_source_loc;
 pub use page_meta::{page_name, pages_meta};

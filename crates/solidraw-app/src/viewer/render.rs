@@ -144,6 +144,7 @@ struct Builder<'a> {
     theme: Theme,
     selected: &'a BTreeSet<SourceLoc>,
     assets: &'a AssetCache,
+    project_root: Option<&'a FsPath>,
     deferred: Vec<El>,
 }
 
@@ -154,6 +155,7 @@ impl<'a> Builder<'a> {
         theme: Theme,
         selected: &'a BTreeSet<SourceLoc>,
         assets: &'a AssetCache,
+        project_root: Option<&'a FsPath>,
     ) -> Self {
         Self {
             graph,
@@ -161,12 +163,21 @@ impl<'a> Builder<'a> {
             theme,
             selected,
             assets,
+            project_root,
             deferred: Vec::new(),
         }
     }
 
     fn tokens(&self) -> &'static solidraw_core::ThemeTokens {
         self.theme.tokens()
+    }
+
+    /// Opacity of `id` including every ancestor, for elements drawn outside their parent.
+    fn effective_opacity(&self, id: NodeId) -> f32 {
+        std::iter::successors(Some(id), |id| self.graph.parent(*id))
+            .filter_map(|id| self.graph.node(id)?.prop(&PropName::Opacity))
+            .filter_map(parse_opacity)
+            .product::<f64>() as f32
     }
 
     fn is_selected(&self, node: &Node) -> bool {
@@ -210,7 +221,9 @@ impl<'a> Builder<'a> {
                 {
                     let mut deferred = Vec::new();
                     self.render_node(*child, [0.0, 0.0], &mut deferred);
-                    self.deferred.extend(deferred);
+                    let opacity = self.effective_opacity(*child);
+                    self.deferred
+                        .extend(deferred.into_iter().map(|note| note.opacity(opacity)));
                 }
                 _ => self.render_node(*child, origin, out),
             }
@@ -258,6 +271,10 @@ impl<'a> Builder<'a> {
         ) || node.prop(&PropName::Fill).is_some()
             || node.prop(&PropName::Stroke).is_some()
             || has_handlers
+            || node
+                .prop(&PropName::Opacity)
+                .and_then(parse_opacity)
+                .is_some_and(|opacity| opacity < 1.0)
             || self.is_selected(&node);
 
         if !is_visual && entry.text_lines.is_empty() {
@@ -601,8 +618,14 @@ impl<'a> Builder<'a> {
         let pixels = match cached {
             Some(value) => value,
             None => {
-                let built =
-                    build_asset_pixels(node, rect, &content, &src, &text_content, self.theme);
+                let built = build_asset_pixels(
+                    node,
+                    rect,
+                    &content,
+                    &src,
+                    &text_content,
+                    self.project_root,
+                );
                 self.assets.borrow_mut().insert(key, built.clone());
                 built
             }
@@ -683,7 +706,8 @@ impl<'a> Builder<'a> {
             canvas(shape)
                 .key(format!("arrow-{}", id.raw()))
                 .absolute(bx, by)
-                .size(bw, bh),
+                .size(bw, bh)
+                .opacity(self.effective_opacity(id)),
         )
     }
 
@@ -699,7 +723,8 @@ impl<'a> Builder<'a> {
             .size(label_rect.w as f32, label_rect.h as f32)
             .radius((label_rect.h / 2.0) as f32)
             .fill(rune_color(tokens.surface))
-            .border(1.0, rune_color(tokens.border));
+            .border(1.0, rune_color(tokens.border))
+            .opacity(self.effective_opacity(id));
         for (index, line) in arrow.label_lines.iter().enumerate() {
             if line.text.trim().is_empty() {
                 continue;
@@ -1121,7 +1146,10 @@ fn sniff_image_mime(bytes: &[u8]) -> Option<&'static str> {
     None
 }
 
-fn resolve_asset_path(node: &Node, src: &str) -> Option<PathBuf> {
+/// Resolve a local asset beside its module or under the project root, wherever the
+/// process was started.
+fn resolve_asset_path(node: &Node, src: &str, project_root: Option<&FsPath>) -> Option<PathBuf> {
+    let project_root = project_root.unwrap_or(FsPath::new(""));
     let src = src.trim();
     if src.is_empty() || src.contains('\0') {
         return None;
@@ -1143,7 +1171,7 @@ fn resolve_asset_path(node: &Node, src: &str) -> Option<PathBuf> {
     if let Some(source) = node.source()
         && let Some(base) = FsPath::new(source.file()).parent()
     {
-        let candidate = base.join(&path);
+        let candidate = project_root.join(base).join(&path);
         if candidate.is_file() {
             return Some(candidate);
         }
@@ -1154,6 +1182,7 @@ fn resolve_asset_path(node: &Node, src: &str) -> Option<PathBuf> {
             std::path::Component::Normal(_) | std::path::Component::CurDir
         )
     });
+    let path = project_root.join(path);
     (simple_relative && path.is_file()).then_some(path)
 }
 
@@ -1182,7 +1211,7 @@ fn build_asset_pixels(
     code: &str,
     src: &str,
     text_content: &str,
-    _theme: Theme,
+    project_root: Option<&FsPath>,
 ) -> Option<Pixels> {
     let w = rect.w.max(1.0);
     let h = rect.h.max(1.0);
@@ -1199,7 +1228,7 @@ fn build_asset_pixels(
                 }
             } else if !src.starts_with("http://")
                 && !src.starts_with("https://")
-                && let Some(path) = resolve_asset_path(node, src)
+                && let Some(path) = resolve_asset_path(node, src, project_root)
             {
                 if let Some(text) = read_asset_text(&path)
                     && (text.trim_start().starts_with('<')
@@ -1227,7 +1256,7 @@ fn build_asset_pixels(
                 }
             } else if !src.starts_with("http://")
                 && !src.starts_with("https://")
-                && let Some(path) = resolve_asset_path(node, src)
+                && let Some(path) = resolve_asset_path(node, src, project_root)
             {
                 if let Some((mime, bytes)) = read_image_asset(&path) {
                     let encoded = base64::engine::general_purpose::STANDARD.encode(bytes);
@@ -1281,7 +1310,15 @@ fn rasterize_svg(document: &str, target_px: u32) -> Option<Pixels> {
 
 /// Render the scene's world-space elements (without viewport/chrome).
 pub fn render_world(s: &ViewerState, graph: &SceneGraph) -> Vec<El> {
-    Builder::new(graph, &s.layout, s.theme, &s.selection, &s.assets).render_scene()
+    Builder::new(
+        graph,
+        &s.layout,
+        s.theme,
+        &s.selection,
+        &s.assets,
+        s.engine.project_root(),
+    )
+    .render_scene()
 }
 
 pub fn arrow_tolerance_world(s: &ViewerState) -> f64 {

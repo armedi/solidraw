@@ -1,5 +1,6 @@
 //! Prepared module graph for execution in `solidraw-js`.
 
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     fmt, fs,
@@ -60,6 +61,13 @@ impl From<&str> for ModuleId {
     }
 }
 
+/// Hash identifying one revision of a source file's text within this process.
+pub fn source_hash(source: &str) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    source.hash(&mut hasher);
+    hasher.finish()
+}
+
 /// One transformed module ready to load into a JS runtime.
 #[derive(Clone, Debug)]
 pub struct PreparedModule {
@@ -75,6 +83,8 @@ pub struct PreparedModule {
     pub kind: ModuleKind,
     /// Transformed JavaScript source.
     pub code: String,
+    /// [`source_hash`] of the original file text, if this is a file module.
+    pub source_hash: Option<u64>,
     /// Resolved import specifier -> target module id.
     pub imports: BTreeMap<String, ModuleId>,
 }
@@ -237,6 +247,7 @@ impl GraphBuilder {
                 package: package_hint.clone(),
                 kind: ModuleKind::Esm,
                 code: String::new(),
+                source_hash: None,
                 imports: BTreeMap::new(),
             },
         );
@@ -245,6 +256,9 @@ impl GraphBuilder {
             path: file_id.clone(),
             source,
         })?;
+        if let Some(module) = self.modules.get_mut(&id) {
+            module.source_hash = Some(source_hash(&source));
+        }
         let extension = path
             .extension()
             .and_then(|ext| ext.to_str())
@@ -385,6 +399,7 @@ impl GraphBuilder {
                 package: None,
                 kind: ModuleKind::Virtual,
                 code: String::new(),
+                source_hash: None,
                 imports: BTreeMap::new(),
             },
         );
@@ -438,6 +453,7 @@ impl GraphBuilder {
                 package: package.clone(),
                 kind: ModuleKind::CommonJs,
                 code: String::new(),
+                source_hash: None,
                 imports: BTreeMap::new(),
             },
         );

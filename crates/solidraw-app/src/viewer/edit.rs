@@ -23,7 +23,7 @@ use super::{ViewerState, rune_color};
 
 pub(super) const HANDLE_SCREEN_PX: f64 = 9.0;
 const HANDLE_HIT_PX: f64 = 9.0;
-const DRAG_SLOP_PX: f32 = 3.0;
+pub(super) const DRAG_SLOP_PX: f32 = 3.0;
 const TOAST_SECONDS: f32 = 2.0;
 
 pub(super) struct InlineEditState {
@@ -256,7 +256,10 @@ pub(super) struct ArrowDragState {
     pub missing_id: bool,
     pub bent: bool,
     pub waypoint_mode: bool,
-    pub waypoint_local: Option<(f64, f64)>,
+    /// Waypoints in the parent's coordinates: the authored ones, with the dragged one applied.
+    waypoints: Vec<(f64, f64)>,
+    /// Which of `waypoints` the bend handle moves.
+    waypoint_index: usize,
     orig_prop: Option<PropValue>,
 }
 
@@ -459,6 +462,60 @@ fn bend_from_pointer(start: Point, end: Point, pointer: Point) -> f64 {
     let perp_x = -dy / length;
     let perp_y = dx / length;
     (pointer.x - mid.x) * perp_x + (pointer.y - mid.y) * perp_y
+}
+
+fn point_prop(value: &PropValue) -> Option<Point> {
+    let (x, y) = match value {
+        PropValue::Object(fields) => (fields.get("x")?.as_f64()?, fields.get("y")?.as_f64()?),
+        PropValue::Array(values) => match values.as_slice() {
+            [x, y] => (x.as_f64()?, y.as_f64()?),
+            _ => return None,
+        },
+        _ => return None,
+    };
+    Some(Point::new(x, y))
+}
+
+fn segment_distance(a: Point, b: Point, point: Point) -> f64 {
+    let (dx, dy) = (b.x - a.x, b.y - a.y);
+    let length_sq = dx * dx + dy * dy;
+    if length_sq <= 1e-9 {
+        return point_distance(a, point);
+    }
+    let t = ((point.x - a.x) * dx + (point.y - a.y) * dy) / length_sq;
+    point_distance(a.lerp(b, t.clamp(0.0, 1.0)), point)
+}
+
+/// Pick the waypoint that a bend handle at `handle` moves, inserting one on the nearest leg
+/// when none of several is under the handle. All points share one coordinate space.
+fn grab_waypoint(
+    waypoints: &mut Vec<Point>,
+    start: Point,
+    end: Point,
+    handle: Point,
+    tolerance: f64,
+) -> usize {
+    if waypoints.len() == 1 {
+        return 0;
+    }
+    if let Some(index) = waypoints
+        .iter()
+        .position(|point| point_distance(*point, handle) <= tolerance)
+    {
+        return index;
+    }
+    let corners: Vec<Point> = std::iter::once(start)
+        .chain(waypoints.iter().copied())
+        .chain(std::iter::once(end))
+        .collect();
+    let index = corners
+        .windows(2)
+        .map(|leg| segment_distance(leg[0], leg[1], handle))
+        .enumerate()
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .map_or(0, |(index, _)| index);
+    waypoints.insert(index, handle);
+    index
 }
 
 fn is_resizable_kind(kind: ElementKind) -> bool {
@@ -665,6 +722,14 @@ impl ViewerState {
                 return false;
             }
         };
+        if self.engine.is_loaded_source(&path, &source) == Some(false) {
+            // The spans in `ops` belong to another revision and could hit a different element.
+            self.restore_after_failed_edit();
+            self.reload_from_disk();
+            self.show_toast("Edit not written: the file changed on disk");
+            tx.animated();
+            return false;
+        }
         let output = match apply_patch(&source, &ops) {
             Ok(output) => output,
             Err(error) => {
@@ -1031,10 +1096,11 @@ impl ViewerState {
         }
         let w = round_tenth(w);
         let h = round_tenth(h);
+        // Follow the clamped size, so the opposite edge stays where it is.
         let next_x = (state.canvas_child && state.dir.sign_x() < 0.0)
-            .then(|| round_tenth(state.orig_x.unwrap_or(0.0) + dx));
+            .then(|| round_tenth(state.orig_x.unwrap_or(0.0) + state.start_w - w));
         let next_y = (state.canvas_child && state.dir.sign_y() < 0.0)
-            .then(|| round_tenth(state.orig_y.unwrap_or(0.0) + dy));
+            .then(|| round_tenth(state.orig_y.unwrap_or(0.0) + state.start_h - h));
         let unchanged = (w - state.current_w).abs() < 1e-6
             && (h - state.current_h).abs() < 1e-6
             && (next_x.is_none()
@@ -1207,6 +1273,27 @@ impl ViewerState {
         let has_waypoints = node.prop(&PropName::Waypoints).is_some();
         let waypoint_mode =
             which == ArrowHandleKind::Bend && !(route == Some("curve") && !has_waypoints);
+        let mut waypoint_index = 0;
+        let mut waypoints = Vec::new();
+        if waypoint_mode {
+            let origin = self.arrow_origin(arrow);
+            waypoints = node
+                .prop(&PropName::Waypoints)
+                .and_then(PropValue::as_array)
+                .unwrap_or_default()
+                .iter()
+                .filter_map(point_prop)
+                .map(|point| Point::new(point.x + origin.x, point.y + origin.y))
+                .collect();
+            let (start, end, mid) = self.arrow_handle_points(arrow)?;
+            waypoint_index = grab_waypoint(&mut waypoints, start, end, mid, self.handle_tol());
+            for point in &mut waypoints {
+                *point = Point::new(
+                    round_tenth(point.x - origin.x),
+                    round_tenth(point.y - origin.y),
+                );
+            }
+        }
         Some(ArrowDragState {
             arrow,
             loc,
@@ -1218,9 +1305,43 @@ impl ViewerState {
             missing_id: false,
             bent: false,
             waypoint_mode,
-            waypoint_local: None,
+            waypoints: waypoints.iter().map(|point| (point.x, point.y)).collect(),
+            waypoint_index,
             orig_prop: node.prop(&prop).cloned(),
         })
+    }
+
+    /// Scene position of the coordinates an arrow's points are authored in.
+    fn arrow_origin(&self, arrow: NodeId) -> Point {
+        self.scene
+            .parent(arrow)
+            .and_then(|parent| self.layout.get(parent))
+            .map(|entry| Point::new(entry.content_rect.x, entry.content_rect.y))
+            .unwrap_or_default()
+    }
+
+    /// The element an arrow end dropped on `id` binds to: `id`, or the closest box, note or
+    /// table around it that has a public id.
+    fn arrow_target_for(&self, id: NodeId) -> NodeId {
+        std::iter::successors(Some(id), |id| self.scene.parent(*id))
+            .map_while(|id| self.scene.node(id))
+            .take_while(|node| {
+                node.id() == id
+                    || matches!(
+                        node.kind(),
+                        ElementKind::Box
+                            | ElementKind::Note
+                            | ElementKind::Text
+                            | ElementKind::Table
+                            | ElementKind::Thead
+                            | ElementKind::Tbody
+                            | ElementKind::Tr
+                            | ElementKind::Th
+                            | ElementKind::Td
+                    )
+            })
+            .find(|node| node.public_id().is_some_and(|id| !id.is_empty()))
+            .map_or(id, |node| node.id())
     }
 
     fn box_at_world(&self, world: Point) -> Option<(NodeId, String, Rect)> {
@@ -1253,8 +1374,15 @@ impl ViewerState {
                 continue;
             };
             if rect.contains(world) {
-                let public_id = node.public_id().unwrap_or_default().to_owned();
-                return Some((id, public_id, rect));
+                let target = self.arrow_target_for(id);
+                let rect = self.layout.get(target).map_or(rect, |entry| entry.rect);
+                let public_id = self
+                    .scene
+                    .node(target)
+                    .and_then(|node| node.public_id())
+                    .unwrap_or_default()
+                    .to_owned();
+                return Some((target, public_id, rect));
             }
         }
         None
@@ -1337,22 +1465,26 @@ impl ViewerState {
             }
             ArrowHandleKind::Bend => {
                 if state.waypoint_mode {
-                    let parent = self.scene.parent(state.arrow);
-                    let origin = parent
-                        .and_then(|parent| self.layout.get(parent))
-                        .map(|entry| entry.content_rect)
-                        .unwrap_or(Rect::new(0.0, 0.0, 0.0, 0.0));
-                    let lx = round_tenth(world.x - origin.x);
-                    let ly = round_tenth(world.y - origin.y);
-                    state.waypoint_local = Some((lx, ly));
+                    let origin = self.arrow_origin(state.arrow);
+                    state.waypoints[state.waypoint_index] = (
+                        round_tenth(world.x - origin.x),
+                        round_tenth(world.y - origin.y),
+                    );
                     state.bent = true;
-                    let mut map = BTreeMap::new();
-                    map.insert("x".to_owned(), PropValue::Number(lx));
-                    map.insert("y".to_owned(), PropValue::Number(ly));
+                    let points = state
+                        .waypoints
+                        .iter()
+                        .map(|(x, y)| {
+                            PropValue::Object(BTreeMap::from([
+                                ("x".to_owned(), PropValue::Number(*x)),
+                                ("y".to_owned(), PropValue::Number(*y)),
+                            ]))
+                        })
+                        .collect();
                     let _ = self.scene.set_prop(
                         state.arrow,
                         PropName::Waypoints,
-                        PropValue::Array(vec![PropValue::Object(map)]),
+                        PropValue::Array(points),
                     );
                     self.reflow_preview();
                     true
@@ -1382,18 +1514,21 @@ impl ViewerState {
                 self.restore_after_failed_edit();
                 return;
             }
-            let Some((x, y)) = state.waypoint_local else {
-                self.restore_after_failed_edit();
-                return;
-            };
-            let mut map = BTreeMap::new();
-            map.insert("x".to_owned(), PropPatchValue::Number(x));
-            map.insert("y".to_owned(), PropPatchValue::Number(y));
+            let points = state
+                .waypoints
+                .iter()
+                .map(|(x, y)| {
+                    PropPatchValue::Object(BTreeMap::from([
+                        ("x".to_owned(), PropPatchValue::Number(*x)),
+                        ("y".to_owned(), PropPatchValue::Number(*y)),
+                    ]))
+                })
+                .collect();
             self.apply_ops(
                 vec![PatchOp::SetLiteralProp {
                     target: state.loc,
                     name: "waypoints".to_owned(),
-                    value: PropPatchValue::Array(vec![PropPatchValue::Object(map)]),
+                    value: PropPatchValue::Array(points),
                 }],
                 tx,
             );
@@ -1821,8 +1956,16 @@ impl ViewerState {
     ) -> bool {
         let dx_screen = at_screen[0] - edit.start_screen[0];
         let dy_screen = at_screen[1] - edit.start_screen[1];
-        if (dx_screen * dx_screen + dy_screen * dy_screen).sqrt() <= DRAG_SLOP_PX {
-            return false;
+        if dx_screen.hypot(dy_screen) <= DRAG_SLOP_PX {
+            if matches!(edit.mode, NodeDragMode::Undecided) {
+                return false;
+            }
+            // Dragged back to where it started: drop the preview so releasing saves nothing.
+            self.reset_preview_props(edit);
+            self.reflow_preview();
+            edit.mode = NodeDragMode::Undecided;
+            self.drag_overlay = None;
+            return true;
         }
         let world = self.camera.point_at_screen(at_screen);
         let delta = Point::new(world.x - edit.start_world.x, world.y - edit.start_world.y);

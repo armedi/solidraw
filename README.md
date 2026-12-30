@@ -25,7 +25,7 @@ cd my-app
 npm install
 solidraw check pages/index.tsx --json
 solidraw export pages/index.tsx --out preview.png
-solidraw open my-app
+solidraw open .
 ```
 
 `solidraw init` writes a minimal project with `package.json`, `tsconfig.json`,
@@ -34,9 +34,8 @@ solidraw open my-app
 run the actual Solid runtime; `npm install` installs them. No bundler config or
 Solid compiler package is needed — the binary transforms TSX itself.
 
-`solidraw open` is the desktop viewer entry point. In the current 0.1.0 build it
-is a stub that reports the viewer is coming in the next milestone (exit `1`);
-the Rune desktop canvas lives in `solidraw-app` once that milestone lands.
+`solidraw open` shows the project in the desktop canvas, reloads it when a source
+file changes, and writes canvas edits back to the `.tsx` source.
 
 ## Installing `solidraw`
 
@@ -92,7 +91,7 @@ Exit codes:
 | Code | Meaning |
 |------|---------|
 | `0` | Success; `check` found no error-level diagnostics |
-| `1` | Runtime/load/layout/export/scaffold failure, or `open` stub, or `check` found errors |
+| `1` | Runtime/load/layout/export/scaffold failure, or `check` found errors |
 | `2` | Bad arguments, unknown page/element selector, or conflicting export options |
 
 ### `solidraw init [dir] [--scratch]`
@@ -175,10 +174,11 @@ so the printed manual and the skill file are the same bytes and cannot drift.
 
 ### `solidraw open [path] [--page <slug>] [--scratch]`
 
-Accepts the same target and page options as `export`. In this 0.1.0 build the
-Rune desktop viewer is not yet wired, so the command prints
-`solidraw: desktop viewer coming in next task (the Rune desktop canvas is not
-part of this build)` and exits `1`.
+Opens the Rune desktop viewer on an infinite canvas, with the same target and page
+options as `export`. It reloads when a source file changes, runs event handlers
+and timers, and writes moves, resizes, reorders, arrow and text edits back to the
+`.tsx` source with undo and redo. Double-clicking edits text, except on an element
+with its own `onDblClick` handler.
 
 ## Primitives
 
@@ -343,8 +343,9 @@ Scenes are real SolidJS components executed in-process. `createSignal`,
 `createMemo`, `createEffect`, `For`, `Show`, `Switch`/`Match`, `Repeat`, and
 component modules all work. The runtime is DOM-free and deterministic: `window`
 and `document` throw a DOM-free error, `console` output is relayed to stderr,
-timers and microtasks settle deterministically, and memory/turn limits guard
-against runaway scenes. Source reloads structurally diff the new graph against
+timers and microtasks settle deterministically (`check` and `export` run only
+timers that are already due; the viewer runs them in real time), and memory/turn
+limits guard against runaway scenes. `process.env.NODE_ENV` is `"production"`. Source reloads structurally diff the new graph against
 the live one, preserving element ids when public ids, structural source keys, or
 stable child matching allow it. Event dispatch bubbles through ancestors and can
 update signals in place without remounting the scene.
@@ -389,8 +390,8 @@ Source identity is structural: every intrinsic element gets a
 for repeated keys/indices, while public `id` remains a page-local selection
 label. `solidraw-core` diffing matches nodes per parent by equal public `id`,
 then equal structural key, then document order when ids/keys do not conflict.
-No CLI command invokes the patch engine today; it is the shared foundation for
-desktop canvas edits.
+`solidraw open` uses the patch engine for canvas edits. It refuses an edit when the
+file has changed since the scene was loaded, and reloads instead.
 
 ## Architecture
 
@@ -405,10 +406,8 @@ SoliDraw v2 is a Rust workspace with a deliberately layered, JS-free core:
 | `solidraw-export` | Direct deterministic SVG emitter plus headless CPU rasterizer (`resvg`/tiny-skia) for PNG; theme colors, dashed/styled strokes, rounded shapes, arrowheads, text lines, embedded assets/fonts, and element crops. |
 | `solidraw-app` | The `solidraw` binary: clap CLI, target/page discovery, scene loading, diagnostic/export orchestration, init templates, and embedded skill manual. |
 
-The future desktop canvas is planned on Rune inside `solidraw-app` (the workspace
-pins Rune for that crate only); the current scene/check/export pipeline is the
-pure-Rust + embedded-QuickJS path above. `solidraw open` reserves the viewer
-command until that desktop layer lands.
+The desktop canvas behind `solidraw open` is built on Rune inside `solidraw-app`
+(the workspace pins Rune for that crate only).
 
 ## Examples
 

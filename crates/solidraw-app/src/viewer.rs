@@ -10,11 +10,12 @@ use std::{
     cell::{Cell, RefCell},
     collections::{BTreeSet, HashMap},
     path::Path,
+    time::{Duration, Instant},
 };
 
 use rune::{
     AppSpec, Color, Cursor, Cx, Drag, El, Key, KeyEvent, MagnifyEvent, Phase, PointerButton,
-    PointerEvent, TextStyle, Tx, Waker, WheelEvent, col, el, row, text,
+    PointerEvent, TextStyle, Tx, WakeKey, Waker, WheelEvent, col, el, row, text,
 };
 use solidraw_core::{NodeId, Point, Rect, SceneGraph, SourceLoc, Theme, ThemeTokens};
 use solidraw_js::{EventPayload, JsError, QuickJsEngine};
@@ -34,6 +35,9 @@ use watch::{FileWatch, discover_watched_files};
 
 const DEFAULT_VIEWPORT: [f32; 2] = [1280.0, 800.0];
 const ZOOM_KEY_STEP: f32 = std::f32::consts::SQRT_2;
+const TIMER_WAKE: WakeKey = WakeKey::new(1);
+/// How often to look again while a drag preview holds scene timers back.
+const TIMER_RETRY: Duration = Duration::from_millis(50);
 
 /// Viewer state driven by Rune's view/input loop.
 pub struct ViewerState {
@@ -61,6 +65,8 @@ pub struct ViewerState {
     toast: Option<String>,
     toast_seq: Cell<u64>,
     drag_overlay: Option<edit::DragOverlay>,
+    /// When the scene's timer clock was last brought up to real time.
+    timers_synced: Instant,
 }
 
 struct Marquee {
@@ -124,6 +130,43 @@ fn setup(s: &mut ViewerState, waker: Waker) {
 }
 
 fn poll(s: &mut ViewerState, _time: f64, tx: &mut Tx) -> bool {
+    let reloaded = poll_files(s, tx);
+    let ticked = poll_timers(s, tx);
+    reloaded || ticked
+}
+
+/// Run scene timers that are due in real time and wake again for the next one.
+fn poll_timers(s: &mut ViewerState, tx: &mut Tx) -> bool {
+    let Some(delay) = s.engine.next_timer_delay() else {
+        tx.cancel_wake(TIMER_WAKE);
+        return false;
+    };
+    let delay = Duration::try_from_secs_f64(delay / 1000.0).unwrap_or(Duration::MAX);
+    let elapsed = s.timers_synced.elapsed();
+    if elapsed < delay {
+        tx.wake_after_key(TIMER_WAKE, delay - elapsed);
+        return false;
+    }
+    if !matches!(s.interaction, Interaction::Idle) {
+        // A scene update would replace the preview of the gesture in progress.
+        tx.wake_after_key(TIMER_WAKE, TIMER_RETRY);
+        return false;
+    }
+    let changed = s.sync_timers();
+    if changed {
+        tx.instant();
+    }
+    match s.engine.next_timer_delay() {
+        Some(delay) => tx.wake_after_key(
+            TIMER_WAKE,
+            Duration::try_from_secs_f64(delay / 1000.0).unwrap_or(Duration::MAX),
+        ),
+        None => tx.cancel_wake(TIMER_WAKE),
+    }
+    changed
+}
+
+fn poll_files(s: &mut ViewerState, tx: &mut Tx) -> bool {
     let mut paths = Vec::new();
     while let Some(path) = s.watch.as_ref().and_then(FileWatch::take_ready) {
         paths.push(path);
@@ -180,6 +223,7 @@ impl ViewerState {
             toast: None,
             toast_seq: Cell::new(0),
             drag_overlay: None,
+            timers_synced: Instant::now(),
         };
         state.active_page = page_index.min(state.pages.len().saturating_sub(1));
         state.load_initial_page();
@@ -205,6 +249,7 @@ impl ViewerState {
         };
         match self.engine.load_scene(&page.entry) {
             Ok(()) => {
+                self.timers_synced = Instant::now();
                 if self.refresh_scene_and_layout() {
                     self.error = None;
                     self.refresh_diagnostics();
@@ -317,11 +362,18 @@ impl ViewerState {
         let Some(page) = self.pages.get(self.active_page).cloned() else {
             return false;
         };
+        // Reloading keeps node ids but moves source spans, which the selection is made of.
+        let selected = self.selected_node_ids();
         let result = self.engine.reload_scene(&page.entry);
         match result {
             Ok(_ops) => {
+                self.timers_synced = Instant::now();
                 if self.refresh_scene_and_layout() {
                     self.error = None;
+                    self.selection = selected
+                        .iter()
+                        .filter_map(|id| Some(self.scene.node(*id)?.source()?.loc.clone()))
+                        .collect();
                     self.reconcile_inline_edit();
                     self.refresh_diagnostics();
                     self.assets.borrow_mut().clear();
@@ -347,6 +399,8 @@ impl ViewerState {
         let entry = self.pages[index].entry.clone();
         match self.engine.load_scene(&entry) {
             Ok(()) => {
+                self.timers_synced = Instant::now();
+                self.hovered = None;
                 if self.refresh_scene_and_layout() {
                     self.active_page = index;
                     self.error = None;
@@ -400,6 +454,99 @@ impl ViewerState {
         true
     }
 
+    fn selected_node_ids(&self) -> Vec<NodeId> {
+        self.scene
+            .nodes()
+            .filter(|node| {
+                node.source()
+                    .is_some_and(|source| self.selection.contains(&source.loc))
+            })
+            .map(|node| node.id())
+            .collect()
+    }
+
+    /// Bring the scene's timer clock up to real time, running what is due.
+    /// Returns whether the display changed.
+    fn sync_timers(&mut self) -> bool {
+        let elapsed = self.timers_synced.elapsed();
+        self.timers_synced = Instant::now();
+        if self.engine.next_timer_delay().is_none() {
+            return false;
+        }
+        let before = self.engine.scene().revision();
+        let result = self.engine.advance_time(elapsed.as_secs_f64() * 1000.0);
+        let changed = self.engine.scene().revision() != before;
+        if changed && self.refresh_scene_and_layout() {
+            self.reconcile_inline_edit();
+        }
+        match result {
+            Ok(()) => changed,
+            Err(error) => {
+                self.error = Some(format_js_error(error));
+                true
+            }
+        }
+    }
+
+    /// Whether `node` or an ancestor handles `event` (a lowercase DOM event name).
+    fn handles_event(&self, node: NodeId, event: &str) -> bool {
+        std::iter::successors(Some(node), |id| self.scene.parent(*id))
+            .filter_map(|id| self.scene.node(id))
+            .any(|node| {
+                node.props().iter().any(|(name, value)| {
+                    let name = name.as_str().to_ascii_lowercase().replace(':', "");
+                    value.is_handler() && name.strip_prefix("on") == Some(event)
+                })
+            })
+    }
+
+    /// Move the hover to `target`, sending out/leave to what the pointer left and over/enter
+    /// to what it reached. Returns whether the scene changed.
+    fn update_hover(&mut self, target: Option<NodeId>, at: [f32; 2]) -> bool {
+        if self.hovered == target {
+            return false;
+        }
+        let ancestry = |node: Option<NodeId>| -> Vec<NodeId> {
+            std::iter::successors(node, |id| self.scene.parent(*id)).collect()
+        };
+        let left = ancestry(self.hovered);
+        let reached = ancestry(target);
+        let mut events = Vec::new();
+        events.extend(self.hovered.map(|node| (node, "pointerout")));
+        events.extend(
+            left.iter()
+                .filter(|node| !reached.contains(node))
+                .map(|node| (*node, "pointerleave")),
+        );
+        events.extend(target.map(|node| (node, "pointerover")));
+        events.extend(
+            reached
+                .iter()
+                .rev()
+                .filter(|node| !left.contains(node))
+                .map(|node| (*node, "pointerenter")),
+        );
+        self.hovered = target;
+        let mut changed = false;
+        for (node, event) in events {
+            changed |= self.dispatch_if_handled(node, event, at, 0, 0, rune::Mods::NONE);
+        }
+        changed
+    }
+
+    fn dispatch_if_handled(
+        &mut self,
+        node: NodeId,
+        event: &str,
+        screen: [f32; 2],
+        button: i32,
+        buttons: i32,
+        mods: rune::Mods,
+    ) -> bool {
+        self.handles_event(node, event)
+            && self.dispatch_node_event(node, event, screen, button, buttons, mods)
+    }
+
     fn dispatch_node_event(
         &mut self,
         node_id: NodeId,
@@ -409,6 +556,8 @@ impl ViewerState {
         buttons: i32,
         mods: rune::Mods,
     ) -> bool {
+        // Timers the handler starts must count from now, not from the last sync.
+        let ticked = self.sync_timers();
         let world = self.camera.screen_to_world(screen);
         let payload = serde_json::json!({
             "nodeId": node_id.raw(),
@@ -437,7 +586,7 @@ impl ViewerState {
                     }
                     true
                 } else {
-                    false
+                    ticked
                 }
             }
             Err(error) => {
@@ -505,6 +654,7 @@ pub fn view(s: &ViewerState, cx: &mut Cx<ViewerState>) -> El {
         .on_key(canvas_key)
         .on_key_up(canvas_key_up)
         .on_pointer_move_local(canvas_pointer_move)
+        .on_secondary_press_local(canvas_context_menu)
         .child(world);
 
     if let Some(marquee) = &s.marquee {
@@ -829,14 +979,23 @@ fn canvas_pointer_move(s: &mut ViewerState, event: PointerEvent, tx: &mut Tx) {
     }
     let at = [event.window_x, event.window_y];
     let hit = s.hit_test_screen(at);
+    if s.update_hover(hit, at) {
+        tx.instant();
+    }
     if let Some(target) = hit {
         let changed = s.dispatch_node_event(target, "pointermove", at, 0, 0, rune::Mods::NONE);
         if changed {
             tx.instant();
         }
-        s.hovered = Some(target);
-    } else {
-        s.hovered = None;
+    }
+}
+
+fn canvas_context_menu(s: &mut ViewerState, event: PointerEvent, tx: &mut Tx) {
+    let at = [event.window_x, event.window_y];
+    if let Some(target) = s.hit_test_screen(at)
+        && s.dispatch_if_handled(target, "contextmenu", at, 2, 0, tx.mods())
+    {
+        tx.instant();
     }
 }
 
@@ -957,11 +1116,19 @@ fn canvas_drag(s: &mut ViewerState, drag: &mut Drag, tx: &mut Tx) {
                     edit,
                 } => {
                     let target = *target;
-                    if (at[0] - start[0]).hypot(at[1] - start[1]) > 4.0 {
+                    let started =
+                        !*moved && (at[0] - start[0]).hypot(at[1] - start[1]) > edit::DRAG_SLOP_PX;
+                    if started {
                         *moved = true;
+                        if s.dispatch_if_handled(target, "dragstart", *start, 0, 1, mods) {
+                            tx.instant();
+                        }
                     }
                     let changed = s.dispatch_node_event(target, "pointermove", at, 0, 1, mods);
                     if changed {
+                        tx.instant();
+                    }
+                    if *moved && s.dispatch_if_handled(target, "drag", at, 0, 1, mods) {
                         tx.instant();
                     }
                     let live_mods = tx.mods();
@@ -1028,8 +1195,16 @@ fn canvas_drag(s: &mut ViewerState, drag: &mut Drag, tx: &mut Tx) {
                     edit,
                     ..
                 } => {
-                    let changed = s.dispatch_node_event(target, "pointerup", at, 0, 0, mods);
+                    let released = if drag.cancelled() {
+                        "pointercancel"
+                    } else {
+                        "pointerup"
+                    };
+                    let changed = s.dispatch_node_event(target, released, at, 0, 0, mods);
                     if changed {
+                        tx.instant();
+                    }
+                    if moved && s.dispatch_if_handled(target, "dragend", at, 0, 0, mods) {
                         tx.instant();
                     }
                     if !drag.cancelled() && !moved {
@@ -1037,7 +1212,11 @@ fn canvas_drag(s: &mut ViewerState, drag: &mut Drag, tx: &mut Tx) {
                         if changed {
                             tx.instant();
                         }
-                        if drag.clicks >= 2 {
+                        if drag.clicks == 2 && s.handles_event(target, "dblclick") {
+                            if s.dispatch_node_event(target, "dblclick", at, 0, 0, mods) {
+                                tx.instant();
+                            }
+                        } else if drag.clicks >= 2 {
                             s.open_inline_edit(target, tx);
                         }
                     }
@@ -1272,6 +1451,36 @@ export default function Scene() { return <row id="r"><Card /></row>; }
             let id = scene.node_by_id("card-label").expect("card text");
             assert_eq!(scene.text_content(id), "Card ok");
         }
+    }
+
+    #[test]
+    fn scene_timers_fire_in_real_time_and_count_from_the_event() {
+        let project = TempProject::new("timers");
+        let entry = project.write(
+            "scene.tsx",
+            r#"
+import { createSignal } from "solid-js";
+export default function Scene() {
+  const [done, setDone] = createSignal("no");
+  return <box id="b" w={80} h={40} onClick={() => setTimeout(() => setDone("yes"), 150)}>{done()}</box>;
+}
+"#,
+        );
+        let mut state = ViewerState::from_path(&entry, None).expect("viewer state");
+        let text = |state: &ViewerState| {
+            let node = state.node_by_public_id("b").unwrap();
+            state.scene().text_content(node)
+        };
+        // Idle time before the click must not count towards its timer.
+        thread::sleep(Duration::from_millis(200));
+        let node = state.node_by_public_id("b").unwrap();
+        state.dispatch_node_event(node, "click", [0.0, 0.0], 0, 0, rune::Mods::NONE);
+        assert!(!poll(&mut state, 0.0, &mut Tx::default()));
+        assert_eq!(text(&state), "no");
+        thread::sleep(Duration::from_millis(200));
+        assert!(poll(&mut state, 0.0, &mut Tx::default()));
+        assert_eq!(text(&state), "yes");
+        assert_eq!(state.engine.next_timer_delay(), None);
     }
 
     #[test]

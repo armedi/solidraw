@@ -79,6 +79,8 @@ pub(crate) struct HostState {
     pub unhandled_rejections: Vec<String>,
     pub pending_rejections: HashMap<u64, String>,
     pub orphan_handles: HashSet<u32>,
+    /// Handles whose JS wrapper object is still reachable.
+    pub live_wrappers: HashSet<u32>,
 }
 
 impl HostState {
@@ -93,6 +95,7 @@ impl HostState {
             unhandled_rejections: Vec::new(),
             pending_rejections: HashMap::new(),
             orphan_handles: HashSet::new(),
+            live_wrappers: HashSet::new(),
         }
     }
 
@@ -522,7 +525,9 @@ pub(crate) fn register_host<'js>(
         host.set(
             "releaseHandle",
             Function::new(ctx.clone(), move |handle: u32| -> rquickjs::Result<()> {
-                state.borrow_mut().orphan_handles.insert(handle);
+                let mut st = state.borrow_mut();
+                st.live_wrappers.remove(&handle);
+                st.orphan_handles.insert(handle);
                 Ok(())
             })?,
         )?;
@@ -533,7 +538,9 @@ pub(crate) fn register_host<'js>(
         host.set(
             "retainHandle",
             Function::new(ctx.clone(), move |handle: u32| -> rquickjs::Result<()> {
-                state.borrow_mut().orphan_handles.remove(&handle);
+                let mut st = state.borrow_mut();
+                st.live_wrappers.insert(handle);
+                st.orphan_handles.remove(&handle);
                 Ok(())
             })?,
         )?;
@@ -544,7 +551,9 @@ pub(crate) fn register_host<'js>(
 }
 
 /// Destroy permanently discarded detached subtrees whose JS wrappers were
-/// garbage-collected, releasing their handles and captured handlers.
+/// garbage-collected, releasing their handles and captured handlers. Descendants
+/// that JavaScript still references are detached and kept, since a scene may
+/// insert them again.
 pub(crate) fn reclaim_orphans(state: &Rc<RefCell<HostState>>) {
     let mut dropped_handlers = Vec::new();
     {
@@ -560,6 +569,9 @@ pub(crate) fn reclaim_orphans(state: &Rc<RefCell<HostState>>) {
                 || st.graph.parent(node).is_some()
             {
                 continue;
+            }
+            for kept in live_subtree_roots(&st, node) {
+                let _ = st.graph.remove_node(kept);
             }
             let removed: Vec<NodeId> = st.graph.descendants(node).collect();
             let _ = st.graph.destroy_node(node);
@@ -583,4 +595,27 @@ pub(crate) fn reclaim_orphans(state: &Rc<RefCell<HostState>>) {
         }
     }
     drop(dropped_handlers);
+}
+
+/// Topmost descendants of `node` whose JS wrappers are still reachable.
+fn live_subtree_roots(st: &HostState, node: NodeId) -> Vec<NodeId> {
+    let mut roots = Vec::new();
+    let mut stack: Vec<NodeId> = st
+        .graph
+        .node(node)
+        .map(|node| node.children().to_vec())
+        .unwrap_or_default();
+    while let Some(id) = stack.pop() {
+        let live = st
+            .handles
+            .to_handle
+            .get(&id)
+            .is_some_and(|handle| st.live_wrappers.contains(handle));
+        if live {
+            roots.push(id);
+        } else if let Some(node) = st.graph.node(id) {
+            stack.extend_from_slice(node.children());
+        }
+    }
+    roots
 }

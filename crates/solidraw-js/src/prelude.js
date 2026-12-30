@@ -20,6 +20,10 @@
   defineDomFreeGlobal("window");
   defineDomFreeGlobal("document");
 
+  // Published packages commonly read `process.env.NODE_ENV` at module level.
+  // Scenes are not Node programs, so nothing else of `process` is provided.
+  globalThis.process = { env: { NODE_ENV: "production" } };
+
   function describe(value) {
     if (typeof value === "string") return value;
     if (value === null) return "null";
@@ -156,6 +160,11 @@
 
   globalThis.__solidraw_now = function () {
     return timerNow;
+  };
+  // Milliseconds until the next timer is due, or -1 when none is pending.
+  globalThis.__solidraw_next_timer_delay = function () {
+    var next = nextDueTimer(Infinity);
+    return next === null ? -1 : Math.max(next.due - timerNow, 0);
   };
   globalThis.__solidraw_run_one_timer = function () {
     var timer = nextDueTimer(timerNow);

@@ -1063,3 +1063,176 @@ fn open_inline_editor_reconciles_after_external_reload() {
     );
     assert!(!edited.contains("External longer text"));
 }
+
+fn click(rt: &mut Runtime<ViewerState>, at: [f32; 2]) {
+    rt.pointer_move(at[0], at[1]);
+    rt.pointer_down(at[0], at[1]);
+    rt.pointer_up(at[0], at[1]);
+    settle(rt, 2);
+}
+
+#[test]
+fn dragging_a_node_back_to_its_start_writes_nothing() {
+    let fixture = Fixture::new("drag-back");
+    let mut rt = setup(&fixture, ROW_SCENE);
+    let before = node_rect(&rt, "a");
+    let start = screen_of(&rt, center(before));
+    rt.pointer_move(start[0], start[1]);
+    rt.pointer_down(start[0], start[1]);
+    settle(&mut rt, 1);
+    for offset in [20.0, 12.0, 1.0] {
+        rt.pointer_move(start[0] + offset, start[1]);
+        settle(&mut rt, 1);
+    }
+    rt.pointer_up(start[0] + 1.0, start[1]);
+    settle(&mut rt, 3);
+    assert_eq!(fixture.read(), ROW_SCENE);
+    assert_eq!(node_rect(&rt, "a"), before);
+}
+
+#[test]
+fn a_drag_just_past_the_slop_saves_what_it_previews() {
+    let fixture = Fixture::new("drag-slop");
+    let mut rt = setup(&fixture, ROW_SCENE);
+    let before = node_rect(&rt, "a");
+    let start = screen_of(&rt, center(before));
+    drag(&mut rt, start, [start[0], start[1] + 3.5]);
+    assert!(fixture.read().contains("dy={3.5}"), "{}", fixture.read());
+    assert!((node_rect(&rt, "a").y - before.y - 3.5).abs() < 1e-6);
+}
+
+#[test]
+fn resizing_past_the_opposite_edge_keeps_that_edge_in_place() {
+    let source = r#"export default function Scene() {
+  return (
+    <canvas id="cv" w={500} h={300}>
+      <box id="a" x={100} y={100} w={50} h={40} />
+    </canvas>
+  );
+}
+"#;
+    let fixture = Fixture::new("resize-clamp");
+    let mut rt = setup(&fixture, source);
+    let a = node_rect(&rt, "a");
+    let middle = screen_of(&rt, center(a));
+    click(&mut rt, middle);
+    let start = screen_of(&rt, Point::new(a.x, a.y + a.h * 0.5));
+    drag(&mut rt, start, [start[0] + 200.0, start[1]]);
+    let edited = fixture.read();
+    assert!(
+        edited.contains("x={149}") && edited.contains("w={1}"),
+        "{edited}"
+    );
+}
+
+#[test]
+fn bend_handle_keeps_the_other_waypoints() {
+    let source = r#"export default function Scene() {
+  return (
+    <canvas id="cv" w={600} h={400}>
+      <box id="a" x={20} y={20} w={80} h={40} />
+      <box id="b" x={400} y={300} w={80} h={40} />
+      <arrow id="e" from="a" to="b" route="straight" waypoints={[{ x: 200, y: 40 }, { x: 200, y: 320 }]} />
+    </canvas>
+  );
+}
+"#;
+    let fixture = Fixture::new("waypoints");
+    let mut rt = setup(&fixture, source);
+    let origin = node_rect(&rt, "cv");
+    let on_leg = screen_of(&rt, Point::new(origin.x + 200.0, origin.y + 80.0));
+    click(&mut rt, on_leg);
+    // The handle sits at the middle of the path, on the long vertical leg.
+    let edge = rt.state.node_by_public_id("e").unwrap();
+    let path = rt.state.layout().arrow(edge).unwrap().path.clone();
+    let end = match *path.segments.last().unwrap() {
+        PathSegment::Line { to } | PathSegment::Cubic { to, .. } => to,
+    };
+    let corner_a = Point::new(origin.x + 200.0, origin.y + 40.0);
+    let corner_b = Point::new(origin.x + 200.0, origin.y + 320.0);
+    let length = |a: Point, b: Point| (a.x - b.x).hypot(a.y - b.y);
+    let first = length(path.start, corner_a);
+    let half = (first + 280.0 + length(corner_b, end)) * 0.5;
+    let handle = screen_of(&rt, Point::new(corner_a.x, corner_a.y + half - first));
+    drag(&mut rt, handle, [handle[0] + 60.0, handle[1]]);
+
+    let edited = fixture.read();
+    let line = edited.lines().find(|line| line.contains("<arrow")).unwrap();
+    let compact: String = line.chars().filter(|c| !c.is_whitespace()).collect();
+    assert_ne!(edited, source, "the drag should be written");
+    assert_eq!(compact.matches("x:").count(), 3, "{line}");
+    assert!(compact.contains("[{x:200,y:40},{x:260,"), "{line}");
+    assert!(compact.contains("{x:200,y:320}]"), "{line}");
+}
+
+#[test]
+fn arrow_end_dropped_on_a_boxes_text_binds_to_the_box() {
+    let source = r#"export default function Scene() {
+  return (
+    <canvas id="cv" w={520} h={260}>
+      <box id="a" x={20} y={20} w={80} h={40} />
+      <box id="b" x={200} y={20} w={80} h={40} />
+      <box id="c" x={200} y={150} w={80} h={40}><text>API</text></box>
+      <arrow id="edge" from="a" to="b" route="straight" />
+    </canvas>
+  );
+}
+"#;
+    let fixture = Fixture::new("arrow-nested");
+    let mut rt = setup(&fixture, source);
+    let a = node_rect(&rt, "a");
+    let b = node_rect(&rt, "b");
+    let mid = screen_of(&rt, Point::new((a.right() + b.x) * 0.5, center(a).y));
+    click(&mut rt, mid);
+    let start = screen_of(&rt, Point::new(b.x, center(b).y));
+    let target = screen_of(&rt, center(node_rect(&rt, "c")));
+    drag(&mut rt, start, target);
+    assert!(fixture.read().contains("to=\"c\""), "{}", fixture.read());
+}
+
+#[test]
+fn edits_are_refused_when_the_file_changed_after_the_scene_loaded() {
+    let source = r#"export default function Scene() {
+  return (
+    <col id="r" pad={12} gap={12}>
+      <box id="a" w={80} h={40} />
+      <box id="b" w={80} h={40} />
+    </col>
+  );
+}
+"#;
+    let fixture = Fixture::new("stale-spans");
+    let mut rt = setup(&fixture, source);
+    let swapped = source
+        .replace("id=\"a\"", "id=\"tmp\"")
+        .replace("id=\"b\"", "id=\"a\"")
+        .replace("id=\"tmp\"", "id=\"b\"");
+    fixture.write(&swapped);
+    let start = screen_of(&rt, center(node_rect(&rt, "a")));
+    drag(&mut rt, start, [start[0] + 20.0, start[1]]);
+    assert_eq!(fixture.read(), swapped, "the external edit must survive");
+    assert!(rt.state.toast().is_some());
+
+    // The refusal reloaded the scene, so the same gesture works now.
+    let start = screen_of(&rt, center(node_rect(&rt, "a")));
+    drag(&mut rt, start, [start[0] + 20.0, start[1]]);
+    let edited = fixture.read();
+    let line = edited
+        .lines()
+        .find(|line| line.contains("id=\"a\""))
+        .unwrap();
+    assert!(line.contains("dx={20}"), "{edited}");
+}
+
+#[test]
+fn selection_follows_a_node_moved_by_an_external_edit() {
+    let fixture = Fixture::new("reload-selection");
+    let mut rt = setup(&fixture, ROW_SCENE);
+    let b = screen_of(&rt, center(node_rect(&rt, "b")));
+    click(&mut rt, b);
+    fixture.write(&format!("// a new first line\n{ROW_SCENE}"));
+    rt.state.reload_from_disk();
+    let b = rt.state.node_by_public_id("b").unwrap();
+    let loc = &rt.state.scene().node(b).unwrap().source().unwrap().loc;
+    assert_eq!(rt.state.selected().iter().collect::<Vec<_>>(), vec![loc]);
+}

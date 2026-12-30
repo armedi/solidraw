@@ -326,6 +326,15 @@ impl<'a> Emitter<'a> {
             ElementKind::Note => self.render_note(&node, layout_entry.as_ref()),
             ElementKind::Text => {
                 if let Some(entry) = layout_entry.as_ref() {
+                    let fill = self.prop_color(&node, &PropName::Fill, ColorRole::Fill);
+                    let stroke = self.prop_color(&node, &PropName::Stroke, ColorRole::Stroke);
+                    if fill.is_some() || stroke.is_some() {
+                        let shape = entry
+                            .resolved_shape
+                            .clone()
+                            .unwrap_or(ResolvedShape::Rect { radius: 0.0 });
+                        draw_shape(&mut self.out, &shape, entry.rect, fill, stroke, 1.0);
+                    }
                     let color = self
                         .prop_color(&node, &PropName::Color, ColorRole::Text)
                         .unwrap_or(self.tokens().text);

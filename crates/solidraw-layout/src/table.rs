@@ -109,7 +109,7 @@ impl TablePlan {
         }
 
         for run in &cell.cell.runs {
-            let shaped = text_system.shape(
+            let mut shaped = text_system.shape(
                 &run.text,
                 &run.style,
                 Some(content_width),
@@ -117,6 +117,7 @@ impl TablePlan {
             );
             let align_offset = align_offset(cell.cell.align, content_width, shaped.width);
             let rect = Rect::new(origin_x, cursor_y, content_width, shaped.height);
+            align_lines(&mut shaped.lines, cell.cell.align);
             output.push(ShapedCellRun {
                 explicit_text: run.explicit_text,
                 style: run.style,
@@ -126,6 +127,14 @@ impl TablePlan {
             cursor_y += shaped.height;
         }
         output
+    }
+}
+
+/// Align each line within the widest one; the block itself is placed separately.
+pub(crate) fn align_lines(lines: &mut [ShapedLine], align: Align) {
+    let widest = lines.iter().map(|line| line.width).fold(0.0_f64, f64::max);
+    for line in lines {
+        line.x += align_offset(align, widest, line.width);
     }
 }
 

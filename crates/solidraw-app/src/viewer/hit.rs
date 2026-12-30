@@ -8,16 +8,23 @@ use solidraw_layout::LayoutResult;
 /// Screen-space pointer slop used when picking arrows, in points.
 pub const ARROW_HIT_TOLERANCE_PX: f64 = 6.0;
 
-fn is_leaf_visual(node: &Node) -> bool {
-    matches!(
-        node.kind(),
-        ElementKind::Box
-            | ElementKind::Text
-            | ElementKind::Th
-            | ElementKind::Td
-            | ElementKind::Svg
-            | ElementKind::Image
-    )
+fn is_leaf_visual(graph: &SceneGraph, node: &Node) -> bool {
+    // A box or cell holding other elements is a container: its content is picked first.
+    let holds_elements = node.children().iter().any(|child| {
+        graph
+            .node(*child)
+            .is_some_and(|child| child.kind() != ElementKind::TextNode)
+    });
+    !holds_elements
+        && matches!(
+            node.kind(),
+            ElementKind::Box
+                | ElementKind::Text
+                | ElementKind::Th
+                | ElementKind::Td
+                | ElementKind::Svg
+                | ElementKind::Image
+        )
 }
 
 fn is_hittable(node: &Node) -> bool {
@@ -70,7 +77,7 @@ pub fn hit_test_world(
         let Some(node) = graph.node(id) else {
             continue;
         };
-        if !is_leaf_visual(node) {
+        if !is_leaf_visual(graph, node) {
             continue;
         }
         if let Some(entry) = layout.get(id)
@@ -112,7 +119,7 @@ pub fn hit_test_world(
         let Some(node) = graph.node(id) else {
             continue;
         };
-        if node.kind() == ElementKind::Arrow || !is_hittable(node) || is_leaf_visual(node) {
+        if node.kind() == ElementKind::Arrow || !is_hittable(node) || is_leaf_visual(graph, node) {
             continue;
         }
         if let Some(entry) = layout.get(id)

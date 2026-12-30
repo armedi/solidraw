@@ -812,3 +812,76 @@ export default function Scene() {
         "handled"
     );
 }
+
+fn text_of(engine: &QuickJsEngine, id: &str) -> String {
+    let scene = engine.scene();
+    scene.text_content(scene.node_by_id(id).expect("text id"))
+}
+
+#[test]
+fn bound_handler_arrays_receive_their_data_and_the_event() {
+    let project = FixtureProject::new("bound-handler");
+    project.write(
+        "scene.tsx",
+        r#"
+import { createSignal } from "solid-js";
+export default function Scene() {
+  const [picked, setPicked] = createSignal("none");
+  const select = (data, event) => setPicked(`${data}:${event.type}`);
+  return <row><box id="a" onClick={[select, "A"]} /><text id="out">{picked()}</text></row>;
+}
+"#,
+    );
+    let mut engine = QuickJsEngine::new();
+    engine.load_scene(project.entry()).unwrap();
+    let a = engine.scene().node_by_id("a").unwrap();
+    engine.dispatch_event(a, "click", ()).unwrap();
+    assert_eq!(text_of(&engine, "out"), "A:click");
+}
+
+#[test]
+fn a_retained_child_survives_its_collected_parent() {
+    let project = FixtureProject::new("retained-child");
+    project.write(
+        "scene.tsx",
+        r#"
+import { createSignal, Show } from "solid-js";
+export default function Scene() {
+  const [open, setOpen] = createSignal(true);
+  const child = <text id="child">hi</text>;
+  return (
+    <row>
+      <box id="toggle" onClick={() => setOpen((value) => !value)} />
+      <Show when={open()}><box id="parent">{child}</box></Show>
+    </row>
+  );
+}
+"#,
+    );
+    let mut engine = QuickJsEngine::new();
+    engine.load_scene(project.entry()).unwrap();
+    let toggle = engine.scene().node_by_id("toggle").unwrap();
+    for _ in 0..3 {
+        engine.dispatch_event(toggle, "click", ()).unwrap();
+        engine.dispatch_event(toggle, "pointermove", ()).unwrap();
+        engine.dispatch_event(toggle, "click", ()).unwrap();
+        let scene = engine.scene();
+        let parent = scene.node_by_id("parent").expect("parent shown again");
+        assert_eq!(scene.text_content(parent), "hi");
+    }
+}
+
+#[test]
+fn packages_may_read_node_env_from_process() {
+    let project = FixtureProject::new("node-env");
+    project.write(
+        "scene.tsx",
+        r#"
+const mode = process.env.NODE_ENV !== "production" ? "dev" : "prod";
+export default function Scene() { return <text id="out">{mode}</text>; }
+"#,
+    );
+    let mut engine = QuickJsEngine::new();
+    engine.load_scene(project.entry()).unwrap();
+    assert_eq!(text_of(&engine, "out"), "prod");
+}

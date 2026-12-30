@@ -49,12 +49,30 @@ function unwrap(node, where) {
   );
 }
 
+// Solid's bound handler form: `onClick={[fn, data]}` calls `fn(data, event)`.
+function hostPropValue(name, value) {
+  if (
+    name.startsWith("on") &&
+    Array.isArray(value) &&
+    typeof value[0] === "function"
+  ) {
+    const [handler, data] = value;
+    return (event) => handler(data, event);
+  }
+  return value;
+}
+
 function applyStaticProps(handle, staticProps) {
   if (!staticProps) return;
   const keys = Object.keys(staticProps);
   for (let i = 0; i < keys.length; i++) {
     const key = keys[i];
-    host.setProperty(handle, key, staticProps[key], undefined);
+    host.setProperty(
+      handle,
+      key,
+      hostPropValue(key, staticProps[key]),
+      undefined
+    );
   }
 }
 
@@ -85,7 +103,7 @@ const renderer = createRenderer({
     host.setProperty(
       unwrap(node, "setProperty"),
       String(name),
-      value,
+      hostPropValue(String(name), value),
       prev
     );
   },

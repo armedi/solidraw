@@ -3,6 +3,7 @@
 
 const { spawn } = require("node:child_process");
 const { existsSync } = require("node:fs");
+const { constants } = require("node:os");
 const path = require("node:path");
 
 const platformPackages = {
@@ -59,6 +60,9 @@ child.on("error", (error) => {
 
 child.on("exit", (code, signal) => {
   if (signal) {
+    // Our own forwarding handlers would swallow the signal and leave exit code 0.
+    process.exitCode = 128 + (constants.signals[signal] ?? 0);
+    process.removeAllListeners(signal);
     process.kill(process.pid, signal);
   } else {
     process.exit(code === null ? 1 : code);

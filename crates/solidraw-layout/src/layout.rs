@@ -28,7 +28,7 @@ use crate::style::{
     parse_align, parse_gap, parse_grid_columns, parse_justify, parse_padding, parse_px_prop,
     parse_radius, parse_shape, parse_size_length, parse_title, parse_wrap,
 };
-use crate::table::{plan_table, table_min_content_width, to_output_lines};
+use crate::table::{align_lines, plan_table, table_min_content_width, to_output_lines};
 use crate::text::{TextSystem, WrapMode};
 
 const SQRT_2: f64 = std::f64::consts::SQRT_2;
@@ -578,6 +578,42 @@ impl LayoutEngine {
                         index += 1;
                     }
                 }
+            }
+            let mut style = style;
+            if matches!(kind, ElementKind::Frame | ElementKind::Note)
+                && children.len() > 1
+                && parse_title(props).is_some()
+                && parse_justify(props, solidraw_core::Justify::Start)
+                    != solidraw_core::Justify::Start
+            {
+                // `justify` distributes the body only: the title stays in the header.
+                let body_style = Style {
+                    display: Display::Flex,
+                    flex_direction: FlexDirection::Column,
+                    flex_wrap: style.flex_wrap,
+                    align_items: style.align_items,
+                    justify_content: style.justify_content,
+                    gap: style.gap,
+                    flex_grow: 1.0,
+                    align_self: Some(AlignSelf::STRETCH),
+                    min_size: TSize {
+                        width: LengthPercentageAuto::AUTO,
+                        height: LengthPercentageAuto::from_length(0.0),
+                    },
+                    ..Style::default()
+                };
+                style.justify_content = justify_content(solidraw_core::Justify::Start);
+                style.flex_wrap = FlexWrap::NoWrap;
+                let body = taffy.new_with_children(body_style, &children[1..])?;
+                meta.insert(
+                    body,
+                    NodeMeta {
+                        role: TaffyRole::Virtual,
+                        measure: MeasureKind::None,
+                    },
+                );
+                children.truncate(1);
+                children.push(body);
             }
             let taffy_id = taffy.new_with_children(style, &children)?;
             meta.insert(
@@ -1499,6 +1535,10 @@ impl LayoutEngine {
                         ),
                     };
                     let mut lines = shaped.lines;
+                    let align = graph
+                        .node(*owner)
+                        .map_or(Align::Start, synthetic_text_align);
+                    align_lines(&mut lines, align);
                     for line in &mut lines {
                         line.x += rect.x;
                         line.y += rect.y;
@@ -2298,6 +2338,18 @@ fn grid_template_columns(specs: Vec<GridColumnSpec>) -> Vec<GridTemplateComponen
             }
         })
         .collect()
+}
+
+/// Horizontal alignment that `owner` gives its own label/title/literal text.
+fn synthetic_text_align(owner: &solidraw_core::Node) -> Align {
+    match owner.kind() {
+        ElementKind::Box => parse_align(owner.props(), Align::Center),
+        ElementKind::Col | ElementKind::Frame | ElementKind::Note | ElementKind::Grid => {
+            parse_align(owner.props(), Align::Start)
+        }
+        // A row's `align` is vertical.
+        _ => Align::Start,
+    }
 }
 
 fn header_title_style(props: &Props) -> TextStyle {

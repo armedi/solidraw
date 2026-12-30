@@ -154,5 +154,5 @@ lets the last write to a prop win and re-parses the result. Supported edits:
 
 Code-owned constructs are refused: component tags, elements inside dynamic
 expressions (`For`, `Show`, `.map()`), non-literal props, spreads, dynamic text
-and dynamic children. The CLI validates and exports only; the patcher is the
-engine behind future/desktop canvas edits.
+and dynamic children. `solidraw open` uses the patcher for desktop canvas edits;
+`check` and `export` never change source.

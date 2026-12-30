@@ -1,3 +1,5 @@
+mod common;
+
 use solidraw_core::{ElementKind, NodeId, PropValue, Rect, SceneGraph};
 use solidraw_layout::{
     ComputedLayout, HEADER_VERTICAL_PADDING, LayoutEngine, LayoutResult, TABLE_MAX_COLUMN_WIDTH,
@@ -1339,4 +1341,57 @@ fn root_children_use_xy_and_scene_bounds_union() {
     assert_close(node(&result, b).rect.y, 50.0);
     let expected = Rect::new(10.0, 20.0, 110.0, 50.0);
     assert_eq!(result.bounds, expected);
+}
+
+#[test]
+fn titled_frame_justifies_its_body_and_keeps_the_title_on_top() {
+    let frame = |justify: &str| {
+        common::scene(serde_json::json!([[
+            "frame",
+            {"id": "f", "title": "API", "w": 200, "h": 400, "justify": justify},
+            ["box", {"id": "a", "w": 80, "h": 40}],
+            ["box", {"id": "b", "w": 80, "h": 40}]
+        ]]))
+    };
+    let start = frame("start");
+    let title_y = start.result.get(start.id("f")).unwrap().text_lines[0]
+        .rect
+        .y;
+    for justify in ["center", "end", "between"] {
+        let scene = frame(justify);
+        let entry = scene.result.get(scene.id("f")).unwrap();
+        assert!(
+            (entry.text_lines[0].rect.y - title_y).abs() < 1e-6,
+            "{justify}"
+        );
+        let (a, b) = (scene.rect("a"), scene.rect("b"));
+        let bottom = entry.content_rect.bottom();
+        match justify {
+            "center" => {
+                let above = a.y - entry.content_rect.y;
+                assert!((above - (bottom - b.bottom())).abs() < 1.0, "{above}");
+            }
+            "end" => assert!((b.bottom() - bottom).abs() < 1e-3),
+            _ => {
+                assert!((a.y - entry.content_rect.y).abs() < 1.0);
+                assert!((b.bottom() - bottom).abs() < 1e-3);
+            }
+        }
+    }
+}
+
+#[test]
+fn wrapped_labels_and_cells_align_every_line() {
+    let scene = common::scene(serde_json::json!([[
+        "col", {},
+        ["box", {"id": "box", "w": 220, "label": "a much longer first line\nshort"}],
+        ["table", {"w": 300}, ["tr", {}, ["td", {"id": "end", "align": "end"}, "a much longer first line\nshort"]]]
+    ]]));
+    let lines = |id: &str| scene.result.get(scene.id(id)).unwrap().text_lines.clone();
+    let label = lines("box");
+    assert_eq!(label.len(), 2);
+    assert!((label[0].rect.center().x - label[1].rect.center().x).abs() < 0.01);
+    let cell = lines("end");
+    assert_eq!(cell.len(), 2);
+    assert!((cell[0].rect.right() - cell[1].rect.right()).abs() < 0.01);
 }

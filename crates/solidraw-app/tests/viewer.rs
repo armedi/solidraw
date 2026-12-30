@@ -812,3 +812,172 @@ fn hit_tests_bezier_arrow_nested_inside_a_frame() {
         );
     }
 }
+
+fn open_scene(fixture: &Fixture, scene: &str) -> Runtime<ViewerState> {
+    fixture.write("scene.tsx", scene);
+    let state = ViewerState::from_path(&fixture.entry(), None).unwrap();
+    assert_eq!(state.error(), None);
+    let mut rt = Runtime::new(state, view, (1024.0, 768.0), Env::new(false, 1.0));
+    attach_text(&mut rt.text.atlas);
+    rt.frame(0.0);
+    center_view_camera(&mut rt, 1.0);
+    rt
+}
+
+fn center_on_screen(rt: &Runtime<ViewerState>, id: &str) -> [f32; 2] {
+    let node = rt.state.node_by_public_id(id).expect("node id");
+    let rect = rt.state.layout().get(node).expect("node layout").rect;
+    let center = rect.center();
+    rt.state
+        .camera()
+        .world_to_screen([center.x as f32, center.y as f32])
+}
+
+fn text_of(rt: &Runtime<ViewerState>, id: &str) -> String {
+    let scene = rt.state.scene();
+    scene.text_content(scene.node_by_id(id).expect("text id"))
+}
+
+#[test]
+fn dispatches_hover_double_click_and_drag_events() {
+    let fixture = Fixture::new("more-events");
+    let mut rt = open_scene(
+        &fixture,
+        r#"
+import { createSignal } from "solid-js";
+export default function Scene() {
+  const [log, setLog] = createSignal("");
+  const add = (name) => () => setLog((value) => value + name + " ");
+  return (
+    <col pad={24} gap={24}>
+      <text id="log">{log()}</text>
+      <row id="outer" gap={0} onPointerEnter={add("enter-outer")} onPointerLeave={add("leave-outer")}>
+        <box id="a" w={100} h={60} onPointerEnter={add("enter-a")} onPointerLeave={add("leave-a")} />
+        <box id="b" w={100} h={60} onDblClick={add("dbl")} onDragStart={add("start")} onDrag={add("drag")} onDragEnd={add("end")} />
+      </row>
+    </col>
+  );
+}
+"#,
+    );
+    let a = center_on_screen(&rt, "a");
+    rt.pointer_move(a[0], a[1]);
+    settle(&mut rt, 1);
+    let b = center_on_screen(&rt, "b");
+    rt.pointer_move(b[0], b[1]);
+    settle(&mut rt, 1);
+    assert_eq!(text_of(&rt, "log").trim(), "enter-outer enter-a leave-a");
+
+    let b = center_on_screen(&rt, "b");
+    for _ in 0..2 {
+        rt.pointer_down(b[0], b[1]);
+        rt.pointer_up(b[0], b[1]);
+    }
+    settle(&mut rt, 1);
+    assert!(text_of(&rt, "log").trim().ends_with("dbl"));
+
+    settle(&mut rt, 60);
+    let b = center_on_screen(&rt, "b");
+    rt.pointer_down(b[0], b[1]);
+    rt.pointer_move(b[0] + 10.0, b[1]);
+    rt.pointer_up(b[0] + 10.0, b[1]);
+    settle(&mut rt, 1);
+    let log = text_of(&rt, "log");
+    assert!(log.contains("start drag"), "{log}");
+    assert!(log.trim().ends_with("end"), "{log}");
+}
+
+#[test]
+fn content_of_a_box_is_picked_before_the_box() {
+    let fixture = Fixture::new("box-content");
+    let mut rt = open_scene(
+        &fixture,
+        r#"
+export default function Scene() {
+  return (
+    <box id="outer" pad={20}>
+      <row id="row" gap={40} onClick={() => {}}>
+        <box id="a" w={60} h={40} />
+        <box id="b" w={60} h={40} />
+      </row>
+    </box>
+  );
+}
+"#,
+    );
+    let row = rt.state.node_by_public_id("row");
+    let gap = center_on_screen(&rt, "row");
+    assert_eq!(rt.state.hit_test_screen(gap), row);
+    let a = center_on_screen(&rt, "a");
+    assert_eq!(rt.state.hit_test_screen(a), rt.state.node_by_public_id("a"));
+    settle(&mut rt, 1);
+}
+
+#[test]
+fn project_relative_assets_load_whatever_the_working_directory() {
+    let fixture = Fixture::new("asset-root");
+    fixture.write(
+        "public/picture.svg",
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><rect width="10" height="10" fill="red"/></svg>"#,
+    );
+    let rt = open_scene(
+        &fixture,
+        r#"
+export default function Scene() {
+  return <row><svg id="found" src="public/picture.svg" w={80} h={60} /></row>;
+}
+"#,
+    );
+    assert!(
+        !rt.elements().iter().any(|element| element
+            .key
+            .as_deref()
+            .is_some_and(|key| key.starts_with("placeholder-"))),
+        "the asset should resolve against the project root"
+    );
+}
+
+#[test]
+fn opacity_fades_layout_containers_and_arrows() {
+    let scene = |opacity: &str| {
+        format!(
+            r#"
+export default function Scene() {{
+  return (
+    <row gap={{80}} opacity={{{opacity}}}>
+      <box id="a" w={{100}} h={{60}} fill="black" />
+      <box id="b" w={{100}} h={{60}} fill="black" />
+      <arrow from="a" to="b" stroke="black" />
+    </row>
+  );
+}}
+"#
+        )
+    };
+    let mut painter = CpuPainter::new(2);
+    let mut darkest = |name: &str, opacity: &str, x_offset: f32| {
+        let fixture = Fixture::new(name);
+        let mut rt = open_scene(&fixture, &scene(opacity));
+        let a = center_on_screen(&rt, "a");
+        let captured = capture_png(&mut rt, &mut painter, 1024, 768);
+        let mut reader = png::Decoder::new(std::io::Cursor::new(captured.png))
+            .read_info()
+            .unwrap();
+        let mut pixels = vec![0; reader.output_buffer_size().unwrap()];
+        reader.next_frame(&mut pixels).unwrap();
+        let x = (a[0] + x_offset) as usize;
+        (a[1] as usize - 3..a[1] as usize + 3)
+            .map(|y| pixels[(y * 1024 + x) * 4])
+            .min()
+            .unwrap()
+    };
+    // Inside box `a`, then on the arrow between the boxes.
+    for (part, x_offset) in [("box", 0.0), ("arrow", 85.0)] {
+        let solid = darkest(&format!("opaque-{part}"), "1", x_offset);
+        let faded = darkest(&format!("faded-{part}"), "0.3", x_offset);
+        assert!(
+            faded > solid.saturating_add(60),
+            "{part}: {solid} should fade, got {faded}"
+        );
+    }
+}
