@@ -1702,7 +1702,6 @@ dependencies = [
  "rune-core",
  "rune-cpu-boot",
  "rune-devtools",
- "rune-edit",
  "rune-el",
  "rune-gpu",
  "rune-host",
@@ -1804,23 +1803,12 @@ dependencies = [
 ]
 
 [[package]]
-name = "rune-edit"
-version = "0.0.1"
-source = "git+https://github.com/anomalyco/rune.git?rev=414ae349da9c9dc2af54e01f66a865dc01b41440#414ae349da9c9dc2af54e01f66a865dc01b41440"
-dependencies = [
- "js-sys",
- "rune-core",
- "rune-text-types",
-]
-
-[[package]]
 name = "rune-el"
 version = "0.0.1"
 source = "git+https://github.com/anomalyco/rune.git?rev=414ae349da9c9dc2af54e01f66a865dc01b41440#414ae349da9c9dc2af54e01f66a865dc01b41440"
 dependencies = [
  "procwatch",
  "rune-core",
- "rune-edit",
  "rune-image",
  "rune-json",
  "rune-layout",
@@ -2013,7 +2001,6 @@ dependencies = [
  "bytemuck",
  "procwatch",
  "rune-core",
- "rune-edit",
  "rune-el",
  "rune-image",
  "rune-json",
@@ -2049,7 +2036,6 @@ dependencies = [
  "bytemuck",
  "procwatch",
  "rune-core",
- "rune-edit",
  "rune-el",
  "rune-image",
  "rune-layout",
@@ -2594,7 +2580,6 @@ dependencies = [
  "oxc_str",
  "oxc_syntax",
  "oxc_transformer",
- "serde",
  "serde_json",
  "solidraw-core",
  "thiserror",

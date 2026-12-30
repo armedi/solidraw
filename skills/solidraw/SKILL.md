@@ -21,9 +21,8 @@ Your `.tsx` files on disk are the single source of truth.
    before exporting; checks take milliseconds.
 4. Run `solidraw export <path> --format svg|png --out <file>` and inspect the
    result visually. Use `--element <id>` (or `<slug>#<id>`) for a focused crop.
-5. Edit source and repeat. Scene edits can be literal and live: the desktop
-   viewer will patch literal source in place, while code-owned expressions stay
-   read-only there.
+5. Edit source and repeat. The desktop viewer is read-only: it previews changes
+   and dispatches events but never modifies `.tsx` files.
 
 ## Commands
 
@@ -106,7 +105,7 @@ Palette colors: `gray`, `red`, `orange`, `yellow`, `green`, `teal`, `blue`,
 `violet`, `pink`, plus `black`, `white`, `transparent` and hex colors.
 Events use Solid handler props (`onClick`, `onclick`, `on:click`, array form
 `[fn, data]`, pointer and drag handlers). Handlers run during the initial scene
-render only when triggered by the viewer; they are not written back to source.
+render only when triggered by the viewer.
 
 ## Pages and projects
 
@@ -136,23 +135,3 @@ after `solidraw init`). `solidraw init` also writes `solidraw-jsx.d.ts` and a
 Suppress an intentional overlap with `data-overlay` on the element or its
 containing `<canvas>`. Check with `--json` and treat all errors and unintended
 warnings as failures before export.
-
-## Source writeback
-
-The `solidraw-tsx` patch engine performs canvas-to-source edits as exact
-byte-span replacements, preserving surrounding formatting and comments. A batch
-uses source spans from the original file, targets one file, applies atomically,
-lets the last write to a prop win and re-parses the result. Supported edits:
-
-- set/remove a **literal** prop on a literal JSX element;
-- reorder static element children of a layout container;
-- detach a static node into a `<canvas>` (sets `x`/`y`, removes `dx`/`dy`);
-- replace literal text children on `box`, `text`, `note`, `th` or `td`;
-- insert a static child into a layout container or table section/row, adding a
-  readable unique `id` when absent;
-- delete a static literal node.
-
-Code-owned constructs are refused: component tags, elements inside dynamic
-expressions (`For`, `Show`, `.map()`), non-literal props, spreads, dynamic text
-and dynamic children. `solidraw open` uses the patcher for desktop canvas edits;
-`check` and `export` never change source.

@@ -24,6 +24,5 @@ oxc_str.workspace = true
 oxc_syntax.workspace = true
 oxc_transformer.workspace = true
 oxc_resolver.workspace = true
-serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
