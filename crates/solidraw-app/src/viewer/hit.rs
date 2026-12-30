@@ -5,6 +5,8 @@ use std::collections::BTreeSet;
 use solidraw_core::{ElementKind, Node, NodeId, Point, PropName, Rect, SceneGraph, SourceLoc};
 use solidraw_layout::LayoutResult;
 
+use super::turn::Turn;
+
 /// Screen-space pointer slop used when picking arrows, in points.
 pub const ARROW_HIT_TOLERANCE_PX: f64 = 6.0;
 
@@ -60,7 +62,7 @@ fn is_hittable(node: &Node) -> bool {
 /// inside them, so an arrow within reach wins over a container, but not over a leaf visual (an
 /// arrow endpoint drawn on a box still picks the box). Arrows use `solidraw-core`'s exact
 /// line/cubic Bézier distance test; `tolerance` is in world units (convert from screen slop by
-/// dividing by the camera scale).
+/// dividing by the camera scale). Rotated elements are picked where they are drawn.
 pub fn hit_test_world(
     graph: &SceneGraph,
     layout: &LayoutResult,
@@ -70,9 +72,11 @@ pub fn hit_test_world(
     let order: Vec<NodeId> = graph.descendants(NodeId::ROOT).collect();
     let front = order.into_iter().rev().find(|id| {
         graph.node(*id).is_some_and(is_hittable)
-            && layout
-                .get(*id)
-                .is_some_and(|entry| entry.rect.contains(world))
+            && layout.get(*id).is_some_and(|entry| {
+                entry
+                    .rect
+                    .contains(Turn::of(graph, layout, *id).undo_point(world))
+            })
     });
     if let Some(id) = front
         && graph
@@ -89,6 +93,7 @@ pub fn hit_test_world(
     };
     let mut best: Option<(f64, NodeId)> = None;
     for (id, arrow) in &layout.arrows {
+        let world = Turn::of(graph, layout, *id).undo_point(world);
         let distance = if let Some(label) = arrow.label_rect
             && label.contains(world)
         {
@@ -123,7 +128,7 @@ pub fn marquee_hit(
         let Some(entry) = layout.get(id) else {
             continue;
         };
-        if entry.rect.intersects(&marquee)
+        if Turn::of(graph, layout, id).meets(entry.rect, marquee)
             && let Some(source) = node.source()
         {
             selected.insert(source.loc.clone());
@@ -133,7 +138,7 @@ pub fn marquee_hit(
         let Some(node) = graph.node(*id) else {
             continue;
         };
-        if arrow.bounds().intersects(&marquee)
+        if Turn::of(graph, layout, *id).meets(arrow.bounds(), marquee)
             && let Some(source) = node.source()
         {
             selected.insert(source.loc.clone());

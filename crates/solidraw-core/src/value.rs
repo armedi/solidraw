@@ -68,6 +68,25 @@ impl PropValue {
         }
     }
 
+    /// An angle in degrees: a finite number, or a string of one with an optional `deg` or
+    /// `rad` unit.
+    pub fn as_degrees(&self) -> Option<f64> {
+        let degrees = match self {
+            PropValue::Number(value) => *value,
+            PropValue::String(text) => {
+                let text = text.trim();
+                if let Some(radians) = text.strip_suffix("rad") {
+                    radians.trim().parse::<f64>().ok()?.to_degrees()
+                } else {
+                    let degrees = text.strip_suffix("deg").unwrap_or(text);
+                    degrees.trim().parse::<f64>().ok()?
+                }
+            }
+            _ => return None,
+        };
+        degrees.is_finite().then_some(degrees)
+    }
+
     pub fn as_str(&self) -> Option<&str> {
         match self {
             PropValue::String(value) => Some(value),
@@ -208,5 +227,21 @@ impl From<serde_json::Value> for PropValue {
 impl From<&serde_json::Value> for PropValue {
     fn from(value: &serde_json::Value) -> Self {
         PropValue::from(value.clone())
+    }
+}
+
+#[cfg(test)]
+mod angle_tests {
+    use super::PropValue;
+
+    #[test]
+    fn angles_read_numbers_and_units() {
+        let degrees = |text: &str| PropValue::String(text.to_owned()).as_degrees();
+        assert_eq!(PropValue::Number(8.0).as_degrees(), Some(8.0));
+        assert_eq!(degrees(" -90deg "), Some(-90.0));
+        assert_eq!(degrees("45"), Some(45.0));
+        assert!((degrees("3.141592653589793rad").unwrap() - 180.0).abs() < 1e-9);
+        assert_eq!(degrees("inf"), None);
+        assert_eq!(degrees("left"), None);
     }
 }

@@ -1056,3 +1056,131 @@ export default function Scene() {{
         );
     }
 }
+
+const TURNED_SCENE: &str = r##"
+export default function Scene() {
+  return (
+    <canvas id="cv" w={700} h={500}>
+      <box id="bar" x={60} y={200} w={200} h={30} rotation={90} fill="#ff0000" stroke="#ff0000" />
+      <row id="turned" x={350} y={200} w={300} h={60} gap={140} rotation="90deg">
+        <box id="first" w={80} h={60} fill="#00ff00" stroke="#00ff00" />
+        <box id="second" w={80} h={60} rotation={-90} fill="#0000ff" stroke="#0000ff" />
+        <arrow id="link" from="first" to="second" stroke="#ff00ff" />
+      </row>
+    </canvas>
+  );
+}
+"##;
+
+/// Where a point given relative to the canvas element is on the screen.
+fn on_canvas(rt: &Runtime<ViewerState>, x: f64, y: f64) -> [f32; 2] {
+    let canvas = rt.state.node_by_public_id("cv").expect("canvas");
+    let rect = rt.state.layout().get(canvas).expect("canvas layout").rect;
+    rt.state
+        .camera()
+        .world_to_screen([(rect.x + x) as f32, (rect.y + y) as f32])
+}
+
+#[test]
+fn rotated_elements_are_picked_where_they_are_drawn() {
+    let fixture = Fixture::new("rotation");
+    let mut rt = open_scene(&fixture, TURNED_SCENE);
+    let mut painter = CpuPainter::new(2);
+    let captured = capture_png(&mut rt, &mut painter, 1024, 768);
+    let mut reader = png::Decoder::new(std::io::Cursor::new(captured.png))
+        .read_info()
+        .unwrap();
+    let mut pixels = vec![0; reader.output_buffer_size().unwrap()];
+    reader.next_frame(&mut pixels).unwrap();
+    let red = [255, 0, 0];
+    let green = [0, 255, 0];
+    let blue = [0, 0, 255];
+    let magenta = [255, 0, 255];
+    // The bar's center is (160, 215); the row's is (500, 230).
+    for (x, y, name, color) in [
+        (160.0, 125.0, "bar", Some(red)),
+        (160.0, 305.0, "bar", Some(red)),
+        (75.0, 215.0, "cv", None),
+        (245.0, 215.0, "cv", None),
+        (500.0, 90.0, "first", Some(green)),
+        (522.0, 150.0, "first", Some(green)),
+        // Turned back upright inside the turned row.
+        (500.0, 340.0, "second", Some(blue)),
+        (535.0, 340.0, "second", Some(blue)),
+        (500.0, 375.0, "turned", None),
+        (500.0, 220.0, "link", Some(magenta)),
+    ] {
+        let at = on_canvas(&rt, x, y);
+        let index = (at[1].round() as usize * 1024 + at[0].round() as usize) * 4;
+        let pixel = &pixels[index..index + 3];
+        let is_near = |color: [u8; 3]| {
+            pixel
+                .iter()
+                .zip(color)
+                .all(|(have, want)| have.abs_diff(want) < 90)
+        };
+        match color {
+            Some(color) => assert!(is_near(color), "({x},{y}) {name}: {pixel:?}"),
+            None => assert!(
+                ![red, green, blue].into_iter().any(is_near),
+                "({x},{y}) {name}: {pixel:?}"
+            ),
+        }
+        if name != "turned" {
+            assert_eq!(
+                rt.state.hit_test_screen(at),
+                rt.state.node_by_public_id(name),
+                "pick at ({x},{y})"
+            );
+        }
+    }
+}
+
+#[test]
+fn an_anchored_note_turns_with_its_frame() {
+    let fixture = Fixture::new("rotated-note");
+    let rt = open_scene(
+        &fixture,
+        r#"
+export default function Scene() {
+  return (
+    <canvas id="cv" w={700} h={500}>
+      <frame id="f" x={200} y={150} w={200} h={100} rotation={90}>
+        <box id="b" w={80} h={40} />
+        <note id="n" anchor="b" side="right">Hi</note>
+      </frame>
+    </canvas>
+  );
+}
+"#,
+    );
+    let layout = |id: &str| {
+        let node = rt.state.node_by_public_id(id).unwrap();
+        rt.state.layout().get(node).unwrap().rect
+    };
+    let (frame, note) = (layout("f").center(), layout("n").center());
+    // A quarter turn clockwise about the frame's center.
+    let drawn = [frame.x - (note.y - frame.y), frame.y + (note.x - frame.x)];
+    let at = rt
+        .state
+        .camera()
+        .world_to_screen([drawn[0] as f32, drawn[1] as f32]);
+    assert_eq!(
+        rt.state.hit_test_screen(at),
+        rt.state.node_by_public_id("n")
+    );
+    let element = rt
+        .elements()
+        .into_iter()
+        .find(|element| {
+            let id = rt.state.node_by_public_id("n").unwrap().raw();
+            element.key.as_deref() == Some(&format!("node-{id}"))
+        })
+        .expect("note element");
+    let [x, y, w, h] = element.rect;
+    assert!(
+        (x + w * 0.5 - at[0]).abs() < 1.5 && (y + h * 0.5 - at[1]).abs() < 1.5,
+        "note drawn at {:?}, expected its center at {at:?}",
+        element.rect
+    );
+}

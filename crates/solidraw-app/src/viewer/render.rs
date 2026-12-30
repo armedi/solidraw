@@ -29,6 +29,7 @@ use solidraw_layout::{
 
 use crate::viewer::ViewerState;
 use crate::viewer::hit::ARROW_HIT_TOLERANCE_PX;
+use crate::viewer::turn::Turn;
 
 pub type AssetCache = RefCell<HashMap<String, Option<Pixels>>>;
 
@@ -222,8 +223,15 @@ impl<'a> Builder<'a> {
                     let mut deferred = Vec::new();
                     self.render_node(*child, [0.0, 0.0], &mut deferred);
                     let opacity = self.effective_opacity(*child);
-                    self.deferred
-                        .extend(deferred.into_iter().map(|note| note.opacity(opacity)));
+                    let turn = Turn::of(self.graph, self.layout, *child);
+                    let rect = self.layout.get(*child).map(|entry| entry.rect);
+                    self.deferred.extend(deferred.into_iter().map(|note| {
+                        let note = note.opacity(opacity);
+                        match rect {
+                            Some(rect) if !turn.is_none() => turn.place(note, rect),
+                            _ => note,
+                        }
+                    }));
                 }
                 _ => self.render_node(*child, origin, out),
             }
@@ -252,6 +260,7 @@ impl<'a> Builder<'a> {
         let x = (rect.x - f64::from(origin[0])) as f32;
         let y = (rect.y - f64::from(origin[1])) as f32;
 
+        let turn = Turn::own(self.graph, self.layout, id);
         let has_handlers = node
             .props()
             .iter()
@@ -275,6 +284,7 @@ impl<'a> Builder<'a> {
                 .prop(&PropName::Opacity)
                 .and_then(parse_opacity)
                 .is_some_and(|opacity| opacity < 1.0)
+            || !turn.is_none()
             || self.is_selected(&node);
 
         if !is_visual && entry.text_lines.is_empty() {
@@ -291,6 +301,9 @@ impl<'a> Builder<'a> {
             && opacity < 1.0
         {
             container = container.opacity(opacity as f32);
+        }
+        if !turn.is_none() {
+            container = container.rotate(turn.radians());
         }
 
         let selected = self.is_selected(&node);
@@ -667,10 +680,6 @@ impl<'a> Builder<'a> {
             .unwrap_or(self.tokens().muted);
         let selected = self.is_selected(node);
         let bounds = arrow.bounds().inflate(16.0);
-        let bx = bounds.x as f32;
-        let by = bounds.y as f32;
-        let bw = bounds.w.max(1.0) as f32;
-        let bh = bounds.h.max(1.0) as f32;
         let offset = solidraw_core::Point::new(bounds.x, bounds.y);
         let path = rune_path(&arrow.path, offset);
 
@@ -702,13 +711,10 @@ impl<'a> Builder<'a> {
         {
             shape = append_head(shape, end, end_dir, arrow.end_head, stroke, offset);
         }
-        Some(
-            canvas(shape)
-                .key(format!("arrow-{}", id.raw()))
-                .absolute(bx, by)
-                .size(bw, bh)
-                .opacity(self.effective_opacity(id)),
-        )
+        let arrow = canvas(shape)
+            .key(format!("arrow-{}", id.raw()))
+            .opacity(self.effective_opacity(id));
+        Some(Turn::of(self.graph, self.layout, id).place(arrow, bounds))
     }
 
     fn render_arrow_label(&self, id: NodeId, arrow: &RoutedArrow) -> Option<El> {
@@ -719,8 +725,6 @@ impl<'a> Builder<'a> {
         let tokens = self.tokens();
         let mut label = el()
             .key(format!("arrow-label-{}", id.raw()))
-            .absolute(label_rect.x as f32, label_rect.y as f32)
-            .size(label_rect.w as f32, label_rect.h as f32)
             .radius((label_rect.h / 2.0) as f32)
             .fill(rune_color(tokens.surface))
             .border(1.0, rune_color(tokens.border))
@@ -749,7 +753,7 @@ impl<'a> Builder<'a> {
                     .color(rune_color(label_color)),
             );
         }
-        Some(label)
+        Some(Turn::of(self.graph, self.layout, id).place(label, label_rect))
     }
 }
 

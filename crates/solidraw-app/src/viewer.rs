@@ -4,6 +4,7 @@ mod camera;
 mod edit;
 mod hit;
 mod render;
+mod turn;
 mod watch;
 
 use std::{
@@ -31,6 +32,7 @@ use camera::FIT_PADDING;
 pub use camera::ViewerCamera;
 use hit::{ARROW_HIT_TOLERANCE_PX, hit_test_world, marquee_hit};
 use render::{AssetCache, arrow_tolerance_world, render_world};
+use turn::drawn_bounds;
 use watch::{FileWatch, discover_watched_files};
 
 const DEFAULT_VIEWPORT: [f32; 2] = [1280.0, 800.0];
@@ -258,7 +260,8 @@ impl ViewerState {
                     self.refresh_diagnostics();
                     self.assets.borrow_mut().clear();
                     let mut tx = Tx::default();
-                    self.camera.fit_rect(self.layout.bounds, &mut tx);
+                    self.camera
+                        .fit_rect(drawn_bounds(&self.scene, &self.layout), &mut tx);
                 }
             }
             Err(error) => {
@@ -424,7 +427,8 @@ impl ViewerState {
     }
 
     fn fit_view(&mut self, tx: &mut Tx) -> bool {
-        self.camera.fit_rect(self.layout.bounds, tx)
+        self.camera
+            .fit_rect(drawn_bounds(&self.scene, &self.layout), tx)
     }
 
     fn toggle_theme(&mut self, tx: &mut Tx) {
@@ -1031,11 +1035,7 @@ fn canvas_drag(s: &mut ViewerState, drag: &mut Drag, tx: &mut Tx) {
                 return;
             }
             if let Some(editor) = &s.inline_edit {
-                let rect = s
-                    .layout
-                    .get(editor.node)
-                    .map(|entry| entry.rect)
-                    .unwrap_or_else(|| Rect::new(0.0, 0.0, 160.0, 28.0));
+                let rect = s.inline_edit_rect(editor.node);
                 let world = s.camera.point_at_screen(at);
                 if rect.contains(world) {
                     return;
@@ -1238,7 +1238,7 @@ fn canvas_drag(s: &mut ViewerState, drag: &mut Drag, tx: &mut Tx) {
                         }
                     } else if moved {
                         if let Some(edit_state) = edit {
-                            s.finish_node_drag(edit_state, at, tx);
+                            s.finish_node_drag(edit_state, tx);
                         }
                     } else {
                         s.drag_overlay = None;

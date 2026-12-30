@@ -1236,3 +1236,114 @@ fn selection_follows_a_node_moved_by_an_external_edit() {
     let loc = &rt.state.scene().node(b).unwrap().source().unwrap().loc;
     assert_eq!(rt.state.selected().iter().collect::<Vec<_>>(), vec![loc]);
 }
+
+fn turned_point(rt: &Runtime<ViewerState>, x: f64, y: f64) -> [f32; 2] {
+    let origin = node_rect(rt, "cv");
+    screen_of(rt, Point::new(origin.x + x, origin.y + y))
+}
+
+#[test]
+fn resizing_a_rotated_node_follows_its_own_side_and_keeps_the_opposite_one() {
+    let source = r#"export default function Scene() {
+  return (
+    <canvas id="cv" w={600} h={500}>
+      <box id="a" x={200} y={200} w={100} h={60} rotation={90} />
+    </canvas>
+  );
+}
+"#;
+    let fixture = Fixture::new("rotated-resize");
+    let mut rt = setup(&fixture, source);
+    // Drawn from (220,180) to (280,280): the east side is the bottom one.
+    let at = turned_point(&rt, 250.0, 230.0);
+    click(&mut rt, at);
+    let from = turned_point(&rt, 250.0, 280.0);
+    let to = turned_point(&rt, 250.0, 320.0);
+    drag(&mut rt, from, to);
+    let edited = fixture.read();
+    // Now drawn from (220,180) to (280,320): center (250,250), 140 by 60 before the turn.
+    assert!(edited.contains("w={140}"), "{edited}");
+    assert!(edited.contains("x={180}"), "{edited}");
+    assert!(edited.contains("y={220}"), "{edited}");
+    assert!(edited.contains("h={60}"), "{edited}");
+}
+
+#[test]
+fn dragging_inside_a_rotated_parent_follows_the_pointer() {
+    let source = r#"export default function Scene() {
+  return (
+    <canvas id="cv" w={600} h={500}>
+      <row id="r" x={200} y={200} w={200} h={100} rotation={90}>
+        <box id="a" w={80} h={60} />
+      </row>
+    </canvas>
+  );
+}
+"#;
+    let fixture = Fixture::new("rotated-nudge");
+    let mut rt = setup(&fixture, source);
+    let row = center(node_rect(&rt, "r"));
+    let a = center(node_rect(&rt, "a"));
+    // A quarter turn clockwise about the row's center.
+    let drawn = Point::new(row.x - (a.y - row.y), row.y + (a.x - row.x));
+    let from = screen_of(&rt, drawn);
+    let to = screen_of(&rt, Point::new(drawn.x, drawn.y + 20.0));
+    drag(&mut rt, from, to);
+    let edited = fixture.read();
+    assert!(edited.contains("dx={20}"), "{edited}");
+    assert!(!edited.contains("dy="), "{edited}");
+}
+
+#[test]
+fn detaching_from_a_rotated_parent_lands_under_the_pointer() {
+    let source = r#"export default function Scene() {
+  return (
+    <canvas id="cv" w={700} h={600}>
+      <row id="r" x={100} y={200} w={200} h={100} rotation={90}>
+        <box id="a" w={80} h={60} />
+      </row>
+    </canvas>
+  );
+}
+"#;
+    let fixture = Fixture::new("rotated-detach");
+    let mut rt = setup(&fixture, source);
+    let row = center(node_rect(&rt, "r"));
+    let a = center(node_rect(&rt, "a"));
+    let drawn = Point::new(row.x - (a.y - row.y), row.y + (a.x - row.x));
+    let goal = Point::new(drawn.x + 300.0, drawn.y + 40.0);
+    let (from, to) = (screen_of(&rt, drawn), screen_of(&rt, goal));
+    drag(&mut rt, from, to);
+    assert_ne!(fixture.read(), source, "the drag should be written");
+    let landed = center(node_rect(&rt, "a"));
+    assert!(
+        (landed.x - goal.x).abs() < 0.2 && (landed.y - goal.y).abs() < 0.2,
+        "{landed:?} should be {goal:?}"
+    );
+}
+
+#[test]
+fn an_arrow_end_dropped_inside_a_rotated_parent_lands_under_the_pointer() {
+    let source = r#"export default function Scene() {
+  return (
+    <canvas id="cv" w={700} h={700}>
+      <canvas id="in" x={200} y={250} w={300} h={200} rotation={90}>
+        <box id="a" x={20} y={70} w={60} h={60} />
+        <arrow id="e" from="a" to={{ x: 200, y: 100 }} route="straight" />
+      </canvas>
+    </canvas>
+  );
+}
+"#;
+    let fixture = Fixture::new("rotated-arrow");
+    let mut rt = setup(&fixture, source);
+    // The inner canvas turns about (350,350), so its (x,y) is drawn at (450-y, 200+x).
+    let on_arrow = turned_point(&rt, 350.0, 350.0);
+    click(&mut rt, on_arrow);
+    let from = turned_point(&rt, 350.0, 400.0);
+    let to = turned_point(&rt, 390.0, 440.0);
+    drag(&mut rt, from, to);
+    let edited = fixture.read();
+    let compact: String = edited.chars().filter(|c| !c.is_whitespace()).collect();
+    assert!(compact.contains("to={{x:240,y:60}}"), "{edited}");
+}

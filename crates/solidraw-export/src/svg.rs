@@ -106,9 +106,11 @@ fn bounds_of_node(graph: &SceneGraph, layout: &LayoutResult, id: NodeId) -> Opti
             combined = Some(union_rect(combined, child_bounds));
         }
     }
-    if let (Some(rect), Some(angle)) =
-        (own, node.prop(&PropName::Rotation).and_then(parse_rotation))
-        && angle.abs() > 1e-9
+    if let (Some(rect), Some(angle)) = (
+        own,
+        node.prop(&PropName::Rotation)
+            .and_then(PropValue::as_degrees),
+    ) && angle.abs() > 1e-9
     {
         let center = rect.center();
         combined = Some(rotated_rect_bounds(combined.unwrap_or(rect), center, angle));
@@ -816,7 +818,9 @@ fn decor_attrs(node: &Node, center: Option<Point>) -> String {
     if let Some(opacity) = node.prop(&PropName::Opacity).and_then(parse_opacity) {
         attrs.push_str(&format!(" opacity=\"{}\"", fnum(opacity)));
     }
-    if let Some(rotation) = node.prop(&PropName::Rotation).and_then(parse_rotation)
+    if let Some(rotation) = node
+        .prop(&PropName::Rotation)
+        .and_then(PropValue::as_degrees)
         && rotation.abs() > 1e-9
     {
         let center = center.unwrap_or_default();
@@ -844,28 +848,6 @@ fn parse_number(value: &PropValue) -> Option<f64> {
 
 fn parse_opacity(value: &PropValue) -> Option<f64> {
     parse_number(value).map(|number| number.clamp(0.0, 1.0))
-}
-
-fn parse_rotation(value: &PropValue) -> Option<f64> {
-    match value {
-        PropValue::Number(number) if number.is_finite() => Some(*number),
-        PropValue::String(text) => {
-            let text = text.trim();
-            if let Some(number) = text.strip_suffix("deg") {
-                number.trim().parse::<f64>().ok().filter(|n| n.is_finite())
-            } else if let Some(number) = text.strip_suffix("rad") {
-                number
-                    .trim()
-                    .parse::<f64>()
-                    .ok()
-                    .filter(|n| n.is_finite())
-                    .map(f64::to_degrees)
-            } else {
-                text.parse::<f64>().ok().filter(|n| n.is_finite())
-            }
-        }
-        _ => None,
-    }
 }
 
 fn color_attrs(key: &str, color: Option<Rgba>) -> String {

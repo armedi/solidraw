@@ -19,7 +19,7 @@ use solidraw_core::{
 };
 use solidraw_tsx::{PatchError, PatchOp, PropPatchValue, apply_patch, generate_readable_id};
 
-use super::{ViewerState, rune_color};
+use super::{ViewerState, rune_color, turn::Turn};
 
 pub(super) const HANDLE_SCREEN_PX: f64 = 9.0;
 const HANDLE_HIT_PX: f64 = 9.0;
@@ -69,10 +69,27 @@ impl EditHistory {
     }
 }
 
+/// A layout rectangle and the turn it is drawn with.
+#[derive(Clone, Copy)]
+pub(super) struct DrawnRect {
+    rect: Rect,
+    turn: Turn,
+}
+
+impl DrawnRect {
+    fn place(&self, element: El) -> El {
+        let rect = self.rect;
+        self.turn.place(
+            element,
+            Rect::new(rect.x, rect.y, rect.w.max(1.0), rect.h.max(1.0)),
+        )
+    }
+}
+
 pub(super) enum DragOverlay {
-    DropSlot { rect: Rect, horizontal: bool },
-    DetachTarget { rect: Rect },
-    ArrowSnap { rect: Rect },
+    DropSlot { rect: DrawnRect, horizontal: bool },
+    DetachTarget { rect: DrawnRect },
+    ArrowSnap { rect: DrawnRect },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -226,6 +243,9 @@ pub(super) struct ResizeDragState {
     current_w: f64,
     current_h: f64,
     canvas_child: bool,
+    /// The turn the node is drawn with, and the part of it that is its own.
+    turn: Turn,
+    own_turn: Turn,
     start_x: f64,
     start_y: f64,
     orig_x: Option<f64>,
@@ -241,6 +261,7 @@ pub(super) struct GapDragState {
     start_screen: [f32; 2],
     moved: bool,
     start_world: Point,
+    turn: Turn,
     start_gap: f64,
     current_gap: f64,
 }
@@ -251,6 +272,8 @@ pub(super) struct ArrowDragState {
     pub which: ArrowHandleKind,
     start_screen: [f32; 2],
     moved: bool,
+    /// The turn the arrow is drawn with when the drag starts.
+    turn: Turn,
     pub target_box: Option<NodeId>,
     pub target_point: Option<(f64, f64)>,
     pub missing_id: bool,
@@ -270,6 +293,8 @@ pub(super) struct NodeDragEdit {
     pub parent_loc: Option<SourceLoc>,
     pub parent_kind: Option<ElementKind>,
     pub parent_rect: Option<Rect>,
+    /// The turn the parent is drawn with: sibling rectangles and offsets are inside it.
+    parent_turn: Turn,
     pub start_rect: Rect,
     pub start_world: Point,
     pub start_screen: [f32; 2],
@@ -891,6 +916,28 @@ impl ViewerState {
         HANDLE_HIT_PX / f64::from(self.camera.scale().max(0.15))
     }
 
+    fn turn_of(&self, id: NodeId) -> Turn {
+        Turn::of(&self.scene, &self.layout, id)
+    }
+
+    /// Where the inline editor of `node` goes. It stays upright, centered on a turned node.
+    pub(super) fn inline_edit_rect(&self, node: NodeId) -> Rect {
+        let Some(rect) = self.layout.get(node).map(|entry| entry.rect) else {
+            return Rect::new(0.0, 0.0, 160.0, 28.0);
+        };
+        let turn = self.turn_of(node);
+        if turn.is_none() {
+            return rect;
+        }
+        let center = turn.point(rect.center());
+        Rect::new(
+            center.x - rect.w * 0.5,
+            center.y - rect.h * 0.5,
+            rect.w,
+            rect.h,
+        )
+    }
+
     fn gap_handles(&self) -> Vec<GapHandleInfo> {
         let mut out = Vec::new();
         for id in self.scene.descendants(NodeId::ROOT) {
@@ -918,6 +965,7 @@ impl ViewerState {
                     rects.push((*child, entry.rect));
                 }
             }
+            let turn = self.turn_of(id);
             for (index, pair) in rects.windows(2).enumerate() {
                 let (_, a) = pair[0];
                 let (_, b) = pair[1];
@@ -938,7 +986,7 @@ impl ViewerState {
                     container: id,
                     index,
                     horizontal,
-                    center,
+                    center: turn.point(center),
                 });
             }
         }
@@ -972,6 +1020,7 @@ impl ViewerState {
         if let Some(selected) = self.selected_single_node()
             && let Some(node) = self.scene.node(selected)
         {
+            let turn = self.turn_of(selected);
             if node.kind() == ElementKind::Arrow
                 && let Some((start, end, mid)) = self.arrow_handle_points(selected)
             {
@@ -980,7 +1029,7 @@ impl ViewerState {
                     (ArrowHandleKind::To, end),
                     (ArrowHandleKind::Bend, mid),
                 ] {
-                    let dist = point_distance(point, world);
+                    let dist = point_distance(turn.point(point), world);
                     if dist <= tol && best.as_ref().is_none_or(|(current, _)| dist < *current) {
                         best = Some((
                             dist,
@@ -996,7 +1045,7 @@ impl ViewerState {
                 && let Some(entry) = self.layout.get(selected)
             {
                 for dir in resize_handles_for(entry.rect, self.camera.scale()) {
-                    let point = dir.point(entry.rect);
+                    let point = turn.point(dir.point(entry.rect));
                     let dist = point_distance(point, world);
                     if dist <= tol && best.as_ref().is_none_or(|(current, _)| dist < *current) {
                         best = Some((
@@ -1061,6 +1110,8 @@ impl ViewerState {
             current_w: rect.w,
             current_h: rect.h,
             canvas_child,
+            turn: self.turn_of(node),
+            own_turn: Turn::own(&self.scene, &self.layout, node),
             start_x: rect.x,
             start_y: rect.y,
             orig_x: prop_number(node_ref, &PropName::X),
@@ -1084,8 +1135,11 @@ impl ViewerState {
             state.moved = true;
         }
         let world = self.camera.point_at_screen(at_screen);
-        let dx = world.x - state.start_world.x;
-        let dy = world.y - state.start_world.y;
+        // The size grows along the node's own sides.
+        let Point { x: dx, y: dy } = state.turn.undo_vector(Point::new(
+            world.x - state.start_world.x,
+            world.y - state.start_world.y,
+        ));
         let mut w = state.start_w;
         let mut h = state.start_h;
         if state.dir.affects_width() {
@@ -1097,10 +1151,36 @@ impl ViewerState {
         let w = round_tenth(w);
         let h = round_tenth(h);
         // Follow the clamped size, so the opposite edge stays where it is.
-        let next_x = (state.canvas_child && state.dir.sign_x() < 0.0)
-            .then(|| round_tenth(state.orig_x.unwrap_or(0.0) + state.start_w - w));
-        let next_y = (state.canvas_child && state.dir.sign_y() < 0.0)
-            .then(|| round_tenth(state.orig_y.unwrap_or(0.0) + state.start_h - h));
+        let (next_x, next_y) = if !state.canvas_child {
+            (None, None)
+        } else if state.own_turn.is_none() {
+            (
+                (state.dir.sign_x() < 0.0)
+                    .then(|| round_tenth(state.orig_x.unwrap_or(0.0) + state.start_w - w)),
+                (state.dir.sign_y() < 0.0)
+                    .then(|| round_tenth(state.orig_y.unwrap_or(0.0) + state.start_h - h)),
+            )
+        } else {
+            // The node turns about its center, which moves half of the growth along the turned
+            // side.
+            let grown = |affected: bool, now: f64, start: f64| {
+                if affected { now - start } else { 0.0 }
+            };
+            let dw = grown(state.dir.affects_width(), w, state.start_w);
+            let dh = grown(state.dir.affects_height(), h, state.start_h);
+            let center = state.own_turn.vector(Point::new(
+                state.dir.sign_x() * dw * 0.5,
+                state.dir.sign_y() * dh * 0.5,
+            ));
+            (
+                Some(round_tenth(
+                    state.orig_x.unwrap_or(0.0) + center.x - dw * 0.5,
+                )),
+                Some(round_tenth(
+                    state.orig_y.unwrap_or(0.0) + center.y - dh * 0.5,
+                )),
+            )
+        };
         let unchanged = (w - state.current_w).abs() < 1e-6
             && (h - state.current_h).abs() < 1e-6
             && (next_x.is_none()
@@ -1209,6 +1289,7 @@ impl ViewerState {
             start_screen: at_screen,
             moved: false,
             start_world: self.camera.point_at_screen(at_screen),
+            turn: self.turn_of(container),
             start_gap,
             current_gap: start_gap,
         })
@@ -1224,11 +1305,11 @@ impl ViewerState {
             state.moved = true;
         }
         let world = self.camera.point_at_screen(at_screen);
-        let delta = if state.horizontal {
-            world.x - state.start_world.x
-        } else {
-            world.y - state.start_world.y
-        };
+        let delta = state.turn.undo_vector(Point::new(
+            world.x - state.start_world.x,
+            world.y - state.start_world.y,
+        ));
+        let delta = if state.horizontal { delta.x } else { delta.y };
         let next = round_tenth((state.start_gap + delta).max(0.0));
         if (next - state.current_gap).abs() < 1e-6 {
             return false;
@@ -1308,6 +1389,7 @@ impl ViewerState {
             which,
             start_screen: at_screen,
             moved: false,
+            turn: self.turn_of(arrow),
             target_box: None,
             target_point: None,
             missing_id: false,
@@ -1352,7 +1434,7 @@ impl ViewerState {
             .map_or(id, |node| node.id())
     }
 
-    fn box_at_world(&self, world: Point) -> Option<(NodeId, String, Rect)> {
+    fn box_at_world(&self, world: Point) -> Option<(NodeId, String, DrawnRect)> {
         for id in self
             .scene
             .descendants(NodeId::ROOT)
@@ -1381,9 +1463,12 @@ impl ViewerState {
             let Some(rect) = self.layout.get(id).map(|entry| entry.rect) else {
                 continue;
             };
-            if rect.contains(world) {
+            if rect.contains(self.turn_of(id).undo_point(world)) {
                 let target = self.arrow_target_for(id);
-                let rect = self.layout.get(target).map_or(rect, |entry| entry.rect);
+                let rect = DrawnRect {
+                    rect: self.layout.get(target).map_or(rect, |entry| entry.rect),
+                    turn: self.turn_of(target),
+                };
                 let public_id = self
                     .scene
                     .node(target)
@@ -1410,6 +1495,8 @@ impl ViewerState {
             state.moved = true;
         }
         let world = self.camera.point_at_screen(at_screen);
+        // The arrow's points are authored inside the turn it is drawn with.
+        let local = state.turn.undo_point(world);
         match state.which {
             ArrowHandleKind::From | ArrowHandleKind::To => {
                 let prop_name = if state.which == ArrowHandleKind::From {
@@ -1456,7 +1543,7 @@ impl ViewerState {
                             || state.target_point.is_some()
                             || self.drag_overlay.is_some();
                         state.target_box = None;
-                        state.target_point = Some((world.x, world.y));
+                        state.target_point = Some((local.x, local.y));
                         match &state.orig_prop {
                             Some(orig) => {
                                 let _ = self.scene.set_prop(state.arrow, prop_name, orig.clone());
@@ -1475,8 +1562,8 @@ impl ViewerState {
                 if state.waypoint_mode {
                     let origin = self.arrow_origin(state.arrow);
                     state.waypoints[state.waypoint_index] = (
-                        round_tenth(world.x - origin.x),
-                        round_tenth(world.y - origin.y),
+                        round_tenth(local.x - origin.x),
+                        round_tenth(local.y - origin.y),
                     );
                     state.bent = true;
                     let points = state
@@ -1500,7 +1587,7 @@ impl ViewerState {
                     let Some((start, end, _mid)) = self.arrow_handle_points(state.arrow) else {
                         return false;
                     };
-                    let bend = round_tenth(bend_from_pointer(start, end, world));
+                    let bend = round_tenth(bend_from_pointer(start, end, local));
                     state.bent = true;
                     let _ =
                         self.scene
@@ -1672,6 +1759,7 @@ impl ViewerState {
             parent_loc,
             parent_kind,
             parent_rect,
+            parent_turn: self.turn_of(parent_id),
             start_rect,
             start_world,
             start_screen: at_screen,
@@ -1712,7 +1800,7 @@ impl ViewerState {
         }
     }
 
-    fn canvas_at_world(&self, world: Point) -> Option<(NodeId, Rect)> {
+    fn canvas_at_world(&self, world: Point) -> Option<(NodeId, DrawnRect)> {
         for id in self
             .scene
             .descendants(NodeId::ROOT)
@@ -1726,16 +1814,22 @@ impl ViewerState {
             if node.kind() != ElementKind::Canvas {
                 continue;
             }
+            let turn = self.turn_of(id);
             if let Some(entry) = self.layout.get(id)
-                && entry.rect.contains(world)
+                && entry.rect.contains(turn.undo_point(world))
             {
-                return Some((id, entry.rect));
+                let rect = entry.rect;
+                return Some((id, DrawnRect { rect, turn }));
             }
         }
         None
     }
 
-    fn detach_canvas_for(&self, edit: &NodeDragEdit, world: Point) -> Option<(NodeId, Rect)> {
+    fn detach_canvas_for(&self, edit: &NodeDragEdit, world: Point) -> Option<(NodeId, DrawnRect)> {
+        let drawn = |id: NodeId, rect: Rect| DrawnRect {
+            rect,
+            turn: self.turn_of(id),
+        };
         if let Some((canvas, rect)) = self.canvas_at_world(world) {
             return Some((canvas, rect));
         }
@@ -1747,7 +1841,7 @@ impl ViewerState {
                 if node.kind() == ElementKind::Canvas
                     && let Some(entry) = self.layout.get(parent)
                 {
-                    return Some((parent, entry.rect));
+                    return Some((parent, drawn(parent, entry.rect)));
                 }
                 cursor = self.scene.parent(parent);
             }
@@ -1756,7 +1850,7 @@ impl ViewerState {
                     && node.kind() == ElementKind::Canvas
                     && let Some(entry) = self.layout.get(id)
                 {
-                    return Some((id, entry.rect));
+                    return Some((id, drawn(id, entry.rect)));
                 }
             }
         }
@@ -1976,13 +2070,18 @@ impl ViewerState {
             return true;
         }
         let world = self.camera.point_at_screen(at_screen);
-        let delta = Point::new(world.x - edit.start_world.x, world.y - edit.start_world.y);
+        // Offsets, positions and sibling rectangles are all inside the parent's turn.
+        let local = edit.parent_turn.undo_point(world);
+        let delta = edit.parent_turn.undo_vector(Point::new(
+            world.x - edit.start_world.x,
+            world.y - edit.start_world.y,
+        ));
         let parent_kind = edit.parent_kind;
         let parent_is_layout = parent_kind.is_some_and(ElementKind::is_layout_container);
 
         let detach_candidate = if parent_is_layout
             && parent_kind != Some(ElementKind::Canvas)
-            && (edit.alt_held || edit.parent_rect.is_none_or(|rect| !rect.contains(world)))
+            && (edit.alt_held || edit.parent_rect.is_none_or(|rect| !rect.contains(local)))
         {
             self.detach_canvas_for(edit, world)
         } else {
@@ -2026,14 +2125,17 @@ impl ViewerState {
             return true;
         }
 
-        if let Some((target_index, slot_rect, horizontal)) = self.reorder_target_for(edit, world) {
+        if let Some((target_index, slot_rect, horizontal)) = self.reorder_target_for(edit, local) {
             let from_index = edit.from_index;
             if from_index.is_some_and(|from| from != target_index) {
                 self.reset_preview_props(edit);
                 self.reflow_preview();
                 edit.mode = NodeDragMode::Reorder { target_index };
                 self.drag_overlay = Some(DragOverlay::DropSlot {
-                    rect: slot_rect,
+                    rect: DrawnRect {
+                        rect: slot_rect,
+                        turn: edit.parent_turn,
+                    },
                     horizontal,
                 });
                 return true;
@@ -2057,14 +2159,7 @@ impl ViewerState {
         true
     }
 
-    pub(super) fn finish_node_drag(
-        &mut self,
-        edit: NodeDragEdit,
-        at_screen: [f32; 2],
-        tx: &mut Tx,
-    ) {
-        let world = self.camera.point_at_screen(at_screen);
-        let _delta = Point::new(world.x - edit.start_world.x, world.y - edit.start_world.y);
+    pub(super) fn finish_node_drag(&mut self, edit: NodeDragEdit, tx: &mut Tx) {
         match edit.mode {
             NodeDragMode::Undecided => {
                 self.restore_after_failed_edit();
@@ -2138,10 +2233,14 @@ impl ViewerState {
                     .get(canvas)
                     .map(|entry| entry.content_rect)
                     .unwrap_or(Rect::new(0.0, 0.0, 0.0, 0.0));
-                let target_x = edit.start_rect.x + delta.x;
-                let target_y = edit.start_rect.y + delta.y;
-                let x = round_tenth(target_x - origin.x);
-                let y = round_tenth(target_y - origin.y);
+                // Keep the center where it is drawn, going from one parent's turn to the other's.
+                let center = edit.start_rect.center();
+                let drawn = edit
+                    .parent_turn
+                    .point(Point::new(center.x + delta.x, center.y + delta.y));
+                let center = self.turn_of(canvas).undo_point(drawn);
+                let x = round_tenth(center.x - edit.start_rect.w * 0.5 - origin.x);
+                let y = round_tenth(center.y - edit.start_rect.h * 0.5 - origin.y);
                 self.apply_ops(
                     vec![PatchOp::DetachToCanvas {
                         target: loc,
@@ -2457,6 +2556,7 @@ pub(super) fn render_world_overlays(s: &ViewerState, tokens: &'static ThemeToken
     if let Some(selected) = s.selected_single_node()
         && let Some(node) = s.scene.node(selected)
     {
+        let turn = s.turn_of(selected);
         if node.kind() == ElementKind::Arrow {
             if let Some((start, end, mid)) = s.arrow_handle_points(selected) {
                 for (kind, point, label) in [
@@ -2467,7 +2567,7 @@ pub(super) fn render_world_overlays(s: &ViewerState, tokens: &'static ThemeToken
                     let _ = kind;
                     out.push(overlay_handle_el(
                         format!("arrow-handle-{label}-{}", selected.raw()),
-                        point,
+                        turn.point(point),
                         size * 1.1,
                         selection,
                         surface,
@@ -2480,7 +2580,7 @@ pub(super) fn render_world_overlays(s: &ViewerState, tokens: &'static ThemeToken
             for dir in resize_handles_for(entry.rect, s.camera.scale()) {
                 out.push(overlay_handle_el(
                     format!("resize-handle-{}-{}", dir.as_str(), selected.raw()),
-                    dir.point(entry.rect),
+                    turn.point(dir.point(entry.rect)),
                     size,
                     surface,
                     selection,
@@ -2494,9 +2594,7 @@ pub(super) fn render_world_overlays(s: &ViewerState, tokens: &'static ThemeToken
             DragOverlay::DropSlot { rect, horizontal } => {
                 let _ = horizontal;
                 out.push(
-                    el().key("drop-slot")
-                        .absolute(rect.x as f32, rect.y as f32)
-                        .size(rect.w.max(1.0) as f32, rect.h.max(1.0) as f32)
+                    rect.place(el().key("drop-slot"))
                         .radius(2.0)
                         .fill(selection)
                         .border(1.0, surface),
@@ -2504,9 +2602,7 @@ pub(super) fn render_world_overlays(s: &ViewerState, tokens: &'static ThemeToken
             }
             DragOverlay::DetachTarget { rect } => {
                 out.push(
-                    el().key("detach-target")
-                        .absolute(rect.x as f32, rect.y as f32)
-                        .size(rect.w.max(0.0) as f32, rect.h.max(0.0) as f32)
+                    rect.place(el().key("detach-target"))
                         .radius(4.0)
                         .fill(selection.alpha(0.08))
                         .border(2.0, selection),
@@ -2514,9 +2610,7 @@ pub(super) fn render_world_overlays(s: &ViewerState, tokens: &'static ThemeToken
             }
             DragOverlay::ArrowSnap { rect } => {
                 out.push(
-                    el().key("arrow-snap")
-                        .absolute(rect.x as f32, rect.y as f32)
-                        .size(rect.w.max(0.0) as f32, rect.h.max(0.0) as f32)
+                    rect.place(el().key("arrow-snap"))
                         .radius(4.0)
                         .fill(selection.alpha(0.08))
                         .border(2.0, selection),
@@ -2526,11 +2620,7 @@ pub(super) fn render_world_overlays(s: &ViewerState, tokens: &'static ThemeToken
     }
 
     if let Some(editor) = &s.inline_edit {
-        let rect = s
-            .layout
-            .get(editor.node)
-            .map(|entry| entry.rect)
-            .unwrap_or_else(|| Rect::new(0.0, 0.0, 160.0, 28.0));
+        let rect = s.inline_edit_rect(editor.node);
         let (font_size, weight) = s
             .layout
             .get(editor.node)
