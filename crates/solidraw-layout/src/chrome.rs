@@ -138,8 +138,7 @@ pub fn table_chrome(
             continue;
         }
         let boundary_y = upper.rect.bottom();
-        let strong_rule = lower.kind == TableRowKind::Footer
-            && (row_index == 0 || table.rows[row_index - 1].kind != TableRowKind::Footer);
+        let strong_rule = lower.kind == TableRowKind::Footer && upper.kind != TableRowKind::Footer;
         let draw = strong_rule || table.borders != TableBorders::None;
         if !draw || column_count == 0 {
             continue;

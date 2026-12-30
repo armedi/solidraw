@@ -396,15 +396,6 @@ impl<'a> Builder<'a> {
                                 ),
                         );
                     }
-                    for rule in &chrome.rules {
-                        container = container.child(
-                            rect_fill(rule.rect.w as f32, rule.rect.h as f32, 0.0, rule.color)
-                                .absolute(
-                                    (rule.rect.x - rect.x) as f32,
-                                    (rule.rect.y - rect.y) as f32,
-                                ),
-                        );
-                    }
                     table_ctx = Some((chrome, self.layout.table(id).cloned().unwrap_or_default()));
                 } else {
                     body_color = tokens.text;
@@ -488,6 +479,16 @@ impl<'a> Builder<'a> {
             self.render_children(&node, rect_origin, &mut child_els, false);
         }
         container = container.children(child_els);
+        if kind == ElementKind::Table
+            && let Some((chrome, _)) = table_ctx.as_ref()
+        {
+            for rule in &chrome.rules {
+                container = container.child(
+                    rect_fill(rule.rect.w as f32, rule.rect.h as f32, 0.0, rule.color)
+                        .absolute((rule.rect.x - rect.x) as f32, (rule.rect.y - rect.y) as f32),
+                );
+            }
+        }
 
         // Border drawn after content for crisp edges over children.
         if stroke.a != 0 && stroke_width > 0.0 {

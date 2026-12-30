@@ -69,13 +69,24 @@ pub fn hit_test_world(
     arrow_tolerance: f64,
 ) -> Option<NodeId> {
     let order: Vec<NodeId> = graph.descendants(NodeId::ROOT).collect();
-    let under_pointer = order.into_iter().rev().filter(|id| {
-        graph.node(*id).is_some_and(is_hittable)
-            && layout.get(*id).is_some_and(|entry| {
-                entry
-                    .rect
-                    .contains(Turn::of(graph, layout, *id).undo_point(world))
-            })
+    let mut under_pointer: Vec<NodeId> = order
+        .into_iter()
+        .rev()
+        .filter(|id| {
+            graph.node(*id).is_some_and(is_hittable)
+                && layout.get(*id).is_some_and(|entry| {
+                    entry
+                        .rect
+                        .contains(Turn::of(graph, layout, *id).undo_point(world))
+                })
+        })
+        .collect();
+    // Rows and tables are structural fallbacks: real cell content under the
+    // pointer wins even when a spanning cell precedes a later sibling row.
+    under_pointer.sort_by_key(|id| match graph.node(*id).map(|node| node.kind()) {
+        Some(ElementKind::Tr) => 1,
+        Some(ElementKind::Table) => 2,
+        _ => 0,
     });
     let mut front = None;
     for id in under_pointer {

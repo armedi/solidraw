@@ -195,6 +195,16 @@ fn capture_png(
     }
 }
 
+fn decode_captured(captured: &Captured) -> Vec<u8> {
+    let mut reader = png::Decoder::new(std::io::Cursor::new(captured.png.as_slice()))
+        .read_info()
+        .unwrap();
+    let mut pixels = vec![0; reader.output_buffer_size().unwrap()];
+    let info = reader.next_frame(&mut pixels).unwrap();
+    pixels.truncate(info.buffer_size());
+    pixels
+}
+
 fn encode_png(width: u32, height: u32, rgba: &[u8]) -> Vec<u8> {
     let mut bytes = Vec::new();
     {
@@ -1009,8 +1019,12 @@ export default function Scene() {
           <text id="cell">Alpha</text>
           <text>10</text>
         </tr>
+        <tr><text>Beta</text><text>20</text></tr>
         <tr section><text>Group</text></tr>
+        <tr><text>Gamma</text><text>30</text></tr>
+        <tr><text>Delta</text><text>40</text></tr>
         <tr footer fill="blue"><text colSpan={2}>Total</text></tr>
+        <tr footer><text colSpan={2}>Tax included</text></tr>
       </table>
       <text id="status">{count()}</text>
     </col>
@@ -1018,21 +1032,156 @@ export default function Scene() {
 }
 "#,
     );
+    let table_id = rt.state.node_by_public_id("table").expect("table");
+    let table_meta = rt
+        .state
+        .layout()
+        .table(table_id)
+        .cloned()
+        .expect("table metadata");
     center_view_camera(&mut rt, 1.5);
     let mut painter = CpuPainter::new(2);
     let light = capture_png(&mut rt, &mut painter, 1024, 768);
     assert!(light.non_background > 500, "light table chrome renders");
+    let light_pixels = decode_captured(&light);
+    let light_tokens = solidraw_core::Theme::Light.tokens();
+    let header_row = table_meta.rows[0].rect;
+    let stripe_row = table_meta.rows[2].rect;
+    let first_body = table_meta.rows[1].rect;
+    let last_body = table_meta.rows[5].rect;
+    let first_column = &table_meta.columns[0];
+    let header_px = sample_world(&rt, &light_pixels, first_column.x + 3.0, header_row.y + 3.0);
+    assert!(
+        pixel_near(header_px, light_tokens.palette.blue.soft, 4),
+        "light header band: {header_px:?}"
+    );
+    let stripe_px = sample_world(&rt, &light_pixels, first_column.x + 3.0, stripe_row.y + 3.0);
+    assert!(
+        pixel_near(stripe_px, light_tokens.canvas, 4),
+        "light stripe row: {stripe_px:?}"
+    );
+    let divider_x = first_column.x + first_column.w / 2.0;
+    assert!(
+        rule_near_world(
+            &rt,
+            &light_pixels,
+            divider_x,
+            first_body.bottom(),
+            light_tokens.border,
+        ),
+        "light row divider"
+    );
+    assert!(
+        rule_near_world(
+            &rt,
+            &light_pixels,
+            divider_x,
+            last_body.bottom(),
+            light_tokens.muted,
+        ),
+        "light footer strong rule"
+    );
+    assert!(
+        rule_near_world(
+            &rt,
+            &light_pixels,
+            first_column.x + first_column.w,
+            first_body.y + first_body.h / 2.0,
+            light_tokens.border,
+        ),
+        "light vertical grid rule"
+    );
+
     rt.click("theme-toggle");
     settle(&mut rt, 2);
     center_view_camera(&mut rt, 1.5);
     let dark = capture_png(&mut rt, &mut painter, 1024, 768);
     assert!(dark.non_background > 500, "dark table chrome renders");
     assert_ne!(light.png, dark.png, "light and dark table themes differ");
+    let dark_pixels = decode_captured(&dark);
+    let dark_tokens = solidraw_core::Theme::Dark.tokens();
+    let dark_header_px = sample_world(&rt, &dark_pixels, first_column.x + 3.0, header_row.y + 3.0);
+    assert!(
+        pixel_near(dark_header_px, dark_tokens.palette.blue.soft, 4),
+        "dark header band: {dark_header_px:?}"
+    );
+    let dark_stripe_px = sample_world(&rt, &dark_pixels, first_column.x + 3.0, stripe_row.y + 3.0);
+    assert!(
+        pixel_near(dark_stripe_px, dark_tokens.canvas, 4),
+        "dark stripe row: {dark_stripe_px:?}"
+    );
+    assert!(
+        rule_near_world(
+            &rt,
+            &dark_pixels,
+            divider_x,
+            first_body.bottom(),
+            dark_tokens.border,
+        ),
+        "dark row divider"
+    );
+    assert!(
+        rule_near_world(
+            &rt,
+            &dark_pixels,
+            divider_x,
+            last_body.bottom(),
+            dark_tokens.muted,
+        ),
+        "dark footer strong rule"
+    );
 
     let at = center_on_screen(&rt, "cell");
     rt.pointer_move(at[0], at[1]);
     rt.pointer_down(at[0], at[1]);
     rt.pointer_up(at[0], at[1]);
+    settle(&mut rt, 4);
+    assert_eq!(text_of(&rt, "status"), "1");
+}
+
+#[test]
+fn row_span_cell_wins_hit_test_over_later_sibling_row() {
+    let fixture = Fixture::new("table-rowspan-hit");
+    let mut rt = open_scene(
+        &fixture,
+        r#"
+import { createSignal } from "solid-js";
+export default function Scene() {
+  const [count, setCount] = createSignal(0);
+  return (
+    <col gap={12}>
+      <table id="table" columns={[{}, {}]}>
+        <tr>
+          <box id="span" rowSpan={2} onClick={() => setCount((value) => value + 1)}>Span</box>
+          <text>A</text>
+        </tr>
+        <tr><text>B</text></tr>
+      </table>
+      <text id="status">{count()}</text>
+    </col>
+  );
+}
+"#,
+    );
+    let span = rt
+        .state
+        .layout()
+        .get(rt.state.node_by_public_id("span").expect("span"))
+        .expect("span layout")
+        .rect;
+    let world = [
+        (span.x + span.w * 0.5) as f32,
+        (span.y + span.h * 0.8) as f32,
+    ];
+    let screen = rt.state.camera().world_to_screen(world);
+    assert_eq!(
+        rt.state.hit_test_screen(screen),
+        rt.state.node_by_public_id("span"),
+        "spanning cell must be picked even over a later row"
+    );
+    rt.pointer_move(screen[0], screen[1]);
+    rt.pointer_down(screen[0], screen[1]);
+    rt.pointer_up(screen[0], screen[1]);
     settle(&mut rt, 4);
     assert_eq!(text_of(&rt, "status"), "1");
 }
@@ -1120,6 +1269,47 @@ export default function Scene() {
   );
 }
 "##;
+
+fn pixel_near(pixel: [u8; 3], want: solidraw_core::Rgba, tolerance: u8) -> bool {
+    pixel[0].abs_diff(want.r) <= tolerance
+        && pixel[1].abs_diff(want.g) <= tolerance
+        && pixel[2].abs_diff(want.b) <= tolerance
+}
+
+fn world_screen_point(rt: &Runtime<ViewerState>, x: f64, y: f64) -> (i32, i32) {
+    let at = rt.state.camera().world_to_screen([x as f32, y as f32]);
+    (at[0].round() as i32, at[1].round() as i32)
+}
+
+fn sample_world(rt: &Runtime<ViewerState>, pixels: &[u8], x: f64, y: f64) -> [u8; 3] {
+    let (px, py) = world_screen_point(rt, x, y);
+    let px = px.clamp(0, 1023) as usize;
+    let py = py.clamp(0, 767) as usize;
+    let index = (py * 1024 + px) * 4;
+    [pixels[index], pixels[index + 1], pixels[index + 2]]
+}
+
+fn rule_near_world(
+    rt: &Runtime<ViewerState>,
+    pixels: &[u8],
+    x: f64,
+    y: f64,
+    want: solidraw_core::Rgba,
+) -> bool {
+    let (cx, cy) = world_screen_point(rt, x, y);
+    (-2..=2).any(|dx| {
+        (-2..=2).any(|dy| {
+            let px = (cx + dx).clamp(0, 1023) as usize;
+            let py = (cy + dy).clamp(0, 767) as usize;
+            let index = (py * 1024 + px) * 4;
+            pixel_near(
+                [pixels[index], pixels[index + 1], pixels[index + 2]],
+                want,
+                8,
+            )
+        })
+    })
+}
 
 /// Where a point given relative to the canvas element is on the screen.
 fn on_canvas(rt: &Runtime<ViewerState>, x: f64, y: f64) -> [f32; 2] {

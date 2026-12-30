@@ -209,7 +209,7 @@ are DOM-free: accessing `window` or `document` throws the DOM-free error.
 | `id` | Public, page-local string used by `--element` and by arrow/note references. Must be unique on a page when references matter; duplicates are errors. |
 | `x`, `y` | Free-positioning coordinates honored only for direct children of `<canvas>`. |
 | `w`, `h` | Length: number (pixels), `"fill"`, `"hug"`, or `"<n>%"`. |
-| `pad` | Padding: number, `[vertical, horizontal]`, or `[top, right, bottom, left]`. Defaults: `12` for frame/note, `8` for box, `0` for canvas and table cells. Layout-only row/col/grid ignore pad. |
+| `pad` | Padding: number, `[vertical, horizontal]`, or `[top, right, bottom, left]`. Defaults: `12` for frame/note, `8` for box, `0` for canvas, and `10`/`6` horizontal/vertical insets for table text cells. Layout-only row/col/grid ignore pad. |
 | `gap`, `align`, `justify`, `wrap`, `cols` | Container layout controls; align values are `start`, `center`, `end`, `stretch`, `baseline`; justify values are `start`, `center`, `end`, `between`, `around`, `evenly`. `cols` is for `<grid>`. |
 | `fill`, `stroke`, `color` | Palette names (`gray`, `red`, `orange`, `yellow`, `green`, `teal`, `blue`, `violet`, `pink`), `black`, `white`, `transparent`, or `#rgb`/`#rrggbb`/`#rrggbbaa` hex. `stroke` uses the solid swatch, `fill` the soft swatch, and `color` the text swatch. |
 | `radius`, `size`, `weight`, `font` | Box corner radius, typography tokens. `size`: `s`, `m`, `l`, `xl`; `weight`: `normal`, `medium`, `bold`; `font`: `sans` (Liberation Sans) or `mono` (Liberation Mono). |
@@ -315,7 +315,7 @@ project as `solidraw-jsx.d.ts` and configures:
 
 That makes `tsc --noEmit` check scenes against the v2 lowercase schema and
 resolves `import type { PagesMeta } from "solidraw"`. The declarations cover all
-18 intrinsics, all semantic props and enums, lengths, colors, grid columns,
+13 intrinsics, all semantic props and enums, lengths, colors, grid columns,
 endpoints, pointer event payloads, and the `data-overlay` marker. The bundled
 copy is embedded into `solidraw-core` and `init` via `include_str!`; the
 `examples/` directory mirrors it so the examples can be typechecked on their own.
@@ -363,7 +363,7 @@ SoliDraw v2 is a Rust workspace with a deliberately layered, JS-free core:
 | Crate | Responsibility |
 |-------|----------------|
 | `solidraw-core` | Rune-free and JS-free scene graph, lowercase intrinsics, semantic props/values, structural source identity, scene ops and deterministic diffing, geometry/hit-test helpers, light/dark design tokens and palettes, page conventions (`pages/_meta.ts`, natural ordering), and the bundled `jsx.d.ts` (`include_str!`). |
-| `solidraw-layout` | Deterministic headless layout: Taffy flex/grid containers, custom table planning/wrapping, arrow routing (`straight`/`elbow`/`curve`), anchored notes, cosmic-text shaping with bundled Liberation fonts, and `diagnose` for `check`. |
+| `solidraw-layout` | Deterministic headless layout: Taffy flex/grid containers and grid-backed tables, arrow routing (`straight`/`elbow`/`curve`), anchored notes, cosmic-text shaping with bundled Liberation fonts, shared table chrome, and `diagnose` for `check`. |
 | `solidraw-tsx` | Oxc-based TypeScript stripping, Solid-universal JSX lowering with exact original source spans, module graph/resolver over `node_modules` and tsconfig paths, and page metadata extraction. |
 | `solidraw-js` | Embedded QuickJS-NG runtime implementing the `@solidjs/universal` renderer directly against `SceneGraph`; DOM-free globals, deterministic timers/microtasks, event dispatch, structural reload diffing, handler lifecycle, and error/console capture. |
 | `solidraw-export` | Direct deterministic SVG emitter plus headless CPU rasterizer (`resvg`/tiny-skia) for PNG; theme colors, dashed/styled strokes, rounded shapes, arrowheads, text lines, embedded assets/fonts, and element crops. |

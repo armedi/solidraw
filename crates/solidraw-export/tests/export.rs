@@ -540,7 +540,8 @@ fn table_chrome_matches_border_modes_and_themes() {
             ["tr", {}, ["text", {}, "Alpha"], ["text", {}, "10"]],
             ["tr", {"section": true}, ["text", {}, "Group"]],
             ["tr", {"fill": "blue"}, ["text", {}, "Filled"], ["text", {}, "20"]],
-            ["tr", {"footer": true}, ["text", {"colSpan": 2}, "Total 30"]]
+            ["tr", {"footer": true}, ["text", {"colSpan": 2}, "Total 30"]],
+            ["tr", {"footer": true}, ["text", {"colSpan": 2}, "Tax included"]]
         ]]);
         let graph = build(&roots);
         let solved = layout(&graph);
@@ -571,9 +572,42 @@ fn table_chrome_matches_border_modes_and_themes() {
         grid_light.contains("fill=\"#64748b\""),
         "strong footer rule"
     );
+    assert_eq!(
+        grid_light.matches("fill=\"#64748b\"").count(),
+        1,
+        "only the first footer row gets the strong top rule"
+    );
+    assert!(
+        grid_light
+            .rfind("fill=\"#64748b\"")
+            .expect("strong footer rule")
+            > grid_light.find("Total 30").expect("footer cell text"),
+        "rules paint above cell content"
+    );
     assert!(grid_dark.contains("fill=\"#172554\""), "dark header band");
     assert!(grid_dark.contains("fill=\"#172236\""), "dark section tint");
     assert!(grid_dark.contains("fill=\"#0b1220\""), "dark stripe tint");
+}
+
+#[test]
+fn table_column_color_inherits_through_layout_container_cells() {
+    // Build manually so the <col> cell can hold literal text content.
+    let mut graph = build(
+        &json!([["table", {"id": "t", "columns": [{"color": "green"}]},
+        ["tr", {}, ["col", {}]]]]),
+    );
+    let table = graph.node_by_id("t").unwrap();
+    let row = graph.first_child(table).unwrap();
+    let cell = graph.first_child(row).unwrap();
+    let text = graph.create_text("Alpha").unwrap();
+    graph.insert_before(cell, text, None).unwrap();
+    let solved = layout(&graph);
+    let svg = export_svg(&graph, &solved, ExportOptions::default()).unwrap();
+    parse_svg(&svg);
+    assert!(
+        svg.contains("fill=\"#166534\""),
+        "column color should reach literal text inside a layout container cell"
+    );
 }
 
 #[test]

@@ -434,7 +434,7 @@ impl<'a> Emitter<'a> {
     ) {
         if let Some(entry) = entry {
             if node.kind().is_layout_only() {
-                let color = self.tokens().text;
+                let color = self.node_text_color(node, id).unwrap_or(self.tokens().text);
                 draw_lines(&mut self.out, &entry.text_lines, color, color);
             } else {
                 let fill = self.prop_color(node, &PropName::Fill, ColorRole::Fill);
@@ -603,9 +603,6 @@ impl<'a> Emitter<'a> {
         for fill in &chrome.fills {
             draw_rect(&mut self.out, fill.rect, 0.0, Some(fill.color), None, 1.0);
         }
-        for rule in &chrome.rules {
-            draw_rect(&mut self.out, rule.rect, 0.0, Some(rule.color), None, 1.0);
-        }
         if let Some(table) = self.layout.table(node.id()) {
             for line in &entry.text_lines {
                 let color = match line.role {
@@ -617,6 +614,9 @@ impl<'a> Emitter<'a> {
             }
         }
         self.render_children(node.id(), true);
+        for rule in &chrome.rules {
+            draw_rect(&mut self.out, rule.rect, 0.0, Some(rule.color), None, 1.0);
+        }
         self.out.push_str("</g>\n");
         if let Some(frame) = chrome.frame {
             draw_rect(&mut self.out, rect, radius, None, Some(frame), 1.0);

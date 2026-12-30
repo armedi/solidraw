@@ -13,7 +13,7 @@ use taffy::{
         Dimension, GridTemplateComponent, LengthPercentage, LengthPercentageAuto,
         TrackSizingFunction,
     },
-    style_helpers::{FromLength, TaffyAuto, flex, fr, length, line, span},
+    style_helpers::{FromLength, TaffyAuto, flex, length, line, span},
 };
 
 use crate::LayoutError;
@@ -442,11 +442,18 @@ impl LayoutEngine {
 
         let mut effective = inherited;
         apply_text_style(&mut effective, kind, props);
-        let effective_align = props
+        let own_align = props
             .get(&PropName::Align)
             .and_then(PropValue::as_str)
-            .and_then(Align::parse)
-            .or(parent_align);
+            .and_then(Align::parse);
+        let cell_inheritance = parent_align.is_some();
+        let text_align = if cell_inheritance {
+            own_align.or(parent_align)
+        } else if kind == ElementKind::Text {
+            own_align
+        } else {
+            None
+        };
 
         let box_shape = if kind == ElementKind::Box {
             parse_shape(props)
@@ -483,7 +490,7 @@ impl LayoutEngine {
                         text_nodes: Vec::new(),
                         text: title,
                         style: header_title_style(props),
-                        align: effective_align,
+                        align: None,
                     },
                 )?;
                 children.push(taffy_id);
@@ -498,7 +505,7 @@ impl LayoutEngine {
                     NodeMeta {
                         role: TaffyRole::Scene(node_id),
                         measure: MeasureKind::None,
-                        text_align: effective_align,
+                        text_align,
                     },
                 );
                 return Ok(taffy_id);
@@ -541,7 +548,7 @@ impl LayoutEngine {
                                     text_nodes,
                                     text,
                                     style: effective,
-                                    align: effective_align,
+                                    align: if cell_inheritance { text_align } else { None },
                                 },
                             )?;
                             children.push(taffy_id);
@@ -560,7 +567,7 @@ impl LayoutEngine {
                                 parent_kind: Some(child_parent),
                                 inherited: effective,
                                 stretch: child_stretch,
-                                text_align: effective_align,
+                                text_align: if cell_inheritance { text_align } else { None },
                             },
                         )?;
                         children.push(child_taffy);
@@ -611,7 +618,7 @@ impl LayoutEngine {
                 NodeMeta {
                     role: TaffyRole::Scene(node_id),
                     measure: MeasureKind::None,
-                    text_align: effective_align,
+                    text_align,
                 },
             );
             Ok(taffy_id)
@@ -658,7 +665,7 @@ impl LayoutEngine {
                 NodeMeta {
                     role: TaffyRole::Scene(node_id),
                     measure,
-                    text_align: effective_align,
+                    text_align,
                 },
             );
             Ok(taffy_id)
@@ -677,7 +684,8 @@ impl LayoutEngine {
             return Err(LayoutError::UnknownNode(table_id));
         };
         let props = table_node.props();
-        let model = table_model(graph, table_id);
+        let out_of_flow = |id| self.references.is_out_of_flow(graph, id);
+        let model = table_model(graph, table_id, &out_of_flow);
         let explicit_width = has_explicit_size(props, &PropName::W);
         let tracks: Vec<GridTemplateComponent<String>> = model
             .columns
@@ -1594,7 +1602,8 @@ impl LayoutEngine {
             }
             TaffyRole::TableGrid { table_id } => {
                 let table_id = *table_id;
-                let model = table_model(graph, table_id);
+                let out_of_flow = |id| self.references.is_out_of_flow(graph, id);
+                let model = table_model(graph, table_id, &out_of_flow);
                 let (column_positions, row_positions) =
                     match built.taffy.detailed_layout_info(taffy_id) {
                         taffy::tree::DetailedLayoutInfo::Grid(info) => {
@@ -2034,9 +2043,9 @@ fn table_column_track(
 ) -> GridTemplateComponent<String> {
     match column.width {
         ColumnWidth::Px(value) => length(value.max(0.0)),
-        ColumnWidth::Auto if !column.width_explicit && explicit_width => fr(1.0),
+        ColumnWidth::Auto if !column.width_explicit && explicit_width => flex(1.0),
         ColumnWidth::Auto => taffy::style_helpers::auto(),
-        ColumnWidth::Fr(value) => fr(value.max(0.0)),
+        ColumnWidth::Fr(value) => flex(value.max(0.0)),
     }
 }
 

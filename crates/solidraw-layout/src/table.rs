@@ -167,12 +167,19 @@ struct RawRow {
     cells: Vec<(NodeId, usize, usize)>,
 }
 
-fn raw_rows(graph: &SceneGraph, table_id: NodeId) -> Vec<RawRow> {
+fn raw_rows(
+    graph: &SceneGraph,
+    table_id: NodeId,
+    is_out_of_flow: &dyn Fn(NodeId) -> bool,
+) -> Vec<RawRow> {
     let Some(table) = graph.node(table_id) else {
         return Vec::new();
     };
     let mut rows = Vec::new();
     for child_id in table.children().iter().copied() {
+        if is_out_of_flow(child_id) {
+            continue;
+        }
         let Some(row) = graph.node(child_id) else {
             continue;
         };
@@ -199,6 +206,9 @@ fn raw_rows(graph: &SceneGraph, table_id: NodeId) -> Vec<RawRow> {
             .iter()
             .copied()
             .filter_map(|cell_id| {
+                if is_out_of_flow(cell_id) {
+                    return None;
+                }
                 let cell = graph.node(cell_id)?;
                 if cell.kind() == ElementKind::TextNode {
                     return None;
@@ -220,8 +230,57 @@ fn raw_rows(graph: &SceneGraph, table_id: NodeId) -> Vec<RawRow> {
     rows
 }
 
+fn span_is_free(
+    occupied: &[Vec<bool>],
+    row_start: usize,
+    row_end: usize,
+    column: usize,
+    span: usize,
+) -> bool {
+    occupied[row_start..row_end]
+        .iter()
+        .all(|row| row[column..column + span].iter().all(|slot| !slot))
+}
+
+fn find_free_span(
+    occupied: &[Vec<bool>],
+    row_start: usize,
+    row_end: usize,
+    column_count: usize,
+    cursor: usize,
+    span: usize,
+) -> Option<(usize, usize)> {
+    let max_span = span.min(column_count).max(1);
+    for try_span in (1..=max_span).rev() {
+        let limit = column_count - try_span;
+        let start = cursor.min(limit);
+        for column in start..=limit {
+            if span_is_free(occupied, row_start, row_end, column, try_span) {
+                return Some((column, try_span));
+            }
+        }
+    }
+    None
+}
+
+fn occupy_slot(
+    occupied: &mut [Vec<bool>],
+    row_start: usize,
+    row_end: usize,
+    column: usize,
+    span: usize,
+) {
+    for row in &mut occupied[row_start..row_end] {
+        row[column..column + span].fill(true);
+    }
+}
+
 /// Parse and place a table's full grid model from the scene graph.
-pub(crate) fn table_model(graph: &SceneGraph, table_id: NodeId) -> TableModel {
+pub(crate) fn table_model(
+    graph: &SceneGraph,
+    table_id: NodeId,
+    is_out_of_flow: &dyn Fn(NodeId) -> bool,
+) -> TableModel {
     let Some(table) = graph.node(table_id) else {
         return TableModel {
             columns: Vec::new(),
@@ -231,33 +290,29 @@ pub(crate) fn table_model(graph: &SceneGraph, table_id: NodeId) -> TableModel {
     };
     let mut columns = parse_columns(table.props());
     let has_header = columns.iter().any(|column| column.label.is_some());
-    let raw = raw_rows(graph, table_id);
-
-    if columns.is_empty() {
-        let count = raw
-            .iter()
-            .map(|row| {
-                if row.kind == TableRowKind::Section && row.cells.len() <= 1 {
-                    row.cells.len()
-                } else {
-                    row.cells.iter().map(|(_, span, _)| *span).sum::<usize>()
-                }
-            })
-            .max()
-            .unwrap_or(0)
-            .max(1);
-        columns = vec![
-            ColumnModel {
-                label: None,
-                width: ColumnWidth::Auto,
-                width_explicit: false,
-                align: None,
-                font: None,
-                weight: None,
-                color: None,
-            };
-            count
-        ];
+    let raw = raw_rows(graph, table_id, is_out_of_flow);
+    let needed_columns = raw
+        .iter()
+        .map(|row| {
+            if row.kind == TableRowKind::Section && row.cells.len() <= 1 {
+                row.cells.len()
+            } else {
+                row.cells.iter().map(|(_, span, _)| *span).sum::<usize>()
+            }
+        })
+        .max()
+        .unwrap_or(0)
+        .max(1);
+    while columns.len() < needed_columns {
+        columns.push(ColumnModel {
+            label: None,
+            width: ColumnWidth::Auto,
+            width_explicit: false,
+            align: None,
+            font: None,
+            weight: None,
+            color: None,
+        });
     }
     let column_count = columns.len();
     let total_rows = raw.len() + usize::from(has_header);
@@ -296,7 +351,6 @@ pub(crate) fn table_model(graph: &SceneGraph, table_id: NodeId) -> TableModel {
 
         if row.kind == TableRowKind::Section {
             body_index = 0;
-            occupied[row_index].fill(true);
             let mut cells = raw_row.cells;
             if cells.len() == 1 {
                 let (node_id, _, _) = cells.remove(0);
@@ -310,18 +364,28 @@ pub(crate) fn table_model(graph: &SceneGraph, table_id: NodeId) -> TableModel {
             } else {
                 let mut cursor = 0usize;
                 for (node_id, col_span, _) in cells {
-                    let start = cursor.min(column_count.saturating_sub(1));
-                    let span = col_span.min(column_count - start).max(1);
+                    let Some((column, span)) = find_free_span(
+                        &occupied,
+                        row_index,
+                        row_index + 1,
+                        column_count,
+                        cursor,
+                        col_span.min(column_count).max(1),
+                    ) else {
+                        continue;
+                    };
+                    occupy_slot(&mut occupied, row_index, row_index + 1, column, span);
                     row.cells.push(CellModel {
                         node_id,
-                        column: start,
+                        column,
                         row: row_index,
                         col_span: span,
                         row_span: 1,
                     });
-                    cursor = (start + span).min(column_count);
+                    cursor = (column + span).min(column_count);
                 }
             }
+            occupied[row_index].fill(true);
             rows.push(row);
             continue;
         }
@@ -340,31 +404,20 @@ pub(crate) fn table_model(graph: &SceneGraph, table_id: NodeId) -> TableModel {
             let end_row = (row_index + row_span).min(total_rows);
             let row_span = end_row - row_index;
 
-            let start_search = cursor.min(column_count.saturating_sub(span));
-            let mut placed = None;
-            for candidate in start_search..=column_count - span {
-                let free = (row_index..end_row)
-                    .all(|r| (candidate..candidate + span).all(|c| !occupied[r][c]));
-                if free {
-                    placed = Some(candidate);
-                    break;
-                }
-            }
-            let column = placed.unwrap_or(start_search);
-            let col_end = (column + span).min(column_count);
-            for row_slots in &mut occupied[row_index..end_row] {
-                for slot in &mut row_slots[column..col_end] {
-                    *slot = true;
-                }
-            }
+            let Some((column, placed_span)) =
+                find_free_span(&occupied, row_index, end_row, column_count, cursor, span)
+            else {
+                continue;
+            };
+            occupy_slot(&mut occupied, row_index, end_row, column, placed_span);
             row.cells.push(CellModel {
                 node_id,
                 column,
                 row: row_index,
-                col_span: span,
+                col_span: placed_span,
                 row_span,
             });
-            cursor = (column + span).min(column_count);
+            cursor = (column + placed_span).min(column_count);
         }
 
         if row.kind == TableRowKind::Body {

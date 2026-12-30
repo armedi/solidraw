@@ -913,6 +913,89 @@ fn table_title_geometry_and_metadata_translate_inside_canvas() {
 }
 
 #[test]
+fn table_proportional_tracks_contain_long_words() {
+    let long = "identifier_without_any_break_opportunities_here_0123456789";
+    let scene = common::scene(serde_json::json!([[
+        "table", {
+            "id": "t",
+            "w": 160,
+            "columns": [{"w": "1fr"}, {"w": "1fr"}]
+        },
+        ["tr", {},
+            ["text", {"id": "long"}, long],
+            ["text", {"id": "ok"}, "OK"]]
+    ]]));
+    let table = scene.rect("t");
+    let long_cell = scene.rect("long");
+    let ok_cell = scene.rect("ok");
+    assert_close(table.w, 160.0);
+    assert_close(long_cell.w + ok_cell.w, 160.0);
+    assert!(long_cell.right() <= table.right() + 0.01);
+    assert!(ok_cell.right() <= table.right() + 0.01);
+    assert!(
+        node(&scene.result, scene.id("long")).text_lines.len() > 1,
+        "long word must wrap within its fractional track"
+    );
+}
+
+#[test]
+fn table_span_conflicts_shrink_without_overlapping() {
+    let scene = common::scene(serde_json::json!([[
+        "table", {"id": "t", "columns": [{"w": 80}, {"w": 80}, {"w": 80}]},
+        ["tr", {},
+            ["text", {"id": "a0"}, "A0"],
+            ["box", {"id": "span", "rowSpan": 2, "pad": 4}, "Span"],
+            ["text", {"id": "c0"}, "C0"]],
+        ["tr", {},
+            ["text", {"id": "wide", "colSpan": 2}, "Wide"]]
+    ]]));
+    let span = scene.rect("span");
+    let wide = scene.rect("wide");
+    assert!(
+        !common::overlap(&span, &wide),
+        "conflicting spans must not overlap: {span:?} vs {wide:?}"
+    );
+    let table = scene.result.table(scene.id("t")).unwrap();
+    let cell = table
+        .rows
+        .iter()
+        .flat_map(|row| row.cells.iter())
+        .find(|cell| cell.node_id == scene.id("wide"))
+        .unwrap();
+    assert_eq!(cell.column, 0);
+    assert_eq!(cell.col_span, 1);
+}
+
+#[test]
+fn table_skips_out_of_flow_arrow_and_note_children() {
+    let scene = common::scene(serde_json::json!([[
+        "table", {"id": "t", "columns": [{"w": 80}, {"w": 80}]},
+        ["tr", {},
+            ["text", {"id": "a"}, "A"],
+            ["arrow", {"from": "a", "to": "b"}],
+            ["note", {"anchor": "a"}, "aside"],
+            ["text", {"id": "b"}, "B"]]
+    ]]));
+    let table = scene.result.table(scene.id("t")).unwrap();
+    let cells = &table.rows[0].cells;
+    assert_eq!(cells.len(), 2);
+    assert_eq!(cells[0].column, 0);
+    assert_eq!(cells[1].column, 1);
+    assert_close(scene.rect("a").w, 80.0);
+    assert_close(scene.rect("b").w, 80.0);
+}
+
+#[test]
+fn row_align_does_not_become_text_alignment() {
+    let scene = common::scene(serde_json::json!([[
+        "row", {"id": "row", "w": 300, "align": "end"},
+        ["text", {"id": "label", "w": 200}, "A"]
+    ]]));
+    let label = node(&scene.result, scene.id("label"));
+    assert_close(label.text_lines[0].rect.x, label.content_rect.x);
+}
+
+#[test]
 fn table_explicit_text_cell_owns_its_lines() {
     let mut graph = SceneGraph::new();
     let columns = PropValue::Array(vec![PropValue::Object(std::collections::BTreeMap::new())]);
