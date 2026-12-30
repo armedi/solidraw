@@ -68,12 +68,7 @@ pub(crate) fn compute_viewport(
                 .get(id)
                 .map(|entry| entry.rect)
                 .ok_or_else(|| ExportError::NoGeometry(format!("frame {id}")))?;
-            let angle = graph
-                .node(id)
-                .and_then(|node| node.prop(&PropName::Rotation))
-                .and_then(PropValue::as_degrees)
-                .unwrap_or(0.0);
-            rotated_rect_bounds(rect, rect.center(), angle)
+            rotated_rect_bounds(rect, rect.center(), rotation_of(graph, id))
         }
         Some(id) => bounds_of_node(graph, layout, id)
             .ok_or_else(|| ExportError::NoGeometry(format!("element {id}")))?,
@@ -124,6 +119,14 @@ fn bounds_of_node(graph: &SceneGraph, layout: &LayoutResult, id: NodeId) -> Opti
         combined = Some(rotated_rect_bounds(combined.unwrap_or(rect), center, angle));
     }
     combined
+}
+
+fn rotation_of(graph: &SceneGraph, id: NodeId) -> f64 {
+    graph
+        .node(id)
+        .and_then(|node| node.prop(&PropName::Rotation))
+        .and_then(PropValue::as_degrees)
+        .unwrap_or(0.0)
 }
 
 fn rotated_rect_bounds(rect: Rect, center: Point, degrees: f64) -> Rect {
@@ -237,7 +240,7 @@ pub(crate) fn render_document(
 ) -> String {
     let mut emitter = Emitter::new(graph, layout, options.theme);
     match viewport.selection {
-        Some(id) => emitter.render_node(id, false),
+        Some(id) => emitter.render_selection(id),
         None => {
             let children = graph.root().children().to_vec();
             for child in children {
@@ -308,6 +311,26 @@ impl<'a> Emitter<'a> {
 
     fn tokens(&self) -> &'static solidraw_core::ThemeTokens {
         self.theme.tokens()
+    }
+
+    /// Draw the selected element. A frame shows nothing outside its border, and
+    /// the viewport of a rotated one reaches past it at the corners.
+    fn render_selection(&mut self, id: NodeId) {
+        let is_frame = self
+            .graph
+            .node(id)
+            .is_some_and(|node| node.kind() == ElementKind::Frame);
+        let angle = rotation_of(self.graph, id);
+        let rect = self.layout.get(id).map(|entry| entry.rect);
+        let Some(rect) = rect.filter(|_| is_frame && angle.abs() > 1e-9) else {
+            self.render_node(id, false);
+            return;
+        };
+        let clip = self.add_turned_clip_rect(rect, 0.0, angle);
+        self.out
+            .push_str(&format!("<g clip-path=\"url(#{clip})\">\n"));
+        self.render_node(id, false);
+        self.out.push_str("</g>\n");
     }
 
     fn render_node(&mut self, id: NodeId, inside_table: bool) {
@@ -773,11 +796,27 @@ impl<'a> Emitter<'a> {
     }
 
     fn add_clip_rect(&mut self, rect: Rect, radius: f64) -> String {
+        self.add_turned_clip_rect(rect, radius, 0.0)
+    }
+
+    /// Clip to a rectangle turned about its center.
+    fn add_turned_clip_rect(&mut self, rect: Rect, radius: f64, degrees: f64) -> String {
         let id = format!("clip-{}", self.next_clip);
         self.next_clip += 1;
         let shape = rect_element(rect, radius, None, None, 0.0, true);
+        let center = rect.center();
+        let turn = if degrees.abs() > 1e-9 {
+            format!(
+                " transform=\"rotate({} {} {})\"",
+                fnum(degrees),
+                fnum(center.x),
+                fnum(center.y)
+            )
+        } else {
+            String::new()
+        };
         self.defs
-            .push_str(&format!("<clipPath id=\"{id}\">{shape}</clipPath>\n"));
+            .push_str(&format!("<clipPath id=\"{id}\"{turn}>{shape}</clipPath>\n"));
         id
     }
 }

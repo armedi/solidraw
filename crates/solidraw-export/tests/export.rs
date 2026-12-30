@@ -860,3 +860,28 @@ fn a_selected_rotated_frame_is_exported_whole() {
         png.height
     );
 }
+
+#[test]
+fn a_selected_slanted_frame_shows_nothing_outside_its_border() {
+    let export = |arrow_y: Option<i32>| {
+        let mut frame = vec![
+            json!("frame"),
+            json!({"id": "f", "x": 200, "y": 200, "w": 300, "h": 40, "rotation": 45}),
+        ];
+        frame.extend(arrow_y.map(|y| {
+            json!(["arrow", {"from": {"x": 120, "y": y}, "to": {"x": 180, "y": y},
+                "route": "straight"}])
+        }));
+        let graph = build(&json!([["canvas", {}, frame]]));
+        let solved = layout(&graph);
+        let options = ExportOptions {
+            element_id: Some("f".to_owned()),
+            scale: 1.0,
+            ..ExportOptions::default()
+        };
+        decode_png(&export_png(&graph, &solved, &options).unwrap().bytes)
+    };
+    let empty = export(None);
+    assert!(export(Some(20)) != empty, "an arrow inside is drawn");
+    assert!(export(Some(-60)) == empty, "an arrow outside is not");
+}
