@@ -2549,6 +2549,7 @@ dependencies = [
  "serde_json",
  "solidraw-core",
  "solidraw-layout",
+ "svgtypes",
  "thiserror",
 ]
 

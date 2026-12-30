@@ -944,13 +944,80 @@ struct RawRule {
     declarations: Vec<RawDecl>,
 }
 
-fn parse_rules_into(css: &str, rules: &mut Vec<RawRule>, next_order: &mut usize) {
+fn parse_rules_into(css: &str, rules: &mut Vec<RawRule>, next_order: &mut usize, theme: Theme) {
     let sanitized = sanitize_css(css);
     if sanitized.trim().is_empty() {
         return;
     }
     let chars: Vec<char> = sanitized.chars().collect();
-    parse_rule_list(&chars, 0, chars.len(), rules, next_order, 0);
+    parse_rule_list(&chars, 0, chars.len(), rules, next_order, theme, 0);
+}
+
+fn media_matches(prelude: &str, theme: Theme) -> bool {
+    let lower = prelude.trim().to_ascii_lowercase();
+    if lower.is_empty() {
+        return true;
+    }
+    for query in lower.split(',') {
+        let query = query.trim();
+        if query.is_empty() {
+            continue;
+        }
+        let negated = query.starts_with("not ");
+        if query.contains("prefers-color-scheme") {
+            // Any other parenthesized media feature is unsupported and must
+            // prevent the query from activating.
+            let mut rest = query;
+            while let Some(open) = rest.find('(') {
+                let after = &rest[open + 1..];
+                let Some(close) = after.find(')') else {
+                    return false;
+                };
+                let feature = &after[..close];
+                if !feature.contains("prefers-color-scheme") {
+                    return false;
+                }
+                rest = &after[close + 1..];
+            }
+            let mentions_dark = query.contains("dark");
+            let mentions_light = query.contains("light");
+            let mut matches = if mentions_dark && !mentions_light {
+                theme == Theme::Dark
+            } else if mentions_light && !mentions_dark {
+                theme == Theme::Light
+            } else {
+                false
+            };
+            if negated {
+                matches = !matches;
+            }
+            if matches {
+                return true;
+            }
+            continue;
+        }
+        if negated {
+            continue;
+        }
+        if query == "print" || query.starts_with("print ") || query.contains("print") {
+            continue;
+        }
+        // Simple unconditional screen/all queries. Queries that mention a
+        // feature we cannot evaluate are skipped rather than activated.
+        if query.contains('(') {
+            continue;
+        }
+        if query == "all"
+            || query == "screen"
+            || query == "only screen"
+            || query.starts_with("screen and ")
+            || query.starts_with("all and ")
+            || query.starts_with("only all")
+        {
+            return true;
+        }
+    }
+    false
 }
 
 fn parse_rule_list(
@@ -959,6 +1026,7 @@ fn parse_rule_list(
     end: usize,
     rules: &mut Vec<RawRule>,
     next_order: &mut usize,
+    theme: Theme,
     depth: usize,
 ) {
     if depth > 64 {
@@ -987,18 +1055,22 @@ fn parse_rule_list(
                 Some('{') => {
                     let close = find_block_end(chars, hit.pos, end);
                     let lower = name.to_ascii_lowercase();
-                    let grouping = matches!(
-                        lower.as_str(),
-                        "media"
-                            | "supports"
-                            | "scope"
-                            | "layer"
-                            | "container"
-                            | "starting-style"
-                            | "document"
-                    );
+                    let prelude: String = chars[after_name..hit.pos].iter().collect();
+                    let grouping = match lower.as_str() {
+                        "media" => media_matches(&prelude, theme),
+                        "layer" => true,
+                        _ => false,
+                    };
                     if grouping && hit.pos + 1 < close {
-                        parse_rule_list(chars, hit.pos + 1, close, rules, next_order, depth + 1);
+                        parse_rule_list(
+                            chars,
+                            hit.pos + 1,
+                            close,
+                            rules,
+                            next_order,
+                            theme,
+                            depth + 1,
+                        );
                     }
                     i = if close < end { close + 1 } else { end };
                     continue;
@@ -1222,8 +1294,12 @@ fn parse_one_declaration(chars: &[char], next_order: &mut usize) -> Option<RawDe
     let trimmed = value.trim_end();
     if trimmed.len() >= "important".len() {
         let split = trimmed.len() - "important".len();
-        if trimmed[split..].eq_ignore_ascii_case("important") {
-            let before = trimmed[..split].trim_end();
+        if trimmed
+            .as_bytes()
+            .get(split..)
+            .is_some_and(|suffix| suffix.eq_ignore_ascii_case(b"important"))
+        {
+            let before = trimmed.get(..split).unwrap_or("").trim_end();
             if let Some(before_bang) = before.strip_suffix('!') {
                 important = true;
                 value = before_bang.trim().to_owned();
@@ -1231,6 +1307,9 @@ fn parse_one_declaration(chars: &[char], next_order: &mut usize) -> Option<RawDe
         }
     }
     if value.is_empty() && !name.starts_with("--") {
+        return None;
+    }
+    if !name.starts_with("--") && !is_valid_literal_property_value(&name, &value) {
         return None;
     }
     let order = *next_order;
@@ -1241,6 +1320,273 @@ fn parse_one_declaration(chars: &[char], next_order: &mut usize) -> Option<RawDe
         important,
         order,
     })
+}
+
+fn is_css_wide_keyword(value: &str) -> bool {
+    matches!(
+        value.trim().to_ascii_lowercase().as_str(),
+        "inherit" | "initial" | "unset" | "revert" | "revert-layer"
+    )
+}
+
+fn is_valid_literal_property_value(name: &str, value: &str) -> bool {
+    if !is_presentation_prop(name) && name != "font" {
+        return true;
+    }
+    let lower = value.to_ascii_lowercase();
+    if lower.contains("var(") || is_css_wide_keyword(value) {
+        return true;
+    }
+    if name == "font" {
+        return !expanded_font_longhands(value.trim()).is_empty();
+    }
+    is_valid_property_value(name, value)
+}
+
+fn is_valid_color(value: &str, allow_none_paint: bool) -> bool {
+    let trimmed = value.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.starts_with("color-mix(") {
+        return true;
+    }
+    if allow_none_paint && matches!(lower.as_str(), "none" | "context-fill" | "context-stroke") {
+        return true;
+    }
+    if matches!(lower.as_str(), "currentcolor" | "transparent") {
+        return true;
+    }
+    if !allow_none_paint && lower == "none" {
+        return false;
+    }
+    trimmed.parse::<svgtypes::Color>().is_ok()
+}
+
+fn is_valid_length_token(token: &str, allow_auto: bool) -> bool {
+    let lower = token.trim().to_ascii_lowercase();
+    if lower.is_empty() {
+        return false;
+    }
+    if allow_auto && lower == "auto" {
+        return true;
+    }
+    if lower.starts_with("calc(")
+        || lower.starts_with("min(")
+        || lower.starts_with("max(")
+        || lower.starts_with("clamp(")
+    {
+        return true;
+    }
+    if let Ok(number) = lower.parse::<f64>() {
+        return number.is_finite();
+    }
+    const UNITS: &[&str] = &[
+        "px", "em", "rem", "ex", "ch", "vw", "vh", "vmin", "vmax", "cm", "mm", "in", "pt", "pc",
+        "q", "%",
+    ];
+    for unit in UNITS {
+        if let Some(number_part) = lower.strip_suffix(unit) {
+            return number_part
+                .parse::<f64>()
+                .is_ok_and(|number| number.is_finite());
+        }
+    }
+    false
+}
+
+fn is_valid_number_or_percentage(value: &str) -> bool {
+    let trimmed = value.trim();
+    let number_part = trimmed.strip_suffix('%').unwrap_or(trimmed);
+    number_part
+        .parse::<f64>()
+        .is_ok_and(|number| number.is_finite())
+}
+
+fn is_valid_font_size(value: &str) -> bool {
+    let lower = value.trim().to_ascii_lowercase();
+    if matches!(
+        lower.as_str(),
+        "xx-small"
+            | "x-small"
+            | "small"
+            | "medium"
+            | "large"
+            | "x-large"
+            | "xx-large"
+            | "xxx-large"
+            | "smaller"
+            | "larger"
+    ) {
+        return true;
+    }
+    is_valid_length_token(value, false)
+}
+
+fn is_valid_font_weight(value: &str) -> bool {
+    let lower = value.trim().to_ascii_lowercase();
+    if matches!(lower.as_str(), "normal" | "bold" | "bolder" | "lighter") {
+        return true;
+    }
+    lower
+        .parse::<f64>()
+        .is_ok_and(|number| number.is_finite() && (1.0..=1000.0).contains(&number))
+}
+
+fn is_valid_dasharray(value: &str) -> bool {
+    let lower = value.trim().to_ascii_lowercase();
+    if lower == "none" {
+        return true;
+    }
+    let mut count = 0usize;
+    for token in lower.split(|ch: char| ch.is_whitespace() || ch == ',') {
+        if token.is_empty() {
+            continue;
+        }
+        if !is_valid_length_token(token, false) {
+            return false;
+        }
+        count += 1;
+    }
+    count > 0
+}
+
+fn is_valid_property_value(name: &str, value: &str) -> bool {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    if is_css_wide_keyword(trimmed) {
+        return true;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.contains("var(") {
+        return true;
+    }
+    match name {
+        "fill" | "stroke" => lower.starts_with("url(") || is_valid_color(trimmed, true),
+        "color" | "stop-color" => is_valid_color(trimmed, false),
+        "opacity" | "fill-opacity" | "stroke-opacity" | "stop-opacity" => {
+            is_valid_number_or_percentage(trimmed)
+        }
+        "stroke-width" => {
+            matches!(lower.as_str(), "thin" | "medium" | "thick")
+                || is_valid_length_token(trimmed, false)
+        }
+        "stroke-dasharray" => is_valid_dasharray(trimmed),
+        "stroke-dashoffset" | "rx" | "ry" => {
+            is_valid_length_token(trimmed, name == "rx" || name == "ry")
+        }
+        "stroke-linecap" => matches!(lower.as_str(), "butt" | "round" | "square"),
+        "stroke-linejoin" => {
+            matches!(
+                lower.as_str(),
+                "miter" | "round" | "bevel" | "miter-clip" | "arcs"
+            )
+        }
+        "stroke-miterlimit" => lower
+            .parse::<f64>()
+            .is_ok_and(|number| number.is_finite() && number >= 1.0),
+        "font-size" => is_valid_font_size(trimmed),
+        "font-weight" => is_valid_font_weight(trimmed),
+        "font-family" => !trimmed.is_empty(),
+        "font-style" => {
+            matches!(lower.as_str(), "normal" | "italic") || lower.starts_with("oblique")
+        }
+        "font-variant" => {
+            lower == "normal"
+                || lower.split_whitespace().all(|part| {
+                    matches!(
+                        part,
+                        "small-caps"
+                            | "all-small-caps"
+                            | "petite-caps"
+                            | "all-petite-caps"
+                            | "unicase"
+                            | "titling-caps"
+                            | "normal"
+                    )
+                })
+        }
+        "text-anchor" => matches!(lower.as_str(), "start" | "middle" | "end"),
+        "dominant-baseline" => matches!(
+            lower.as_str(),
+            "auto"
+                | "alphabetic"
+                | "ideographic"
+                | "middle"
+                | "central"
+                | "mathematical"
+                | "hanging"
+                | "text-before-edge"
+                | "text-after-edge"
+                | "use-script"
+                | "no-change"
+                | "reset-size"
+        ),
+        "alignment-baseline" => matches!(
+            lower.as_str(),
+            "auto"
+                | "baseline"
+                | "middle"
+                | "before-edge"
+                | "after-edge"
+                | "text-before-edge"
+                | "text-after-edge"
+                | "central"
+                | "mathematical"
+                | "ideographic"
+                | "alphabetic"
+                | "hanging"
+        ),
+        "baseline-shift" => {
+            matches!(lower.as_str(), "baseline" | "sub" | "super")
+                || is_valid_length_token(trimmed, false)
+        }
+        "display" => matches!(
+            lower.as_str(),
+            "none"
+                | "inline"
+                | "block"
+                | "contents"
+                | "flex"
+                | "inline-flex"
+                | "grid"
+                | "inline-grid"
+                | "table"
+                | "inline-table"
+                | "table-row-group"
+                | "table-header-group"
+                | "table-footer-group"
+                | "table-row"
+                | "table-cell"
+                | "table-column-group"
+                | "table-column"
+                | "table-caption"
+                | "list-item"
+                | "flow-root"
+        ),
+        "visibility" => matches!(lower.as_str(), "visible" | "hidden" | "collapse"),
+        "fill-rule" | "clip-rule" => matches!(lower.as_str(), "nonzero" | "evenodd"),
+        "letter-spacing" | "word-spacing" => {
+            lower == "normal" || is_valid_length_token(trimmed, false)
+        }
+        "text-decoration" => {
+            lower == "none"
+                || lower.split_whitespace().all(|part| {
+                    matches!(
+                        part,
+                        "underline" | "overline" | "line-through" | "blink" | "none"
+                    )
+                })
+        }
+        "paint-order" => {
+            lower == "normal"
+                || lower
+                    .split_whitespace()
+                    .all(|part| matches!(part, "fill" | "stroke" | "markers"))
+        }
+        "font" => !expanded_font_longhands(trimmed).is_empty(),
+        _ => true,
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1997,7 +2343,7 @@ fn type_position(dom: &Dom, node: usize) -> Option<(usize, usize, usize)> {
 fn match_pseudo(dom: &Dom, node: usize, pseudo: &Pseudo, scope: Option<usize>) -> bool {
     match pseudo {
         Pseudo::Scope => scope == Some(node),
-        Pseudo::Root => dom.is_root(node) || scope == Some(node),
+        Pseudo::Root => dom.is_root(node),
         Pseudo::FirstChild => dom.element_position(node).is_some_and(|(pos, _)| pos == 1),
         Pseudo::LastChild => dom
             .element_position(node)
@@ -2080,7 +2426,6 @@ fn theme_variables(theme: Theme) -> HashMap<String, String> {
 enum LookupResult {
     Value(String),
     Missing,
-    Cycle,
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -2089,9 +2434,155 @@ enum VarError {
     Cycle,
 }
 
+fn split_var_content(content: &[char]) -> (String, Option<String>) {
+    let mut split = None;
+    let mut paren_depth = 0usize;
+    let mut state = ScanState::Code;
+    let mut j = 0usize;
+    while j < content.len() {
+        let inner = content[j];
+        match state {
+            ScanState::Code => {
+                if inner == '\\' {
+                    j += 2;
+                    continue;
+                }
+                if inner == '"' {
+                    state = ScanState::Double;
+                    j += 1;
+                    continue;
+                }
+                if inner == '\'' {
+                    state = ScanState::Single;
+                    j += 1;
+                    continue;
+                }
+                if inner == '(' {
+                    paren_depth += 1;
+                } else if inner == ')' {
+                    paren_depth = paren_depth.saturating_sub(1);
+                } else if inner == ',' && paren_depth == 0 {
+                    split = Some(j);
+                    break;
+                }
+                j += 1;
+            }
+            ScanState::Single | ScanState::Double => {
+                let quote = if state == ScanState::Single {
+                    '\''
+                } else {
+                    '"'
+                };
+                if inner == '\\' {
+                    j += 2;
+                    continue;
+                }
+                if inner == quote || inner == '\n' {
+                    state = ScanState::Code;
+                }
+                j += 1;
+            }
+            ScanState::Url => j += 1,
+        }
+    }
+    let name_part = match split {
+        Some(comma) => &content[..comma],
+        None => content,
+    };
+    let name: String = name_part.iter().collect();
+    let fallback = split.map(|comma| content[comma + 1..].iter().collect::<String>());
+    (name.trim().to_owned(), fallback)
+}
+
+fn collect_var_references(input: &str, out: &mut Vec<String>) {
+    let chars: Vec<char> = input.chars().collect();
+    let mut i = 0usize;
+    while i < chars.len() {
+        let ch = chars[i];
+        if ch == '"' || ch == '\'' {
+            let quote = ch;
+            i += 1;
+            while i < chars.len() {
+                let inner = chars[i];
+                i += 1;
+                if inner == '\\' {
+                    if i < chars.len() {
+                        i += 1;
+                    }
+                } else if inner == quote || inner == '\n' {
+                    break;
+                }
+            }
+            continue;
+        }
+        if ch == '\\' && i + 1 < chars.len() {
+            i += 2;
+            continue;
+        }
+        let is_var = (ch == 'v' || ch == 'V')
+            && i + 3 < chars.len()
+            && chars[i + 1].eq_ignore_ascii_case(&'a')
+            && chars[i + 2].eq_ignore_ascii_case(&'r')
+            && chars[i + 3] == '(';
+        if is_var {
+            let open = i + 3;
+            if let Some(close) = find_matching_paren(&chars, open) {
+                let content = &chars[open + 1..close];
+                let (name, fallback) = split_var_content(content);
+                if name.starts_with("--") {
+                    out.push(name);
+                }
+                if let Some(fallback) = fallback {
+                    collect_var_references(&fallback, out);
+                }
+                i = close + 1;
+                continue;
+            }
+        }
+        i += 1;
+    }
+}
+
+fn find_cycle_members(new_raw: &HashMap<String, String>) -> HashSet<String> {
+    let mut edges: HashMap<String, Vec<String>> = HashMap::new();
+    for (name, raw) in new_raw {
+        let mut refs = Vec::new();
+        collect_var_references(raw, &mut refs);
+        let mut filtered: Vec<String> = refs
+            .into_iter()
+            .filter(|reference| new_raw.contains_key(reference))
+            .collect();
+        filtered.sort();
+        filtered.dedup();
+        edges.insert(name.clone(), filtered);
+    }
+    let mut invalid: HashSet<String> = HashSet::new();
+    for start in new_raw.keys() {
+        let mut seen: HashSet<String> = HashSet::new();
+        let mut stack: Vec<String> = edges.get(start).cloned().unwrap_or_default();
+        while let Some(current) = stack.pop() {
+            if &current == start {
+                invalid.insert(start.clone());
+                break;
+            }
+            if seen.insert(current.clone())
+                && let Some(next) = edges.get(&current)
+            {
+                for reference in next {
+                    if !seen.contains(reference) {
+                        stack.push(reference.clone());
+                    }
+                }
+            }
+        }
+    }
+    invalid
+}
+
 struct CustomResolver<'a> {
     new_raw: &'a HashMap<String, String>,
     parent: &'a HashMap<String, String>,
+    cycle_members: HashSet<String>,
     cache: HashMap<String, Option<String>>,
     visiting: Vec<String>,
 }
@@ -2104,14 +2595,18 @@ impl CustomResolver<'_> {
                 None => LookupResult::Missing,
             };
         }
+        if self.cycle_members.contains(name) {
+            return LookupResult::Missing;
+        }
         if let Some(cached) = self.cache.get(name) {
             return match cached {
                 Some(value) => LookupResult::Value(value.clone()),
                 None => LookupResult::Missing,
             };
         }
-        if self.visiting.iter().any(|entry| entry == name) || self.visiting.len() >= 64 {
-            return LookupResult::Cycle;
+        if self.visiting.len() >= 64 {
+            self.cache.insert(name.to_owned(), None);
+            return LookupResult::Missing;
         }
         let raw = self.new_raw.get(name).cloned().unwrap_or_default();
         let lower = raw.trim().to_ascii_lowercase();
@@ -2136,15 +2631,7 @@ impl CustomResolver<'_> {
                 self.cache.insert(name.to_owned(), Some(value.clone()));
                 LookupResult::Value(value)
             }
-            Err(VarError::Cycle) => {
-                self.cache.insert(name.to_owned(), None);
-                if self.visiting.is_empty() {
-                    LookupResult::Missing
-                } else {
-                    LookupResult::Cycle
-                }
-            }
-            Err(VarError::Missing) => {
+            Err(_) => {
                 self.cache.insert(name.to_owned(), None);
                 LookupResult::Missing
             }
@@ -2334,7 +2821,6 @@ fn substitute_vars_depth(
             }
             match lookup(name) {
                 LookupResult::Value(value) => out.push_str(&value),
-                LookupResult::Cycle => return Err(VarError::Cycle),
                 LookupResult::Missing => {
                     let Some(comma) = split else {
                         return Err(VarError::Missing);
@@ -2438,13 +2924,17 @@ fn collect_text(dom: &Dom, index: usize, out: &mut String) {
     }
 }
 
-fn compile_rules(style_texts: &[String], author_css: &str) -> (Vec<CompiledRule>, usize) {
+fn compile_rules(
+    style_texts: &[String],
+    author_css: &str,
+    theme: Theme,
+) -> (Vec<CompiledRule>, usize) {
     let mut raw_rules = Vec::new();
     let mut next_order = 1usize;
     for style in style_texts {
-        parse_rules_into(style, &mut raw_rules, &mut next_order);
+        parse_rules_into(style, &mut raw_rules, &mut next_order, theme);
     }
-    parse_rules_into(author_css, &mut raw_rules, &mut next_order);
+    parse_rules_into(author_css, &mut raw_rules, &mut next_order, theme);
 
     let mut compiled = Vec::new();
     for raw in raw_rules {
@@ -2478,36 +2968,160 @@ struct ComputedElement {
     remaining_style: Option<String>,
 }
 
+fn add_virtual_scope(dom: &mut Dom) -> Option<usize> {
+    let root = dom.root_element?;
+    let parent = dom.nodes[root].parent?;
+    let wrapper = dom.nodes.len();
+    let root_depth = dom.nodes[root].depth;
+    dom.nodes.push(DomNode {
+        kind: DomKind::Element,
+        tag: String::new(),
+        attrs: Vec::new(),
+        children: vec![root],
+        parent: Some(parent),
+        text: String::new(),
+        depth: root_depth.saturating_sub(1),
+        removed: false,
+    });
+    if let Some(slot) = dom.nodes[parent]
+        .children
+        .iter_mut()
+        .find(|child| **child == root)
+    {
+        *slot = wrapper;
+        dom.nodes[root].parent = Some(wrapper);
+        Some(wrapper)
+    } else {
+        dom.nodes.pop();
+        None
+    }
+}
+
+fn remove_virtual_scope(dom: &mut Dom, wrapper: usize, root: usize) {
+    let parent = dom.nodes[wrapper].parent;
+    dom.nodes[wrapper].removed = true;
+    if let Some(parent) = parent {
+        if let Some(slot) = dom.nodes[parent]
+            .children
+            .iter_mut()
+            .find(|child| **child == wrapper)
+        {
+            *slot = root;
+        }
+        dom.nodes[root].parent = Some(parent);
+    }
+}
+
+fn is_inherited_property(name: &str) -> bool {
+    matches!(
+        name,
+        "fill"
+            | "stroke"
+            | "stroke-width"
+            | "stroke-dasharray"
+            | "stroke-dashoffset"
+            | "stroke-linecap"
+            | "stroke-linejoin"
+            | "stroke-miterlimit"
+            | "fill-opacity"
+            | "stroke-opacity"
+            | "color"
+            | "font-size"
+            | "font-weight"
+            | "font-family"
+            | "font-style"
+            | "font-variant"
+            | "text-anchor"
+            | "dominant-baseline"
+            | "alignment-baseline"
+            | "baseline-shift"
+            | "letter-spacing"
+            | "word-spacing"
+            | "text-decoration"
+            | "fill-rule"
+            | "clip-rule"
+            | "visibility"
+            | "stop-color"
+            | "stop-opacity"
+            | "paint-order"
+    )
+}
+
+fn initial_value_for_property(name: &str) -> Option<&'static str> {
+    match name {
+        "fill" => Some("black"),
+        "stroke" => Some("none"),
+        "stroke-width" => Some("1"),
+        "stroke-dasharray" => Some("none"),
+        "stroke-dashoffset" => Some("0"),
+        "stroke-linecap" => Some("butt"),
+        "stroke-linejoin" => Some("miter"),
+        "stroke-miterlimit" => Some("4"),
+        "opacity" => Some("1"),
+        "fill-opacity" => Some("1"),
+        "stroke-opacity" => Some("1"),
+        "stop-opacity" => Some("1"),
+        "color" => Some("black"),
+        "font-size" => Some("16px"),
+        "font-weight" => Some("normal"),
+        "font-family" => Some("sans-serif"),
+        "font-style" => Some("normal"),
+        "font-variant" => Some("normal"),
+        "text-anchor" => Some("start"),
+        "dominant-baseline" => Some("auto"),
+        "alignment-baseline" => Some("auto"),
+        "baseline-shift" => Some("baseline"),
+        "letter-spacing" => Some("normal"),
+        "word-spacing" => Some("normal"),
+        "text-decoration" => Some("none"),
+        "display" => Some("inline"),
+        "visibility" => Some("visible"),
+        "rx" => Some("0"),
+        "ry" => Some("0"),
+        "stop-color" => Some("black"),
+        "fill-rule" => Some("nonzero"),
+        "clip-rule" => Some("nonzero"),
+        "paint-order" => Some("normal"),
+        _ => None,
+    }
+}
+
 fn inline(svg: &str, theme: Theme, author_css: &str) -> Result<String, ExportError> {
     let mut dom = parse_dom(svg).map_err(ExportError::SvgParse)?;
     let style_texts = collect_style_texts(&mut dom);
-    let (rules, mut next_inline_order) = compile_rules(&style_texts, author_css);
-    let scope = dom.root_element;
+    let root_index = dom.root_element;
+    let wrapper = add_virtual_scope(&mut dom);
+    let original_len = wrapper.unwrap_or(dom.nodes.len());
+    let (rules, mut next_inline_order) = compile_rules(&style_texts, author_css, theme);
+    let scope = wrapper.or(root_index);
     let theme_base = theme_variables(theme);
 
     let mut computed_maps: Vec<HashMap<String, String>> = vec![HashMap::new(); dom.nodes.len()];
     let mut computed: Vec<Option<ComputedElement>> = vec![None; dom.nodes.len()];
 
-    for index in 0..dom.nodes.len() {
+    let mut order: Vec<usize> = Vec::with_capacity(dom.nodes.len());
+    if let Some(wrapper) = wrapper {
+        order.push(wrapper);
+    }
+    order.extend(0..original_len);
+
+    for index in order {
         if !dom.nodes[index].is_element()
             || dom.nodes[index].removed
             || dom.nodes[index].local_tag().eq_ignore_ascii_case("style")
         {
             continue;
         }
-        let is_root = dom.is_root(index);
-        let parent_map = if is_root {
-            theme_base.clone()
-        } else {
-            dom.element_parent(index)
-                .map(|parent| computed_maps[parent].clone())
-                .unwrap_or_else(|| theme_base.clone())
-        };
+        let parent_map = dom
+            .element_parent(index)
+            .map(|parent| computed_maps[parent].clone())
+            .unwrap_or_else(|| theme_base.clone());
 
         let inline_decls = dom.nodes[index]
             .attr("style")
             .map(|style| {
-                let chars: Vec<char> = style.chars().collect();
+                let sanitized = sanitize_css(style);
+                let chars: Vec<char> = sanitized.chars().collect();
                 parse_declarations(&chars, &mut next_inline_order)
             })
             .unwrap_or_default();
@@ -2575,6 +3189,34 @@ fn inline(svg: &str, theme: Theme, author_css: &str) -> Result<String, ExportErr
             }
         }
 
+        // Normal inherited properties from the virtual diagram wrapper
+        // (`:scope { fill: ... }`) flow into the SVG root unless the root has
+        // its own specified value. Custom properties already flow through the
+        // parent custom-property map above.
+        if Some(index) == root_index
+            && let Some(wrapper) = wrapper
+            && let Some(Some(wrapper_element)) = computed.get(wrapper)
+        {
+            for prop in PRESENTATION_PROPS {
+                if !winners.contains_key(*prop)
+                    && is_inherited_property(prop)
+                    && let Some(value) = wrapper_element.props.get(*prop)
+                {
+                    consider_candidate(
+                        &mut winners,
+                        (*prop).to_owned(),
+                        Candidate {
+                            value: value.clone(),
+                            important: false,
+                            inline: false,
+                            spec: Specificity::default(),
+                            order: 0,
+                        },
+                    );
+                }
+            }
+        }
+
         let mut new_raw: HashMap<String, String> = HashMap::new();
         for (name, candidate) in &winners {
             if name.starts_with("--") {
@@ -2585,6 +3227,7 @@ fn inline(svg: &str, theme: Theme, author_css: &str) -> Result<String, ExportErr
         let mut resolver = CustomResolver {
             new_raw: &new_raw,
             parent: &parent_map,
+            cycle_members: find_cycle_members(&new_raw),
             cache: HashMap::new(),
             visiting: Vec::new(),
         };
@@ -2596,7 +3239,7 @@ fn inline(svg: &str, theme: Theme, author_css: &str) -> Result<String, ExportErr
                 LookupResult::Value(value) => {
                     custom_map.insert(key.clone(), value);
                 }
-                LookupResult::Missing | LookupResult::Cycle => {
+                LookupResult::Missing => {
                     custom_map.remove(key);
                 }
             }
@@ -2633,8 +3276,27 @@ fn inline(svg: &str, theme: Theme, author_css: &str) -> Result<String, ExportErr
                 substitute_vars(&candidate.value, &mut |variable| resolver.resolve(variable))
             {
                 let resolved = resolved.trim();
-                if !resolved.is_empty() {
-                    props.insert(name.clone(), resolved.to_owned());
+                if resolved.is_empty() {
+                    continue;
+                }
+                let lower = resolved.to_ascii_lowercase();
+                match lower.as_str() {
+                    "inherit" => {
+                        if !is_inherited_property(name) {
+                            props.insert(name.clone(), "inherit".to_owned());
+                        }
+                    }
+                    "unset" | "revert" | "revert-layer" => {}
+                    "initial" => {
+                        if let Some(initial) = initial_value_for_property(name) {
+                            props.insert(name.clone(), initial.to_owned());
+                        }
+                    }
+                    _ => {
+                        if is_valid_property_value(name, resolved) {
+                            props.insert(name.clone(), resolved.to_owned());
+                        }
+                    }
                 }
             }
         }
@@ -2691,29 +3353,76 @@ fn inline(svg: &str, theme: Theme, author_css: &str) -> Result<String, ExportErr
         }
     }
 
+    if let (Some(wrapper), Some(root)) = (wrapper, root_index) {
+        remove_virtual_scope(&mut dom, wrapper, root);
+    }
     Ok(serialize_dom(&dom))
+}
+
+#[inline]
+fn advance_escape(i: &mut usize, len: usize) {
+    *i = (*i + 2).min(len);
+}
+
+// Helper used by font shorthand tokenization and size classification.
+fn is_font_shorthand_size(token: &str) -> bool {
+    let base = token.split('/').next().unwrap_or(token).trim();
+    let lower = base.to_ascii_lowercase();
+    if matches!(
+        lower.as_str(),
+        "xx-small"
+            | "x-small"
+            | "small"
+            | "medium"
+            | "large"
+            | "x-large"
+            | "xx-large"
+            | "xxx-large"
+            | "smaller"
+            | "larger"
+    ) || lower.starts_with("calc(")
+        || lower.starts_with("min(")
+        || lower.starts_with("max(")
+        || lower.starts_with("clamp(")
+    {
+        return true;
+    }
+    if lower == "0" {
+        return true;
+    }
+    const UNITS: &[&str] = &[
+        "px", "em", "rem", "ex", "ch", "vw", "vh", "vmin", "vmax", "cm", "mm", "in", "pt", "pc",
+        "q", "%",
+    ];
+    UNITS.iter().any(|unit| {
+        lower
+            .strip_suffix(unit)
+            .and_then(|number| number.parse::<f64>().ok())
+            .is_some_and(|number| number.is_finite())
+    })
 }
 
 /// Expand the `font` shorthand into the longhands usvg understands.
 fn expanded_font_longhands(value: &str) -> Vec<(&'static str, String)> {
     let mut tokens = Vec::new();
     let chars: Vec<char> = value.chars().collect();
+    let len = chars.len();
     let mut i = 0usize;
-    while i < chars.len() {
-        while i < chars.len() && is_css_whitespace(chars[i]) {
+    while i < len {
+        while i < len && is_css_whitespace(chars[i]) {
             i += 1;
         }
-        if i >= chars.len() {
+        if i >= len {
             break;
         }
         let start = i;
         let mut state = ScanState::Code;
-        while i < chars.len() {
+        while i < len {
             let ch = chars[i];
             match state {
                 ScanState::Code => {
                     if ch == '\\' {
-                        i += 2;
+                        advance_escape(&mut i, len);
                         continue;
                     }
                     if ch == '"' {
@@ -2738,7 +3447,7 @@ fn expanded_font_longhands(value: &str) -> Vec<(&'static str, String)> {
                         '"'
                     };
                     if ch == '\\' {
-                        i += 2;
+                        advance_escape(&mut i, len);
                         continue;
                     }
                     if ch == quote || ch == '\n' {
@@ -2749,7 +3458,8 @@ fn expanded_font_longhands(value: &str) -> Vec<(&'static str, String)> {
                 ScanState::Url => i += 1,
             }
         }
-        let token: String = chars[start..i].iter().collect();
+        let end = i.min(len);
+        let token: String = chars[start..end].iter().collect();
         if !token.is_empty() {
             tokens.push(token);
         }
@@ -2758,29 +3468,10 @@ fn expanded_font_longhands(value: &str) -> Vec<(&'static str, String)> {
         return Vec::new();
     }
 
-    let size_like = |token: &str| -> bool {
-        let base = token.split('/').next().unwrap_or(token);
-        let lower = base.to_ascii_lowercase();
-        base.chars()
-            .next()
-            .is_some_and(|ch| ch.is_ascii_digit() || ch == '.')
-            || matches!(
-                lower.as_str(),
-                "xx-small"
-                    | "x-small"
-                    | "small"
-                    | "medium"
-                    | "large"
-                    | "x-large"
-                    | "xx-large"
-                    | "xxx-large"
-                    | "smaller"
-                    | "larger"
-            )
-            || lower.starts_with("calc(")
-            || lower.starts_with("clamp(")
-    };
-    let Some(size_index) = tokens.iter().position(|token| size_like(token)) else {
+    let Some(size_index) = tokens
+        .iter()
+        .position(|token| is_font_shorthand_size(token))
+    else {
         return Vec::new();
     };
 
@@ -2905,29 +3596,142 @@ fn parse_viewbox(value: &str) -> Option<(f64, f64, f64, f64)> {
     }
 }
 
-fn hidden_in_tree(dom: &Dom, index: usize) -> bool {
-    let mut current = Some(index);
-    while let Some(node_index) = current {
-        let node = &dom.nodes[node_index];
-        if node.is_element() {
-            if node
-                .attr("display")
-                .is_some_and(|value| value.trim().eq_ignore_ascii_case("none"))
-            {
-                return true;
-            }
-            if node.attr("visibility").is_some_and(|value| {
-                matches!(
-                    value.trim().to_ascii_lowercase().as_str(),
-                    "hidden" | "collapse"
-                )
-            }) {
-                return true;
-            }
+fn is_metadata_or_resource_tag(tag: &str) -> bool {
+    matches!(
+        tag,
+        "defs"
+            | "title"
+            | "desc"
+            | "metadata"
+            | "style"
+            | "symbol"
+            | "clippath"
+            | "mask"
+            | "pattern"
+            | "marker"
+            | "lineargradient"
+            | "radialgradient"
+            | "filter"
+    )
+}
+
+fn is_svg_shape_tag(tag: &str) -> bool {
+    matches!(
+        tag,
+        "rect"
+            | "path"
+            | "circle"
+            | "ellipse"
+            | "line"
+            | "polyline"
+            | "polygon"
+            | "text"
+            | "image"
+            | "use"
+    )
+}
+
+fn compute_display_visibility(dom: &Dom) -> (Vec<bool>, Vec<bool>) {
+    let len = dom.nodes.len();
+    let mut display_none = vec![false; len];
+    let mut visible = vec![true; len];
+    for index in 0..len {
+        let node = &dom.nodes[index];
+        let parent_display_none = node
+            .parent
+            .is_some_and(|parent| display_none.get(parent).copied().unwrap_or(false));
+        if !node.is_element() {
+            display_none[index] = parent_display_none;
+            visible[index] = node
+                .parent
+                .and_then(|parent| visible.get(parent).copied())
+                .unwrap_or(true);
+            continue;
         }
-        current = node.parent;
+        let self_display_none = node
+            .attr("display")
+            .is_some_and(|value| value.trim().eq_ignore_ascii_case("none"));
+        display_none[index] = parent_display_none || self_display_none;
+        let inherited_visibility = node
+            .parent
+            .and_then(|parent| visible.get(parent).copied())
+            .unwrap_or(true);
+        visible[index] = match node
+            .attr("visibility")
+            .map(|value| value.trim().to_ascii_lowercase())
+            .as_deref()
+        {
+            Some("hidden" | "collapse") => false,
+            Some("visible") => true,
+            _ => inherited_visibility,
+        };
     }
-    false
+    (display_none, visible)
+}
+
+/// Remove hidden shape leaves (and hidden subtrees with no visible geometry)
+/// from the extraction DOM so they cannot enlarge an ancestor semantic group's
+/// usvg bounding box. Containers with an explicitly visible descendant stay.
+fn prune_hidden_node(
+    dom: &mut Dom,
+    index: usize,
+    display_none: &[bool],
+    visible: &[bool],
+) -> (bool, bool) {
+    let node = &dom.nodes[index];
+    if !node.is_element() {
+        return (true, false);
+    }
+    let tag = node.local_tag().to_ascii_lowercase();
+    if is_metadata_or_resource_tag(&tag) {
+        return (true, false);
+    }
+    if display_none[index] {
+        return (false, false);
+    }
+    let children = dom.nodes[index].children.clone();
+    let mut kept_children = Vec::with_capacity(children.len());
+    let mut has_visible_child = false;
+    for child in children {
+        let (keep, has_geometry) = prune_hidden_node(dom, child, display_none, visible);
+        if keep {
+            kept_children.push(child);
+            has_visible_child |= has_geometry;
+        }
+    }
+    dom.nodes[index].children = kept_children;
+    if !visible[index] {
+        if has_visible_child && !is_svg_shape_tag(&tag) {
+            (true, true)
+        } else {
+            (false, false)
+        }
+    } else if is_svg_shape_tag(&tag) {
+        (true, true)
+    } else {
+        (true, has_visible_child)
+    }
+}
+
+fn wrap_root_contents(dom: &mut Dom, root: usize, wrapper_id: &str) -> Option<usize> {
+    let wrapper = dom.nodes.len();
+    let children = std::mem::take(&mut dom.nodes[root].children);
+    let root_depth = dom.nodes[root].depth;
+    dom.nodes.push(DomNode {
+        kind: DomKind::Element,
+        tag: "g".to_owned(),
+        attrs: vec![("id".to_owned(), wrapper_id.to_owned())],
+        children: children.clone(),
+        parent: Some(root),
+        text: String::new(),
+        depth: root_depth + 1,
+        removed: false,
+    });
+    for child in children {
+        dom.nodes[child].parent = Some(wrapper);
+    }
+    dom.nodes[root].children = vec![wrapper];
+    Some(wrapper)
 }
 
 fn wrap_dom_node(dom: &mut Dom, index: usize, wrapper_id: &str) -> Option<usize> {
@@ -2971,12 +3775,21 @@ fn extract_parts(inlined_svg: &str) -> Result<Vec<MermaidPart>, String> {
         }
     }
 
+    let (display_none, visible) = compute_display_visibility(&dom);
+    if let Some(root) = dom.root_element {
+        let _ = prune_hidden_node(&mut dom, root, &display_none, &visible);
+    }
+
     // Edge labels live in sibling `g.pele-edge-label` groups keyed by the same
     // `data-id`, outside the edge's own geometry.
     let mut edge_labels: HashMap<String, String> = HashMap::new();
     for index in 0..initial_len {
         let node = &dom.nodes[index];
-        if !node.is_element() || !node.has_class("pele-edge-label") {
+        if !node.is_element()
+            || !node.has_class("pele-edge-label")
+            || display_none[index]
+            || !visible[index]
+        {
             continue;
         }
         let id = node
@@ -3016,15 +3829,16 @@ fn extract_parts(inlined_svg: &str) -> Result<Vec<MermaidPart>, String> {
     let mut meta_by_usvg_id: HashMap<String, PartMeta> = HashMap::new();
 
     for index in 0..initial_len {
-        if !dom.nodes[index].is_element() || dom.nodes[index].removed {
+        if !dom.nodes[index].is_element()
+            || dom.nodes[index].removed
+            || display_none[index]
+            || !visible[index]
+        {
             continue;
         }
         let Some(kind) = semantic_kind(&dom.nodes[index]) else {
             continue;
         };
-        if hidden_in_tree(&dom, index) {
-            continue;
-        }
         let id = dom.nodes[index]
             .attr("data-id")
             .filter(|value| !value.is_empty())
@@ -3037,7 +3851,12 @@ fn extract_parts(inlined_svg: &str) -> Result<Vec<MermaidPart>, String> {
         let Some(id) = id else {
             continue;
         };
-        let label = edge_labels.get(&id).cloned().or_else(|| {
+        let edge_label = if kind == MermaidPartKind::Edge {
+            edge_labels.get(&id).cloned()
+        } else {
+            None
+        };
+        let label = edge_label.or_else(|| {
             dom.nodes[index]
                 .attr("data-label")
                 .filter(|value| !value.is_empty())
@@ -3056,35 +3875,28 @@ fn extract_parts(inlined_svg: &str) -> Result<Vec<MermaidPart>, String> {
 
         // Wrap the semantic element in a unique `<g>` so usvg always preserves
         // an id for correlation without replacing an existing id that may be
-        // referenced by `url(#...)` or `<use>`.
-        let usvg_id = if dom.is_root(index) {
-            if let Some(existing) = dom.nodes[index]
-                .attr("id")
-                .filter(|value| !value.is_empty() && !used_ids.contains(*value))
-            {
-                existing.to_owned()
-            } else {
-                loop {
-                    let candidate = format!("__solidraw_part_{counter}");
-                    counter += 1;
-                    if !id_counts.contains_key(&candidate) && !used_ids.contains(&candidate) {
-                        dom.nodes[index].set_attr("id", candidate.clone());
-                        break candidate;
-                    }
-                }
-            }
-        } else {
-            loop {
-                let candidate = format!("__solidraw_part_{counter}");
-                counter += 1;
-                if !id_counts.contains_key(&candidate) && !used_ids.contains(&candidate) {
-                    if wrap_dom_node(&mut dom, index, &candidate).is_some() {
-                        break candidate;
-                    }
+        // referenced by `url(#...)` or `<use>`. The SVG root itself cannot be
+        // wrapped, so wrap its contents instead (usvg ignores an id on `<svg>`).
+        let usvg_id = loop {
+            let candidate = format!("__solidraw_part_{counter}");
+            counter += 1;
+            if !id_counts.contains_key(&candidate) && !used_ids.contains(&candidate) {
+                let wrapped = if dom.is_root(index) {
+                    wrap_root_contents(&mut dom, index, &candidate).is_some()
+                } else {
+                    wrap_dom_node(&mut dom, index, &candidate).is_some()
+                };
+                if wrapped {
                     break candidate;
                 }
             }
+            if counter > initial_len + 1024 {
+                break String::new();
+            }
         };
+        if usvg_id.is_empty() {
+            continue;
+        }
         used_ids.insert(usvg_id.clone());
         meta_by_usvg_id.insert(
             usvg_id,

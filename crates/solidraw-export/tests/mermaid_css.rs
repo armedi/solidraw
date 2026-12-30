@@ -751,3 +751,432 @@ fn extract_parts_preserves_referenced_ids_and_is_safe_on_bad_input() {
     );
     assert!(extract_mermaid_parts("not svg at all <").is_empty());
 }
+
+#[test]
+fn invalid_values_and_css_wide_keywords_follow_css_semantics() {
+    let svg = r##"
+        <svg xmlns="http://www.w3.org/2000/svg" width="20" height="10">
+          <style>
+            .unset { fill: unset; }
+            .fallback { fill: #123456; fill: bogus; }
+            .var-bogus { --bad: bogus; fill: var(--bad); }
+            .initial { fill: initial; }
+          </style>
+          <g fill="#ff0000">
+            <rect id="unset" class="unset" x="0" y="0" width="5" height="10"/>
+            <rect id="fallback" class="fallback" x="5" y="0" width="5" height="10"/>
+            <rect id="var-bogus" class="var-bogus" x="10" y="0" width="5" height="10"/>
+            <rect id="initial" class="initial" x="15" y="0" width="5" height="10"/>
+          </g>
+        </svg>
+    "##;
+    let out = inline_mermaid_svg(svg, Theme::Light, "").expect("inline");
+    assert_clean_output(&out);
+    assert_eq!(element_by_id(&out, "unset", "fill"), None);
+    assert_eq!(
+        element_by_id(&out, "fallback", "fill").as_deref(),
+        Some("#123456")
+    );
+    assert_eq!(element_by_id(&out, "var-bogus", "fill"), None);
+    assert_eq!(
+        element_by_id(&out, "initial", "fill").as_deref(),
+        Some("black")
+    );
+    let pixmap = rasterize(&out);
+    assert_eq!(pixel(&pixmap, 2, 5), (255, 0, 0, 255));
+    assert_eq!(pixel(&pixmap, 7, 5), (0x12, 0x34, 0x56, 255));
+    assert_eq!(pixel(&pixmap, 12, 5), (255, 0, 0, 255));
+    assert_eq!(pixel(&pixmap, 17, 5), (0, 0, 0, 255));
+}
+
+#[test]
+fn unicode_css_and_trailing_font_escapes_never_panic() {
+    let svg = svg_doc(r##"<rect id="target" width="10" height="10"/>"##);
+    let css = "rect { font-family: '日本語'; fill: #123456; }";
+    let out = inline_mermaid_svg(&svg, Theme::Light, css).expect("unicode css");
+    assert_clean_output(&out);
+    assert_eq!(
+        element_by_id(&out, "target", "font-family").as_deref(),
+        Some("'日本語'")
+    );
+    assert_eq!(
+        element_by_id(&out, "target", "fill").as_deref(),
+        Some("#123456")
+    );
+
+    let trailing = "rect { font:12px x\\ }";
+    let _ = inline_mermaid_svg(&svg, Theme::Light, trailing).expect("trailing escape css");
+    let inline_style_svg =
+        svg_doc(r##"<rect id="target" width="10" height="10" style="font:12px x\"/>"##);
+    let _ = inline_mermaid_svg(&inline_style_svg, Theme::Light, "").expect("trailing escape style");
+
+    let tricky = "rect { font-family: '日本語'; font:12px x\\ }";
+    let mut prefix = String::new();
+    for ch in tricky.chars() {
+        prefix.push(ch);
+        let _ = inline_mermaid_svg(&svg, Theme::Light, &prefix);
+    }
+}
+
+#[test]
+fn custom_property_cycles_are_deterministic_and_cover_unused_fallbacks() {
+    let svg = svg_doc(
+        r##"
+        <g style="--a:var(--a); --b:var(--a, red); --c: var(--missing, var(--a)); --x: var(--nope, var(--y)); --y: var(--x)">
+          <rect id="target" width="10" height="10"
+            style="fill: var(--b, blue); stroke: var(--c, green); color: var(--x, #112233)"/>
+        </g>
+        "##,
+    );
+    for _ in 0..100 {
+        let out = inline_mermaid_svg(&svg, Theme::Light, "").expect("inline");
+        assert_clean_output(&out);
+        assert_eq!(
+            element_by_id(&out, "target", "fill").as_deref(),
+            Some("red")
+        );
+        assert_eq!(
+            element_by_id(&out, "target", "stroke").as_deref(),
+            Some("green")
+        );
+        assert_eq!(
+            element_by_id(&out, "target", "color").as_deref(),
+            Some("#112233")
+        );
+    }
+}
+
+#[test]
+fn inline_style_comments_are_sanitized_before_and_after_important() {
+    let svg = r##"
+        <svg xmlns="http://www.w3.org/2000/svg" width="10" height="10">
+          <rect id="normal" width="10" height="10" style="/* a */fill:red"/>
+        </svg>
+    "##;
+    let css = "rect { fill: #0000ff !important; }";
+    let out = inline_mermaid_svg(svg, Theme::Light, css).expect("inline");
+    assert_clean_output(&out);
+    assert_eq!(
+        element_by_id(&out, "normal", "fill").as_deref(),
+        Some("#0000ff")
+    );
+    assert!(
+        !out.contains("style="),
+        "supported inline style must be consumed: {out}"
+    );
+    assert_eq!(pixel(&rasterize(&out), 5, 5), (0, 0, 255, 255));
+
+    let important_svg = r##"
+        <svg xmlns="http://www.w3.org/2000/svg" width="10" height="10">
+          <rect id="important" width="10" height="10" style="fill:#ff0000/* comment */ !important"/>
+        </svg>
+    "##;
+    let out = inline_mermaid_svg(important_svg, Theme::Light, css).expect("inline");
+    assert_clean_output(&out);
+    assert_eq!(
+        element_by_id(&out, "important", "fill").as_deref(),
+        Some("#ff0000")
+    );
+    assert_eq!(pixel(&rasterize(&out), 5, 5), (255, 0, 0, 255));
+}
+
+#[test]
+fn scope_wrapper_and_pele_root_are_distinct() {
+    let svg = svg_doc(
+        r##"
+        <g class="pele-node" data-id="n">
+          <rect id="custom-conflict" width="10" height="10"/>
+          <rect id="scope-child" width="10" height="10"/>
+        </g>
+        "##,
+    );
+    let css = r##"
+        .pele { --x: red; }
+        :scope { --x: blue; }
+        #custom-conflict { fill: var(--x); }
+        :scope > .pele rect#scope-child { fill: #00aa00; }
+        :root { stroke: #123456; }
+    "##;
+    let out = inline_mermaid_svg(&svg, Theme::Light, css).expect("inline");
+    assert_clean_output(&out);
+    assert_eq!(
+        element_by_id(&out, "custom-conflict", "fill").as_deref(),
+        Some("red")
+    );
+    assert_eq!(
+        element_by_id(&out, "scope-child", "fill").as_deref(),
+        Some("#00aa00")
+    );
+    let doc = roxmltree::Document::parse(&out).expect("valid output");
+    assert_eq!(doc.root_element().attribute("stroke"), Some("#123456"));
+
+    let normal_svg = svg_doc(r##"<rect id="inherits-wrapper" width="10" height="10"/>"##);
+    let out =
+        inline_mermaid_svg(&normal_svg, Theme::Light, ":scope { fill: #abcdef; }").expect("inline");
+    let doc = roxmltree::Document::parse(&out).expect("valid output");
+    assert_eq!(
+        doc.root_element().attribute("fill"),
+        Some("#abcdef"),
+        "wrapper fill should flow into the SVG root"
+    );
+    assert_eq!(pixel(&rasterize(&out), 5, 5), (0xab, 0xcd, 0xef, 255));
+}
+
+#[test]
+fn conditional_groups_evaluate_theme_media_and_skip_unknown_supports() {
+    let svg = svg_doc(r##"<rect id="target" width="10" height="10"/>"##);
+    let css = r##"
+        #target { fill: #111111; }
+        @media (prefers-color-scheme: dark) { #target { fill: #eeeeee; } }
+        @media screen { #target { stroke: #222222; } }
+        @media (min-width: 1px) { #target { fill: #ff00ff; } }
+        @media (prefers-color-scheme: dark) and (min-width: 1px) { #target { fill: #00ff00; } }
+        @supports (display: grid) { #target { fill: #00ff00; } }
+        @scope (.foo) { #target { fill: #0000ff; } }
+        @container (min-width: 1px) { #target { fill: #00ffff; } }
+    "##;
+    let light = inline_mermaid_svg(&svg, Theme::Light, css).expect("light");
+    assert_eq!(
+        element_by_id(&light, "target", "fill").as_deref(),
+        Some("#111111")
+    );
+    assert_eq!(
+        element_by_id(&light, "target", "stroke").as_deref(),
+        Some("#222222")
+    );
+    let dark = inline_mermaid_svg(&svg, Theme::Dark, css).expect("dark");
+    assert_eq!(
+        element_by_id(&dark, "target", "fill").as_deref(),
+        Some("#eeeeee")
+    );
+    assert_eq!(
+        element_by_id(&dark, "target", "stroke").as_deref(),
+        Some("#222222")
+    );
+}
+
+#[test]
+fn numeric_font_weight_is_not_confused_with_font_size() {
+    let svg = svg_doc(
+        r##"
+        <text id="target">x</text>
+        <text id="second">y</text>
+        "##,
+    );
+    let css = r##"
+        #target { font: 700 16px sans-serif; }
+        #second { font: italic 300 14px 'Liberation Sans', sans-serif; }
+    "##;
+    let out = inline_mermaid_svg(&svg, Theme::Light, css).expect("inline");
+    assert_clean_output(&out);
+    assert_eq!(
+        element_by_id(&out, "target", "font-size").as_deref(),
+        Some("16px")
+    );
+    assert_eq!(
+        element_by_id(&out, "target", "font-weight").as_deref(),
+        Some("700")
+    );
+    assert_eq!(
+        element_by_id(&out, "target", "font-family").as_deref(),
+        Some("sans-serif")
+    );
+    assert_eq!(
+        element_by_id(&out, "second", "font-size").as_deref(),
+        Some("14px")
+    );
+    assert_eq!(
+        element_by_id(&out, "second", "font-weight").as_deref(),
+        Some("300")
+    );
+    assert_eq!(
+        element_by_id(&out, "second", "font-style").as_deref(),
+        Some("italic")
+    );
+}
+
+#[test]
+fn visibility_overrides_are_independent_and_hidden_descendants_do_not_expand_bounds() {
+    let svg = r##"
+        <svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
+          <g visibility="hidden">
+            <rect class="pele-node" data-id="visible-child" x="10" y="10" width="20" height="20" visibility="visible"/>
+          </g>
+          <g class="pele-node" data-id="parent-visible">
+            <rect x="0" y="0" width="10" height="10"/>
+            <rect x="50" y="50" width="40" height="40" visibility="hidden"/>
+          </g>
+          <rect class="pele-node" data-id="hidden-node" x="0" y="0" width="5" height="5" visibility="hidden"/>
+        </svg>
+    "##;
+    let parts = extract_mermaid_parts(svg);
+    assert_eq!(parts.len(), 2);
+    let visible_child = parts
+        .iter()
+        .find(|p| p.id == "visible-child")
+        .expect("visible child");
+    assert_eq!(
+        (
+            visible_child.rect.x,
+            visible_child.rect.y,
+            visible_child.rect.w,
+            visible_child.rect.h
+        ),
+        (10.0, 10.0, 20.0, 20.0)
+    );
+    let parent = parts
+        .iter()
+        .find(|p| p.id == "parent-visible")
+        .expect("parent");
+    assert_eq!(
+        (parent.rect.x, parent.rect.y, parent.rect.w, parent.rect.h),
+        (0.0, 0.0, 10.0, 10.0)
+    );
+    assert!(parts.iter().all(|p| p.id != "hidden-node"));
+}
+
+#[test]
+fn edge_labels_only_label_edges_and_semantic_svg_roots_are_indexed() {
+    let svg = r##"
+        <svg xmlns="http://www.w3.org/2000/svg" width="100" height="60">
+          <g class="pele-node" data-id="aa" data-label="node"><rect x="0" y="0" width="10" height="10"/></g>
+          <g class="pele-edge-label" data-id="aa"><text x="0" y="20">edge</text></g>
+          <g class="pele-edge" data-id="aa"><path d="M20,20 L40,20"/></g>
+        </svg>
+    "##;
+    let parts = extract_mermaid_parts(svg);
+    let node = parts
+        .iter()
+        .find(|p| p.kind == MermaidPartKind::Node && p.id == "aa")
+        .expect("node");
+    assert_eq!(node.label.as_deref(), Some("node"));
+    let edge = parts
+        .iter()
+        .find(|p| p.kind == MermaidPartKind::Edge && p.id == "aa")
+        .expect("edge");
+    assert_eq!(edge.label.as_deref(), Some("edge"));
+
+    let root_semantic = r##"
+        <svg xmlns="http://www.w3.org/2000/svg" class="pele-node" data-id="root" width="40" height="40">
+          <rect x="5" y="6" width="20" height="10"/>
+        </svg>
+    "##;
+    let parts = extract_mermaid_parts(root_semantic);
+    assert_eq!(parts.len(), 1);
+    assert_eq!(parts[0].id, "root");
+    assert_eq!(parts[0].kind, MermaidPartKind::Node);
+    assert_eq!(
+        (
+            parts[0].rect.x,
+            parts[0].rect.y,
+            parts[0].rect.w,
+            parts[0].rect.h
+        ),
+        (5.0, 6.0, 20.0, 10.0)
+    );
+}
+
+#[test]
+fn selector_combinators_attribute_existence_universal_and_equal_specificity_order() {
+    let svg = svg_doc(
+        r##"
+        <rect id="plus-a" class="plus" width="1" height="1"/>
+        <rect id="plus-b" class="plus-target" width="1" height="1"/>
+        <rect id="tilde-a" class="tilde" width="1" height="1"/>
+        <rect id="tilde-middle" width="1" height="1"/>
+        <rect id="tilde-b" class="tilde-target" width="1" height="1"/>
+        <rect id="present" data-present="true" width="1" height="1"/>
+        <g class="row">
+          <rect id="not-excluded" width="1" height="1"/>
+          <rect id="excluded" class="excluded" width="1" height="1"/>
+        </g>
+        <rect id="order" class="order" width="1" height="1"/>
+        "##,
+    );
+    let css = r##"
+        * { stroke-width: 2; }
+        .plus + .plus-target { fill: #111111; }
+        .tilde ~ .tilde-target { stroke: #222222; }
+        [data-present] { opacity: 0.4; }
+        .row > rect:not(.excluded) { stroke-linecap: round; }
+        .order { fill: #333333; }
+        .order { fill: #444444; }
+    "##;
+    let out = inline_mermaid_svg(&svg, Theme::Light, css).expect("inline");
+    assert_clean_output(&out);
+    assert_eq!(
+        element_by_id(&out, "plus-a", "stroke-width").as_deref(),
+        Some("2")
+    );
+    assert_eq!(
+        element_by_id(&out, "plus-b", "fill").as_deref(),
+        Some("#111111")
+    );
+    assert_eq!(
+        element_by_id(&out, "tilde-b", "stroke").as_deref(),
+        Some("#222222")
+    );
+    assert_eq!(
+        element_by_id(&out, "present", "opacity").as_deref(),
+        Some("0.4")
+    );
+    assert_eq!(
+        element_by_id(&out, "not-excluded", "stroke-linecap").as_deref(),
+        Some("round")
+    );
+    assert_eq!(element_by_id(&out, "excluded", "stroke-linecap"), None);
+    assert_eq!(
+        element_by_id(&out, "order", "fill").as_deref(),
+        Some("#444444")
+    );
+}
+
+#[test]
+fn all_required_presentation_attributes_are_baked() {
+    let svg = svg_doc(
+        r##"
+        <style>
+          #styled {
+            fill: #111111; stroke: #222222; stroke-width: 2; stroke-dasharray: 4 2;
+            stroke-dashoffset: 1px; stroke-linecap: round; stroke-linejoin: bevel;
+            opacity: 0.9; fill-opacity: 0.8; stroke-opacity: 0.7; color: #123456;
+            font-size: 14px; font-weight: bold; font-family: var(--pele-font);
+            font-style: italic; text-anchor: middle; display: inline;
+            visibility: visible; rx: 3px; ry: 4px;
+          }
+        </style>
+        <rect id="styled" width="10" height="10"/>
+        "##,
+    );
+    let out = inline_mermaid_svg(&svg, Theme::Light, "").expect("inline");
+    assert_clean_output(&out);
+    let expected = [
+        ("fill", "#111111"),
+        ("stroke", "#222222"),
+        ("stroke-width", "2"),
+        ("stroke-dasharray", "4 2"),
+        ("stroke-dashoffset", "1px"),
+        ("stroke-linecap", "round"),
+        ("stroke-linejoin", "bevel"),
+        ("opacity", "0.9"),
+        ("fill-opacity", "0.8"),
+        ("stroke-opacity", "0.7"),
+        ("color", "#123456"),
+        ("font-size", "14px"),
+        ("font-weight", "bold"),
+        ("font-family", "Liberation Sans"),
+        ("font-style", "italic"),
+        ("text-anchor", "middle"),
+        ("display", "inline"),
+        ("visibility", "visible"),
+        ("rx", "3px"),
+        ("ry", "4px"),
+    ];
+    for (attr, value) in expected {
+        assert_eq!(
+            element_by_id(&out, "styled", attr).as_deref(),
+            Some(value),
+            "attribute {attr}"
+        );
+    }
+}
