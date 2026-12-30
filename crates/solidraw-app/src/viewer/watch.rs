@@ -357,7 +357,7 @@ export default function Scene() { return <row><Card /></row>; }
         );
         project.write(
             "Card.tsx",
-            r#"export function Card() { return <box id="card" label="card" />; }"#,
+            r#"export function Card() { return <box id="card">card</box>; }"#,
         );
         let files = discover_watched_files(Some(&project.root), &entry);
         assert!(files.iter().any(|path| path.ends_with("scene.tsx")));

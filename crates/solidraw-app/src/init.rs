@@ -19,16 +19,26 @@ const STARTER_PAGE: &str = r#"export const name = "Overview";
 
 export default function Page() {
   return (
-    <flow id="system" direction="right" pad={32}>
-      <box id="client" label="Client" />
-      <row id="services" gap={24}>
-        <box id="api" label="API" />
-        <box id="worker" label="Worker" />
+    <frame id="system" title="Overview" pad={32} gap={24}>
+      <row id="layers" gap={96} align="center">
+        <box id="client" fill="blue">
+          <text>Client</text>
+        </box>
+        <col id="services" gap={12}>
+          <box id="api">
+            <text>API</text>
+          </box>
+          <box id="worker">
+            <text>Worker</text>
+          </box>
+        </col>
+        <box id="db" shape="cylinder">
+          <text>Database</text>
+        </box>
       </row>
-      <box id="db" shape="cylinder" label="Database" />
-      <arrow from="client" to="services" label="request" />
-      <arrow from="services" to="db" label="query" />
-    </flow>
+      <arrow from="client" to="api" label="request" />
+      <arrow from="worker" to="db" label="query" />
+    </frame>
   );
 }
 "#;

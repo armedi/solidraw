@@ -10,7 +10,7 @@ use solidraw_core::{Align, ElementKind, NodeId, PropName, Props, Rect, SceneGrap
 
 use crate::style::{
     HEADER_VERTICAL_PADDING, TABLE_CELL_PADDING_X, TABLE_CELL_PADDING_Y, TABLE_MAX_COLUMN_WIDTH,
-    TABLE_MIN_COLUMN_WIDTH, TextStyle, parse_align, parse_col_span, parse_title,
+    TABLE_MIN_COLUMN_WIDTH, TextStyle, parse_align, parse_col_span, parse_title, parse_weight,
 };
 use crate::text::{ShapedLine, ShapedText, TextSystem, WrapMode};
 
@@ -171,7 +171,10 @@ fn cell_model(
 
     let mut base_style = TextStyle::default().with_props(table_node.props());
     base_style.apply_props(cell_props);
-    let cell_weight_set = cell_props.get(&PropName::Weight).is_some();
+    let cell_weight_set = cell_props
+        .get(&PropName::Weight)
+        .and_then(parse_weight)
+        .is_some();
     if is_header && !cell_weight_set {
         base_style.weight = 700;
     }
@@ -564,7 +567,11 @@ fn table_title_style(props: &Props) -> (Option<String>, Option<TextStyle>) {
     let title = parse_title(props);
     let style = title.as_ref().map(|_| {
         let mut style = TextStyle::default().with_props(props);
-        if props.get(&PropName::Weight).is_none() {
+        if props
+            .get(&PropName::Weight)
+            .and_then(parse_weight)
+            .is_none()
+        {
             style.weight = 700;
         }
         style

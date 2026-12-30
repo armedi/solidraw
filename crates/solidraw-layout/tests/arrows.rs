@@ -82,7 +82,7 @@ fn sides_follow_the_relative_position_unless_a_port_is_given() {
             node("a", 0.0, 0.0),
             node("b", x, y),
             json!(["arrow", {"id": "auto", "from": "a", "to": "b"}]),
-            json!(["arrow", {"id": "ports", "from": "a", "to": "b", "route": "ortho",
+            json!(["arrow", {"id": "ports", "from": "a", "to": "b", "route": "elbow",
                 "fromPort": "top", "toPort": "bottom"}]),
         ]);
         let auto = scene.arrow("auto");
@@ -98,25 +98,8 @@ fn sides_follow_the_relative_position_unless_a_port_is_given() {
 }
 
 #[test]
-fn flow_arrows_default_to_ortho_and_follow_the_ranks() {
-    let scene = scene(json!([["flow", {"direction": "LR", "gap": 200},
-        ["box", {"id": "a"}, "a"], ["box", {"id": "b"}, "b"], ["box", {"id": "c"}, "c"],
-        ["arrow", {"id": "ab", "from": "a", "to": "b"}],
-        ["arrow", {"id": "ac", "from": "a", "to": "c"}]]]));
-    // The targets are much further away vertically than horizontally.
-    let arrow = scene.arrow("ab");
-    assert_eq!(arrow.route, solidraw_core::Route::Ortho);
-    assert_eq!(
-        (arrow.start_side, arrow.end_side),
-        (Some(Side::Right), Some(Side::Left))
-    );
-    assert!(is_orthogonal(&arrow.path));
-    assert_eq!(curves(&arrow.path), 2, "both corners are rounded");
-}
-
-#[test]
 fn every_route_goes_around_obstacles() {
-    for route in ["ortho", "elbow", "curve", "straight"] {
+    for route in ["elbow", "curve", "straight"] {
         let scene = canvas(vec![
             node("a", 0.0, 100.0),
             node("b", 500.0, 100.0),
@@ -129,7 +112,6 @@ fn every_route_goes_around_obstacles() {
             assert!(!enters(path, &scene.rect(id)), "{route} enters {id}");
         }
         match route {
-            "ortho" => assert!(is_orthogonal(path) && curves(path) > 0),
             "elbow" => assert!(is_orthogonal(path) && curves(path) == 0),
             "curve" => assert!(curves(path) > 0),
             _ => assert!(curves(path) == 0 && !is_orthogonal(path)),
@@ -160,7 +142,7 @@ fn unobstructed_straight_and_curve_are_single_segments() {
 fn bend_displaces_the_middle_of_a_curve() {
     let middle = |bend: f64| {
         let scene = canvas(vec![
-            json!(["arrow", {"id": "e", "from": [0, 0], "to": {"x": 200, "y": 0},
+            json!(["arrow", {"id": "e", "from": [0, 0], "to": [200, 0],
                 "route": "curve", "bend": bend}]),
         ]);
         let points = samples(&scene.arrow("e").path);
@@ -179,9 +161,9 @@ fn arrows_sharing_a_side_are_spread_in_the_order_of_their_targets() {
         node("low", 300.0, 400.0),
         node("mid", 300.0, 200.0),
         node("high", 300.0, 0.0),
-        json!(["arrow", {"id": "to_low", "from": "hub", "to": "low", "route": "ortho", "fromPort": "right"}]),
-        json!(["arrow", {"id": "to_mid", "from": "hub", "to": "mid", "route": "ortho", "fromPort": "right"}]),
-        json!(["arrow", {"id": "to_high", "from": "hub", "to": "high", "route": "ortho", "fromPort": "right"}]),
+        json!(["arrow", {"id": "to_low", "from": "hub", "to": "low", "route": "elbow", "fromPort": "right"}]),
+        json!(["arrow", {"id": "to_mid", "from": "hub", "to": "mid", "route": "elbow", "fromPort": "right"}]),
+        json!(["arrow", {"id": "to_high", "from": "hub", "to": "high", "route": "elbow", "fromPort": "right"}]),
     ]);
     let hub = scene.rect("hub");
     let y = |id: &str| {
@@ -196,7 +178,7 @@ fn arrows_sharing_a_side_are_spread_in_the_order_of_their_targets() {
 #[test]
 fn opposite_and_parallel_arrows_do_not_share_endpoints_or_cross() {
     let scene = scene(
-        json!([["flow", {}, ["box", {"id": "a"}, "a"], ["box", {"id": "b"}, "b"],
+        json!([["row", {"gap": 200}, ["box", {"id": "a"}, "a"], ["box", {"id": "b"}, "b"],
         ["arrow", {"id": "e0", "from": "a", "to": "b"}],
         ["arrow", {"id": "e1", "from": "b", "to": "a"}],
         ["arrow", {"id": "e2", "from": "a", "to": "b"}]]]),
@@ -243,12 +225,12 @@ fn ports_touch_the_outline_of_shaped_boxes() {
 #[test]
 fn waypoints_are_visited_in_order() {
     let waypoints = [Point::new(150.0, 200.0), Point::new(250.0, -80.0)];
-    for route in ["ortho", "elbow", "curve", "straight"] {
+    for route in ["elbow", "curve", "straight"] {
         let scene = canvas(vec![
             node("a", 0.0, 0.0),
             node("b", 400.0, 0.0),
             json!(["arrow", {"id": "e", "from": "a", "to": "b", "route": route,
-                "waypoints": [[150, 200], {"x": 250, "y": -80}]}]),
+                "waypoints": [[150, 200], [250, -80]]}]),
         ]);
         let points = samples(&scene.arrow("e").path);
         // A rounded corner passes just inside its waypoint.
@@ -264,12 +246,12 @@ fn waypoints_are_visited_in_order() {
 
 #[test]
 fn explicit_points_are_relative_to_the_parent() {
-    let scene = scene(json!([["canvas", {"x": 100, "y": 50, "pad": 10},
+    let scene = scene(json!([["canvas", {"pad": 10},
         ["box", {"id": "a", "x": 0, "y": 0, "w": 40, "h": 40}],
-        ["arrow", {"id": "e", "from": {"x": 60, "y": 20}, "to": [90, 25]}]]]));
+        ["arrow", {"id": "e", "from": [60, 20], "to": [90, 25]}]]]));
     let arrow = scene.arrow("e");
-    assert_eq!(arrow.path.start, Point::new(170.0, 80.0));
-    assert_eq!(end(&arrow.path), Point::new(200.0, 85.0));
+    assert_eq!(arrow.path.start, Point::new(70.0, 30.0));
+    assert_eq!(end(&arrow.path), Point::new(100.0, 35.0));
     assert_eq!((arrow.start_side, arrow.end_side), (None, None));
 }
 
@@ -277,7 +259,7 @@ fn explicit_points_are_relative_to_the_parent() {
 fn labels_keep_clear_of_boxes_and_of_each_other() {
     let mut children = vec![node("a", 0.0, 0.0), node("b", 260.0, 0.0)];
     for id in ["e0", "e1", "e2"] {
-        children.push(json!(["arrow", {"id": id, "from": "a", "to": "b", "label": "label", "route": "ortho"}]));
+        children.push(json!(["arrow", {"id": id, "from": "a", "to": "b", "label": "label", "route": "elbow"}]));
     }
     let scene = canvas(children);
     let labels: Vec<Rect> = ["e0", "e1", "e2"]
@@ -325,10 +307,10 @@ fn a_lone_label_sits_in_the_middle_of_its_arrow() {
 
 #[test]
 fn arrows_into_a_container_and_onto_themselves_are_drawn() {
-    let scene = scene(json!([["col", {"id": "outer", "pad": 60},
+    let scene = scene(json!([["box", {"id": "outer", "pad": 60},
         ["box", {"id": "inner", "w": 80, "h": 40}],
-        ["arrow", {"id": "in", "from": "outer", "to": "inner", "route": "ortho"}],
-        ["arrow", {"id": "loop", "from": "inner", "to": "inner", "route": "ortho"}]]]));
+        ["arrow", {"id": "in", "from": "outer", "to": "inner", "route": "elbow"}],
+        ["arrow", {"id": "loop", "from": "inner", "to": "inner", "route": "elbow"}]]]));
     let inner = scene.rect("inner");
     let into = scene.arrow("in");
     assert!(on_border(into.path.start, &scene.rect("outer")));
@@ -365,20 +347,20 @@ fn routed_layout_round_trips_through_json() {
     let scene = canvas(vec![
         node("a", 0.0, 0.0),
         node("b", 300.0, 90.0),
-        json!(["arrow", {"id": "e", "from": "a", "to": "b", "route": "ortho", "label": "x"}]),
+        json!(["arrow", {"id": "e", "from": "a", "to": "b", "route": "elbow", "label": "x"}]),
     ]);
     let json = serde_json::to_string(&scene.result).unwrap();
     let back: solidraw_layout::LayoutResult = serde_json::from_str(&json).unwrap();
     assert_eq!(back, scene.result);
     let arrow = serde_json::to_value(scene.arrow("e")).unwrap();
-    assert_eq!(arrow["route"], "ortho");
+    assert_eq!(arrow["route"], "elbow");
     assert_eq!(arrow["segments"][0]["type"], "line");
     assert!(arrow["start"]["x"].is_number() && arrow["labelRect"]["w"].is_number());
 }
 
 #[test]
 fn arrows_attach_to_the_turned_outline_of_a_rotated_box() {
-    for route in ["straight", "curve", "ortho"] {
+    for route in ["straight", "curve", "elbow"] {
         let scene = canvas(vec![
             json!(["box", {"id": "bar", "x": 0, "y": 200, "w": 200, "h": 30, "rotation": 90}]),
             node("b", 400.0, 195.0),

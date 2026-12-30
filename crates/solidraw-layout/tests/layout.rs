@@ -42,9 +42,9 @@ fn box_label(
     label: &str,
     props: &[(&str, PropValue)],
 ) -> NodeId {
-    let mut all = vec![("label", PropValue::from(label))];
-    all.extend_from_slice(props);
-    elem(graph, parent, ElementKind::Box, &all)
+    let id = elem(graph, parent, ElementKind::Box, props);
+    raw_text(graph, id, label);
+    id
 }
 
 fn layout(graph: &SceneGraph) -> LayoutResult {
@@ -65,7 +65,7 @@ fn assert_close(actual: f64, expected: f64) {
 }
 
 #[test]
-fn row_sizing_gap_padding_and_alignment() {
+fn row_sizing_gap_and_alignment() {
     let mut graph = SceneGraph::new();
     let row = elem(
         &mut graph,
@@ -75,10 +75,6 @@ fn row_sizing_gap_padding_and_alignment() {
             ("w", PropValue::from(300.0)),
             ("h", PropValue::from(100.0)),
             ("gap", PropValue::from(10.0)),
-            (
-                "pad",
-                PropValue::from(vec![PropValue::from(5.0), PropValue::from(20.0)]),
-            ),
             ("align", PropValue::from("center")),
         ],
     );
@@ -98,21 +94,20 @@ fn row_sizing_gap_padding_and_alignment() {
     let row_layout = node(&result, row);
     assert_close(row_layout.rect.w, 300.0);
     assert_close(row_layout.rect.h, 100.0);
-    // content starts at x=20, y=5, height 90.
     let a = node(&result, a);
     let b = node(&result, b);
-    assert_close(a.rect.x, 20.0);
-    assert_close(a.rect.y, 5.0 + (90.0 - 40.0) / 2.0);
+    assert_close(a.rect.x, 0.0);
+    assert_close(a.rect.y, (100.0 - 40.0) / 2.0);
     assert_close(a.rect.w, 50.0);
     assert_close(a.rect.h, 40.0);
-    assert_close(b.rect.x, 20.0 + 50.0 + 10.0);
-    assert_close(b.rect.y, 5.0 + (90.0 - 60.0) / 2.0);
+    assert_close(b.rect.x, 50.0 + 10.0);
+    assert_close(b.rect.y, (100.0 - 60.0) / 2.0);
     assert_close(b.rect.w, 30.0);
     assert_close(b.rect.h, 60.0);
 }
 
 #[test]
-fn col_wrap_pad_and_justify() {
+fn col_wrap_and_justify() {
     let mut graph = SceneGraph::new();
     let col = elem(
         &mut graph,
@@ -122,7 +117,6 @@ fn col_wrap_pad_and_justify() {
             ("w", PropValue::from(200.0)),
             ("h", PropValue::from(200.0)),
             ("gap", PropValue::from(10.0)),
-            ("pad", PropValue::from(15.0)),
             ("justify", PropValue::from("center")),
         ],
     );
@@ -139,13 +133,13 @@ fn col_wrap_pad_and_justify() {
         &[("w", PropValue::from(40.0)), ("h", PropValue::from(30.0))],
     );
     let result = layout(&graph);
-    // inner height 170, content total 70, free 100 -> offset 50.
+    // content total 70, free 130 -> offset 65.
     let a = node(&result, a);
     let b = node(&result, b);
-    assert_close(a.rect.x, 15.0);
-    assert_close(a.rect.y, 15.0 + 50.0);
-    assert_close(b.rect.x, 15.0);
-    assert_close(b.rect.y, 15.0 + 50.0 + 30.0 + 10.0);
+    assert_close(a.rect.x, 0.0);
+    assert_close(a.rect.y, 65.0);
+    assert_close(b.rect.x, 0.0);
+    assert_close(b.rect.y, 65.0 + 30.0 + 10.0);
 }
 
 #[test]
@@ -156,8 +150,7 @@ fn grid_columns_gap_and_nested_layout() {
         NodeId::ROOT,
         ElementKind::Grid,
         &[
-            ("w", PropValue::from(220.0)),
-            ("pad", PropValue::from(10.0)),
+            ("w", PropValue::from(200.0)),
             ("gap", PropValue::from(10.0)),
             ("cols", PropValue::from(3.0)),
         ],
@@ -178,10 +171,10 @@ fn grid_columns_gap_and_nested_layout() {
         let cell = node(&result, *id);
         assert_close(cell.rect.w, 60.0);
         assert_close(cell.rect.h, 30.0);
-        assert_close(cell.rect.x, 10.0 + index as f64 * 70.0);
-        assert_close(cell.rect.y, 10.0);
+        assert_close(cell.rect.x, index as f64 * 70.0);
+        assert_close(cell.rect.y, 0.0);
     }
-    assert_close(node(&result, grid).rect.h, 50.0); // pad + row + pad?
+    assert_close(node(&result, grid).rect.h, 30.0);
 }
 
 #[test]
@@ -235,7 +228,7 @@ fn nested_col_inside_row_inside_grid() {
         &mut graph,
         grid,
         ElementKind::Col,
-        &[("gap", PropValue::from(5.0)), ("pad", PropValue::from(5.0))],
+        &[("gap", PropValue::from(5.0))],
     );
     let a = box_label(
         &mut graph,
@@ -253,10 +246,7 @@ fn nested_col_inside_row_inside_grid() {
         &mut graph,
         grid,
         ElementKind::Row,
-        &[
-            ("gap", PropValue::from(10.0)),
-            ("pad", PropValue::from(4.0)),
-        ],
+        &[("gap", PropValue::from(10.0))],
     );
     let c = box_label(
         &mut graph,
@@ -271,26 +261,20 @@ fn nested_col_inside_row_inside_grid() {
         &[("w", PropValue::from(30.0)), ("h", PropValue::from(20.0))],
     );
     let result = layout(&graph);
-    // col hug: width max(40,60)+10 = 70; height 20+5+20+10 = 55.
+    // col hug: width max(40,60) = 60; height 20+5+20 = 45.
     let col_layout = node(&result, col);
-    assert_close(col_layout.rect.w, 70.0);
-    assert_close(col_layout.rect.h, 55.0);
-    assert_close(node(&result, a).rect.x, col_layout.rect.x + 5.0);
-    assert_close(
-        node(&result, b).rect.y,
-        col_layout.rect.y + 5.0 + 20.0 + 5.0,
-    );
-    // row hug: width 30+10+30+8 = 78; height 20+8=28.
+    assert_close(col_layout.rect.w, 60.0);
+    assert_close(col_layout.rect.h, 45.0);
+    assert_close(node(&result, a).rect.x, col_layout.rect.x);
+    assert_close(node(&result, b).rect.y, col_layout.rect.y + 20.0 + 5.0);
+    // row hug: width 30+10+30 = 70; height 20.
     let row_layout = node(&result, row);
-    assert_close(row_layout.rect.w, 78.0);
-    assert_close(row_layout.rect.h, 28.0);
-    assert_close(node(&result, c).rect.x, row_layout.rect.x + 4.0);
-    assert_close(
-        node(&result, d).rect.x,
-        row_layout.rect.x + 4.0 + 30.0 + 10.0,
-    );
-    // grid height is max child height (55).
-    assert_close(node(&result, grid).rect.h, 55.0);
+    assert_close(row_layout.rect.w, 70.0);
+    assert_close(row_layout.rect.h, 20.0);
+    assert_close(node(&result, c).rect.x, row_layout.rect.x);
+    assert_close(node(&result, d).rect.x, row_layout.rect.x + 30.0 + 10.0);
+    // grid height is max child height (45).
+    assert_close(node(&result, grid).rect.h, 45.0);
 }
 
 #[test]
@@ -377,8 +361,8 @@ fn box_intrinsic_growth_and_pinned_width_wrap() {
 }
 
 #[test]
-fn dx_dy_is_post_layout_and_does_not_shift_siblings() {
-    let build = |nudge: bool| {
+fn xy_is_ignored_outside_a_canvas() {
+    let build = |positioned: bool| {
         let mut graph = SceneGraph::new();
         let row = elem(
             &mut graph,
@@ -388,14 +372,13 @@ fn dx_dy_is_post_layout_and_does_not_shift_siblings() {
                 ("w", PropValue::from(240.0)),
                 ("h", PropValue::from(60.0)),
                 ("gap", PropValue::from(10.0)),
-                ("pad", PropValue::from(8.0)),
                 ("align", PropValue::from("start")),
             ],
         );
         let mut first_props = vec![("w", PropValue::from(40.0)), ("h", PropValue::from(30.0))];
-        if nudge {
-            first_props.push(("dx", PropValue::from(25.0)));
-            first_props.push(("dy", PropValue::from(12.0)));
+        if positioned {
+            first_props.push(("x", PropValue::from(25.0)));
+            first_props.push(("y", PropValue::from(12.0)));
         }
         let first = box_label(&mut graph, row, "first", &first_props);
         let second = box_label(
@@ -412,17 +395,7 @@ fn dx_dy_is_post_layout_and_does_not_shift_siblings() {
     let res1 = layout(&g1);
     assert_eq!(node(&res0, r0).rect, node(&res1, r1).rect);
     assert_eq!(node(&res0, s0).rect, node(&res1, s1).rect);
-    let base_first = node(&res0, f0).rect;
-    let nudged_first = node(&res1, f1).rect;
-    assert_close(nudged_first.x, base_first.x + 25.0);
-    assert_close(nudged_first.y, base_first.y + 12.0);
-    // Owned label line moved with the box.
-    let base_line = node(&res0, f0).text_lines[0].rect;
-    let nudged_line = node(&res1, f1).text_lines[0].rect;
-    assert_close(nudged_line.x, base_line.x + 25.0);
-    assert_close(nudged_line.y, base_line.y + 12.0);
-    // Bounds include the nudged position.
-    assert!(res1.bounds.right() >= nudged_first.right());
+    assert_eq!(node(&res0, f0).rect, node(&res1, f1).rect);
 }
 
 #[test]
@@ -495,7 +468,7 @@ fn text_measuring_basics_bold_and_mono() {
         &mut graph,
         NodeId::ROOT,
         "Hello world",
-        &[("size", PropValue::from(16.0))],
+        &[("size", PropValue::from("m"))],
     );
     let result = engine.layout(&graph).unwrap();
     let layout = node(&result, text);
@@ -512,10 +485,7 @@ fn text_measuring_basics_bold_and_mono() {
         &mut graph2,
         NodeId::ROOT,
         "one two three four five six seven eight nine ten",
-        &[
-            ("w", PropValue::from(80.0)),
-            ("size", PropValue::from(16.0)),
-        ],
+        &[("w", PropValue::from(80.0)), ("size", PropValue::from("m"))],
     );
     let result2 = engine.layout(&graph2).unwrap();
     let wrapped_layout = node(&result2, wrapped);
@@ -535,7 +505,7 @@ fn text_measuring_basics_bold_and_mono() {
         NodeId::ROOT,
         "Hello",
         &[
-            ("size", PropValue::from(16.0)),
+            ("size", PropValue::from("m")),
             ("weight", PropValue::from("bold")),
         ],
     );
@@ -545,7 +515,7 @@ fn text_measuring_basics_bold_and_mono() {
         NodeId::ROOT,
         "Hello",
         &[
-            ("size", PropValue::from(16.0)),
+            ("size", PropValue::from("m")),
             ("weight", PropValue::from("normal")),
         ],
     );
@@ -639,7 +609,7 @@ fn canvas_positions_children_absolutely_and_hugs_bounds() {
 }
 
 #[test]
-fn parent_flow_ignores_xy_but_honors_dx_dy() {
+fn parent_flex_ignores_xy() {
     let mut graph = SceneGraph::new();
     let col = elem(
         &mut graph,
@@ -916,8 +886,8 @@ fn baseline_alignment_aligns_text_baselines() {
             ("gap", PropValue::from(12.0)),
         ],
     );
-    let small = text_elem(&mut graph, row, "small", &[("size", PropValue::from(12.0))]);
-    let large = text_elem(&mut graph, row, "Large", &[("size", PropValue::from(36.0))]);
+    let small = text_elem(&mut graph, row, "small", &[("size", PropValue::from("s"))]);
+    let large = text_elem(&mut graph, row, "Large", &[("size", PropValue::from("xl"))]);
     let result = layout(&graph);
     let small_baseline = node(&result, small).text_lines[0].baseline;
     let large_baseline = node(&result, large).text_lines[0].baseline;
@@ -1082,10 +1052,7 @@ fn deeply_nested_islands_do_not_explode() {
             ElementKind::Box
         };
         let props = if kind == ElementKind::Box {
-            vec![
-                ("shape", PropValue::from("ellipse")),
-                ("label", PropValue::from("x")),
-            ]
+            vec![("shape", PropValue::from("ellipse"))]
         } else {
             Vec::new()
         };
@@ -1108,7 +1075,7 @@ fn deeply_nested_islands_do_not_explode() {
 }
 
 #[test]
-fn multiple_explicit_cell_text_children_and_flow_text_ownership() {
+fn multiple_explicit_cell_text_children_and_box_text_ownership() {
     let mut graph = SceneGraph::new();
     let table = elem(&mut graph, NodeId::ROOT, ElementKind::Table, &[]);
     let row = elem(&mut graph, table, ElementKind::Tr, &[]);
@@ -1130,20 +1097,18 @@ fn multiple_explicit_cell_text_children_and_flow_text_ownership() {
     assert_eq!(second_layout.text_lines[0].text, "second");
     assert!(second_layout.rect.y > first_layout.rect.y);
 
-    // Raw text in a flow belongs to the flow, not to the enclosing box.
+    // Raw text inside a box belongs to the box.
     let mut graph2 = SceneGraph::new();
-    let enclosing = elem(
-        &mut graph2,
-        NodeId::ROOT,
-        ElementKind::Box,
-        &[("label", PropValue::from("outer"))],
-    );
-    let flow = elem(&mut graph2, enclosing, ElementKind::Flow, &[]);
-    let flow_text = raw_text(&mut graph2, flow, "in flow");
+    let enclosing = elem(&mut graph2, NodeId::ROOT, ElementKind::Box, &[]);
+    let body = raw_text(&mut graph2, enclosing, "in box");
     let result2 = layout(&graph2);
-    assert_eq!(node(&result2, enclosing).text_lines.len(), 1);
-    assert_eq!(node(&result2, flow).text_lines[0].text, "in flow");
-    assert_eq!(node(&result2, flow_text).rect, node(&result2, flow).rect);
+    assert_eq!(node(&result2, enclosing).text_lines[0].text, "in box");
+    let body_rect = node(&result2, body).rect;
+    let content = node(&result2, enclosing).content_rect;
+    assert_close(body_rect.x, content.x);
+    assert_close(body_rect.y, content.y);
+    assert_close(body_rect.w, content.w);
+    assert_close(body_rect.h, content.h);
 }
 
 #[test]
@@ -1173,12 +1138,26 @@ fn table_fixed_width_uses_proportional_column_allocation() {
 #[test]
 fn note_svg_and_image_are_laid_out() {
     let mut graph = SceneGraph::new();
+    let target = elem(
+        &mut graph,
+        NodeId::ROOT,
+        ElementKind::Box,
+        &[
+            ("id", PropValue::from("target")),
+            ("w", PropValue::from(40.0)),
+            ("h", PropValue::from(20.0)),
+        ],
+    );
     let note = elem(
         &mut graph,
         NodeId::ROOT,
         ElementKind::Note,
-        &[("title", PropValue::from("Note title"))],
+        &[
+            ("title", PropValue::from("Note title")),
+            ("anchor", PropValue::from("target")),
+        ],
     );
+    let _ = target;
     let body = text_elem(&mut graph, note, "body text", &[]);
     let svg = elem(
         &mut graph,
@@ -1233,15 +1212,14 @@ fn supported_shape_boxes_keep_text_inside() {
 }
 
 #[test]
-fn flow_children_are_laid_out_but_arrows_and_detached_nodes_have_no_box() {
+fn row_children_are_laid_out_but_arrows_and_detached_nodes_have_no_box() {
     let mut graph = SceneGraph::new();
-    let flow = elem(&mut graph, NodeId::ROOT, ElementKind::Flow, &[]);
-    let child = box_label(&mut graph, flow, "in flow", &[]);
+    let row = elem(&mut graph, NodeId::ROOT, ElementKind::Row, &[]);
+    let child = box_label(&mut graph, row, "in row", &[]);
     let arrow = elem(&mut graph, NodeId::ROOT, ElementKind::Arrow, &[]);
     let detached = graph.create_element(ElementKind::Box, None).unwrap();
-    graph.set_prop(detached, "label", "detached").unwrap();
     let result = layout(&graph);
-    assert!(result.contains(flow));
+    assert!(result.contains(row));
     assert!(!result.contains(arrow));
     assert!(result.arrow(arrow).is_none(), "it has no endpoints");
     assert!(!result.contains(detached));
@@ -1279,38 +1257,14 @@ fn invalid_props_do_not_panic() {
 }
 
 #[test]
-fn empty_scene_has_zero_bounds_and_nested_nudges_add_up() {
+fn empty_scene_has_zero_bounds() {
     let empty = layout(&SceneGraph::new());
     assert_eq!(empty.bounds, Rect::default());
     assert!(empty.contains(NodeId::ROOT));
-
-    let mut graph = SceneGraph::new();
-    let col = elem(
-        &mut graph,
-        NodeId::ROOT,
-        ElementKind::Col,
-        &[("dx", PropValue::from(30.0)), ("dy", PropValue::from(4.0))],
-    );
-    let row = elem(
-        &mut graph,
-        col,
-        ElementKind::Row,
-        &[("dx", PropValue::from(5.0)), ("dy", PropValue::from(6.0))],
-    );
-    let child = box_label(
-        &mut graph,
-        row,
-        "child",
-        &[("dx", PropValue::from(2.0)), ("dy", PropValue::from(3.0))],
-    );
-    let result = layout(&graph);
-    let child_layout = node(&result, child);
-    assert_close(child_layout.rect.x, 30.0 + 5.0 + 2.0);
-    assert_close(child_layout.rect.y, 4.0 + 6.0 + 3.0);
 }
 
 #[test]
-fn root_children_use_xy_and_scene_bounds_union() {
+fn root_children_ignore_xy_and_scene_bounds_union() {
     let mut graph = SceneGraph::new();
     let a = box_label(
         &mut graph,
@@ -1335,11 +1289,11 @@ fn root_children_use_xy_and_scene_bounds_union() {
         ],
     );
     let result = layout(&graph);
-    assert_close(node(&result, a).rect.x, 10.0);
-    assert_close(node(&result, a).rect.y, 20.0);
-    assert_close(node(&result, b).rect.x, 100.0);
-    assert_close(node(&result, b).rect.y, 50.0);
-    let expected = Rect::new(10.0, 20.0, 110.0, 50.0);
+    assert_close(node(&result, a).rect.x, 0.0);
+    assert_close(node(&result, a).rect.y, 0.0);
+    assert_close(node(&result, b).rect.x, 0.0);
+    assert_close(node(&result, b).rect.y, 0.0);
+    let expected = node(&result, a).rect.union(&node(&result, b).rect);
     assert_eq!(result.bounds, expected);
 }
 
@@ -1384,7 +1338,7 @@ fn titled_frame_justifies_its_body_and_keeps_the_title_on_top() {
 fn wrapped_labels_and_cells_align_every_line() {
     let scene = common::scene(serde_json::json!([[
         "col", {},
-        ["box", {"id": "box", "w": 220, "label": "a much longer first line\nshort"}],
+        ["box", {"id": "box", "w": 220}, "a much longer first line\nshort"],
         ["table", {"w": 300}, ["tr", {}, ["td", {"id": "end", "align": "end"}, "a much longer first line\nshort"]]]
     ]]));
     let lines = |id: &str| scene.result.get(scene.id(id)).unwrap().text_lines.clone();
@@ -1394,4 +1348,161 @@ fn wrapped_labels_and_cells_align_every_line() {
     let cell = lines("end");
     assert_eq!(cell.len(), 2);
     assert!((cell[0].rect.right() - cell[1].rect.right()).abs() < 0.01);
+}
+
+#[test]
+fn layout_only_containers_ignore_padding() {
+    for kind in [ElementKind::Row, ElementKind::Col, ElementKind::Grid] {
+        let build = |padded: bool| {
+            let mut graph = SceneGraph::new();
+            let mut container_props = vec![];
+            if kind == ElementKind::Grid {
+                container_props.push(("cols", PropValue::from(1.0)));
+            }
+            if padded {
+                container_props.push(("pad", PropValue::from(30.0)));
+            }
+            let container = elem(&mut graph, NodeId::ROOT, kind, &container_props);
+            let child = box_label(
+                &mut graph,
+                container,
+                "body",
+                &[("w", PropValue::from(40.0)), ("h", PropValue::from(20.0))],
+            );
+            (graph, container, child)
+        };
+        let (g0, c0, ch0) = build(false);
+        let (g1, c1, ch1) = build(true);
+        let res0 = layout(&g0);
+        let res1 = layout(&g1);
+        assert_eq!(node(&res0, c0).rect, node(&res1, c1).rect, "{kind}");
+        assert_eq!(node(&res0, ch0).rect, node(&res1, ch1).rect, "{kind}");
+    }
+}
+
+#[test]
+fn box_label_prop_is_ignored_and_children_still_render() {
+    for shape in [None, Some("ellipse")] {
+        let mut graph = SceneGraph::new();
+        let mut props = vec![
+            ("label", PropValue::from("IGNORED")),
+            ("w", PropValue::from(80.0)),
+            ("h", PropValue::from(40.0)),
+        ];
+        if let Some(shape) = shape {
+            props.push(("shape", PropValue::from(shape)));
+        }
+        let box_id = elem(&mut graph, NodeId::ROOT, ElementKind::Box, &props);
+        raw_text(&mut graph, box_id, "SHOWN");
+        let result = layout(&graph);
+        let text: String = node(&result, box_id)
+            .text_lines
+            .iter()
+            .map(|line| line.text.as_str())
+            .collect();
+        assert_eq!(text, "SHOWN", "shape={shape:?}");
+        assert!(!text.contains("IGNORED"), "shape={shape:?}");
+    }
+}
+
+#[test]
+fn box_wrap_wraps_children() {
+    for shape in [None, Some("ellipse"), Some("diamond")] {
+        let build = |wrap: bool| {
+            let mut graph = SceneGraph::new();
+            let mut props = vec![
+                ("w", PropValue::from(200.0)),
+                ("h", PropValue::from(60.0)),
+                ("align", PropValue::from("start")),
+            ];
+            if wrap {
+                props.push(("wrap", PropValue::from(true)));
+            }
+            if let Some(shape) = shape {
+                props.push(("shape", PropValue::from(shape)));
+            }
+            let box_id = elem(&mut graph, NodeId::ROOT, ElementKind::Box, &props);
+            let a = box_label(
+                &mut graph,
+                box_id,
+                "A",
+                &[("w", PropValue::from(60.0)), ("h", PropValue::from(30.0))],
+            );
+            let b = box_label(
+                &mut graph,
+                box_id,
+                "B",
+                &[("w", PropValue::from(60.0)), ("h", PropValue::from(30.0))],
+            );
+            (graph, a, b)
+        };
+        let (g0, a0, b0) = build(false);
+        let res0 = layout(&g0);
+        let a0 = node(&res0, a0).rect;
+        let b0 = node(&res0, b0).rect;
+        assert_close(b0.x, a0.x);
+        assert!(b0.y > a0.y, "shape={shape:?}");
+
+        let (g1, a1, b1) = build(true);
+        let res1 = layout(&g1);
+        let a1 = node(&res1, a1).rect;
+        let b1 = node(&res1, b1).rect;
+        assert!(b1.x > a1.x, "shape={shape:?} should wrap into a new column");
+        assert_close(b1.y, a1.y);
+    }
+}
+
+#[test]
+fn typography_accepts_tokens_only() {
+    let mut graph = SceneGraph::new();
+    let numeric = text_elem(
+        &mut graph,
+        NodeId::ROOT,
+        "Numeric",
+        &[
+            ("size", PropValue::from(30.0)),
+            ("weight", PropValue::from(900.0)),
+            ("font", PropValue::from("serif")),
+        ],
+    );
+    let token = text_elem(
+        &mut graph,
+        NodeId::ROOT,
+        "Token",
+        &[
+            ("size", PropValue::from("xl")),
+            ("weight", PropValue::from("bold")),
+            ("font", PropValue::from("mono")),
+        ],
+    );
+    let result = layout(&graph);
+    let numeric = node(&result, numeric).text_lines[0].clone();
+    assert_eq!(numeric.font_size, 14.0);
+    assert_eq!(numeric.weight, 400);
+    assert_eq!(numeric.family, solidraw_core::FontFamily::Sans);
+    let token = node(&result, token).text_lines[0].clone();
+    assert_eq!(token.font_size, 24.0);
+    assert_eq!(token.weight, 700);
+    assert_eq!(token.family, solidraw_core::FontFamily::Mono);
+}
+
+#[test]
+fn table_header_stays_bold_when_weight_prop_is_not_a_token() {
+    let mut graph = SceneGraph::new();
+    let table = elem(&mut graph, NodeId::ROOT, ElementKind::Table, &[]);
+    let row = elem(&mut graph, table, ElementKind::Tr, &[]);
+    let header = elem(
+        &mut graph,
+        row,
+        ElementKind::Th,
+        &[
+            ("weight", PropValue::from(900.0)),
+            ("size", PropValue::from(30.0)),
+        ],
+    );
+    raw_text(&mut graph, header, "Header");
+    let result = layout(&graph);
+    let line = &node(&result, header).text_lines[0];
+    assert_eq!(line.weight, 700);
+    assert_eq!(line.font_size, 14.0);
 }

@@ -108,13 +108,6 @@ fn jsx_dts_unions_match_rust_semantic_enums() {
         &Justify::ALL.iter().map(|v| v.as_str()).collect::<Vec<_>>(),
     );
     assert_union(
-        "Direction",
-        &solidraw_core::Direction::ALL
-            .iter()
-            .map(|v| v.as_str())
-            .collect::<Vec<_>>(),
-    );
-    assert_union(
         "Side",
         &Side::ALL.iter().map(|v| v.as_str()).collect::<Vec<_>>(),
     );
@@ -138,4 +131,72 @@ fn jsx_dts_unions_match_rust_semantic_enums() {
     );
     assert_union("PaletteColor", solidraw_core::Palette::NAMES);
     let _ = Theme::Light;
+}
+
+#[test]
+fn jsx_dts_enforces_the_single_way_schema() {
+    fn block(name: &str) -> &'static str {
+        let type_header = format!("export type {name} =");
+        let interface_header = format!("export interface {name}");
+        let start = JSX_DTS
+            .find(&type_header)
+            .or_else(|| JSX_DTS.find(&interface_header))
+            .unwrap_or_else(|| panic!("missing declaration `{name}`"));
+        let end = JSX_DTS[start..]
+            .find("\n\n")
+            .map(|offset| start + offset)
+            .unwrap_or(JSX_DTS.len());
+        &JSX_DTS[start..end]
+    }
+
+    for line in [
+        "export type FontFamily = \"sans\" | \"mono\";",
+        "export type Route = \"straight\" | \"elbow\" | \"curve\";",
+        "export type FontSize = \"s\" | \"m\" | \"l\" | \"xl\";",
+        "export type Weight = \"normal\" | \"medium\" | \"bold\";",
+        "export type Endpoint = string | [number, number];",
+        "export type Waypoints = [number, number][];",
+    ] {
+        assert!(
+            JSX_DTS.lines().any(|candidate| candidate.trim() == line),
+            "missing canonical declaration `{line}`"
+        );
+    }
+    for removed in [
+        "onclick",
+        "on:click",
+        "dx?:",
+        "dy?:",
+        "Direction",
+        "export type Point",
+        "export type FlowProps",
+        "    flow: ",
+    ] {
+        assert!(
+            !JSX_DTS.contains(removed),
+            "removed schema spelling `{removed}` still present"
+        );
+    }
+    let row = block("ContainerProps");
+    for forbidden in ["fill?:", "stroke?:", "pad?:", "title?:"] {
+        assert!(
+            !row.contains(forbidden),
+            "layout-only containers must not declare `{forbidden}`"
+        );
+    }
+    assert!(block("GridProps").contains("cols?: "));
+    assert!(!block("BoxProps").contains("label?: "));
+    let svg = block("SvgProps");
+    assert!(!svg.contains("code?: ") && !svg.contains("src?: "));
+    assert!(block("NoteProps").contains("anchor: string;"));
+    assert!(!block("NoteProps").contains("anchor?:"));
+    assert!(JSX_DTS.contains("onPointerDown?:"));
+    assert!(JSX_DTS.contains("onDragStart?:"));
+    assert!(JSX_DTS.contains("onClick?:"));
+
+    assert_eq!(
+        include_str!("../../../examples/solidraw-jsx.d.ts"),
+        JSX_DTS,
+        "examples/solidraw-jsx.d.ts must match the bundled typings"
+    );
 }

@@ -19,12 +19,6 @@ pub const DEFAULT_BOX_PADDING: f64 = 8.0;
 pub const DEFAULT_CANVAS_PADDING: f64 = 0.0;
 /// Default title font size for `<frame>`/`<note>`/`<table>` headers.
 pub const TITLE_FONT_SIZE: f64 = 14.0;
-/// Default distance between neighbours of one `<flow>` rank.
-pub const DEFAULT_FLOW_GAP: f64 = 32.0;
-/// Default distance between two `<flow>` ranks.
-pub const DEFAULT_FLOW_RANK_GAP: f64 = 64.0;
-/// Room kept on both sides of an arrow label between two `<flow>` ranks.
-pub const FLOW_LABEL_MARGIN: f64 = 16.0;
 /// Distance between an anchored `<note>` and its target.
 pub const NOTE_ANCHOR_MARGIN: f64 = 16.0;
 /// Vertical padding above and below a frame/table title inside its header bar.
@@ -143,16 +137,12 @@ pub fn parse_font_family(value: &PropValue) -> Option<FontFamily> {
 
 pub fn parse_font_size(value: &PropValue) -> Option<f64> {
     match value {
-        PropValue::Number(number) if number.is_finite() && *number > 0.0 => Some(*number),
         PropValue::String(text) => match text.as_str() {
             "s" => Some(12.0),
             "m" => Some(14.0),
             "l" => Some(18.0),
             "xl" => Some(24.0),
-            other => other
-                .parse::<f64>()
-                .ok()
-                .filter(|number| number.is_finite() && *number > 0.0),
+            _ => None,
         },
         _ => None,
     }
@@ -160,18 +150,11 @@ pub fn parse_font_size(value: &PropValue) -> Option<f64> {
 
 pub fn parse_weight(value: &PropValue) -> Option<u16> {
     match value {
-        PropValue::Number(number) if number.is_finite() => {
-            Some(number.round().clamp(1.0, 1000.0) as u16)
-        }
         PropValue::String(text) => match text.as_str() {
-            "normal" | "regular" => Some(400),
+            "normal" => Some(400),
             "medium" => Some(500),
             "bold" => Some(700),
-            other => other
-                .parse::<f64>()
-                .ok()
-                .filter(|number| number.is_finite())
-                .map(|number| number.round().clamp(1.0, 1000.0) as u16),
+            _ => None,
         },
         _ => None,
     }

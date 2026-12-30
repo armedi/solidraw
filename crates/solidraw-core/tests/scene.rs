@@ -210,8 +210,8 @@ fn props_typed_round_trip_and_finite_validation() {
 
 #[test]
 fn prop_name_known_and_other_are_stable() {
-    assert_eq!(PropName::from("rankGap"), PropName::RankGap);
-    assert_eq!(PropName::from("rankGap").as_str(), "rankGap");
+    assert_eq!(PropName::from("anchor"), PropName::Anchor);
+    assert_eq!(PropName::from("anchor").as_str(), "anchor");
     assert_eq!(PropName::from("fromPort"), PropName::FromPort);
     assert_eq!(PropName::from("onClick").as_str(), "onClick");
     assert!(matches!(PropName::from("data-foo"), PropName::Other(_)));

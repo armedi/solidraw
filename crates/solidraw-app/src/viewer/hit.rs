@@ -27,10 +27,12 @@ fn is_leaf_visual(graph: &SceneGraph, node: &Node) -> bool {
         )
 }
 
-/// Whether a layout-only element shows or handles anything itself.
+/// Whether a layout-only element handles anything itself. Layout containers draw
+/// no background or border chrome, so only event handlers make them pickable.
 fn is_styled(node: &Node) -> bool {
-    node.prop(&PropName::Fill).is_some()
-        || node.prop(&PropName::Stroke).is_some()
+    let painted = matches!(node.kind(), ElementKind::Canvas)
+        && (node.prop(&PropName::Fill).is_some() || node.prop(&PropName::Stroke).is_some());
+    painted
         || node
             .props()
             .iter()

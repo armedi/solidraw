@@ -9,11 +9,15 @@ const plans = [
 
 export default function Plans() {
   return (
-    <col id="page" gap={24} pad={32}>
+    <frame id="page" pad={32} gap={24}>
       <text id="heading" size="xl" weight="bold">Plans</text>
       <row id="highlights" gap={16}>
-        <box id="monthly" fill="blue" label="Billed monthly" />
-        <box id="cancel" fill="green" label="Cancel any time" />
+        <box id="monthly" fill="blue">
+          <text>Billed monthly</text>
+        </box>
+        <box id="cancel" fill="green">
+          <text>Cancel any time</text>
+        </box>
       </row>
       <table id="plans" stroke="gray">
         <thead>
@@ -34,6 +38,6 @@ export default function Plans() {
           </tr>
         </tbody>
       </table>
-    </col>
+    </frame>
   );
 }

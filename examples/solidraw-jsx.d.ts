@@ -33,26 +33,24 @@ export type Color = PaletteColor | "black" | "white" | "transparent" | `#${strin
 export type Shape = "rect" | "pill" | "diamond" | "ellipse" | "cylinder";
 export type Align = "start" | "center" | "end" | "stretch" | "baseline";
 export type Justify = "start" | "center" | "end" | "between" | "around" | "evenly";
-/** Flow direction; `LR` equals `right` and `TB` equals `down`. */
-export type Direction = "right" | "down" | "left" | "up" | "LR" | "TB";
 export type Side = "top" | "right" | "bottom" | "left" | "center";
-/** `ortho` rounds its corners, `elbow` keeps them sharp. */
-export type Route = "straight" | "elbow" | "curve" | "ortho";
+/** `elbow` keeps crisp orthogonal corners; `curve` draws a smooth curve. */
+export type Route = "straight" | "elbow" | "curve";
 export type ArrowHead = "none" | "arrow" | "triangle" | "circle" | "diamond" | "bar";
-export type FontFamily = "sans" | "serif" | "mono" | "hand";
+export type FontFamily = "sans" | "mono";
 
 export type Padding = number | [number, number] | [number, number, number, number];
 export type GridColumns = number | (number | "auto" | `${number}fr`)[];
-export type FontSize = number | "s" | "m" | "l" | "xl";
-export type Weight = number | "normal" | "medium" | "bold";
+export type FontSize = "s" | "m" | "l" | "xl";
+export type Weight = "normal" | "medium" | "bold";
 
-export type Point = { x: number; y: number };
 /**
- * Arrow endpoint: a public page-local element id, or an explicit point in the
- * coordinate space of the arrow's parent (like `x`/`y` of a `canvas` child).
+ * Arrow endpoint: a public page-local element id, or an explicit `[x, y]`
+ * point in the coordinate space of the arrow's parent (like `x`/`y` of a
+ * `canvas` child).
  */
-export type Endpoint = string | Point | [number, number];
-export type Waypoints = (Point | [number, number])[];
+export type Endpoint = string | [number, number];
+export type Waypoints = [number, number][];
 
 /** Pointer event delivered to scene handlers. */
 export interface SolidrawPointerEvent {
@@ -82,58 +80,31 @@ export type SolidrawEventHandler<E extends SolidrawPointerEvent = SolidrawPointe
   | ((event: E) => void)
   | [(data: any, event: E) => void, any];
 
+/** Canonical camelCase event handlers. */
 export type EventProps = {
   onClick?: SolidrawEventHandler;
-  onclick?: SolidrawEventHandler;
-  "on:click"?: SolidrawEventHandler;
   onDblClick?: SolidrawEventHandler;
-  ondblclick?: SolidrawEventHandler;
-  "on:dblclick"?: SolidrawEventHandler;
   onPointerDown?: SolidrawEventHandler;
-  onpointerdown?: SolidrawEventHandler;
-  "on:pointerdown"?: SolidrawEventHandler;
   onPointerUp?: SolidrawEventHandler;
-  onpointerup?: SolidrawEventHandler;
-  "on:pointerup"?: SolidrawEventHandler;
   onPointerMove?: SolidrawEventHandler;
-  onpointermove?: SolidrawEventHandler;
-  "on:pointermove"?: SolidrawEventHandler;
   onPointerEnter?: SolidrawEventHandler;
-  onpointerenter?: SolidrawEventHandler;
-  "on:pointerenter"?: SolidrawEventHandler;
   onPointerLeave?: SolidrawEventHandler;
-  onpointerleave?: SolidrawEventHandler;
-  "on:pointerleave"?: SolidrawEventHandler;
   onPointerOver?: SolidrawEventHandler;
-  onpointerover?: SolidrawEventHandler;
-  "on:pointerover"?: SolidrawEventHandler;
   onPointerOut?: SolidrawEventHandler;
-  onpointerout?: SolidrawEventHandler;
-  "on:pointerout"?: SolidrawEventHandler;
   onPointerCancel?: SolidrawEventHandler;
-  onpointercancel?: SolidrawEventHandler;
-  "on:pointercancel"?: SolidrawEventHandler;
   onContextMenu?: SolidrawEventHandler;
-  oncontextmenu?: SolidrawEventHandler;
-  "on:contextmenu"?: SolidrawEventHandler;
   onDragStart?: SolidrawEventHandler;
-  ondragstart?: SolidrawEventHandler;
-  "on:dragstart"?: SolidrawEventHandler;
   onDrag?: SolidrawEventHandler;
-  ondrag?: SolidrawEventHandler;
-  "on:drag"?: SolidrawEventHandler;
   onDragEnd?: SolidrawEventHandler;
-  ondragend?: SolidrawEventHandler;
-  "on:dragend"?: SolidrawEventHandler;
 };
 
 export interface LayoutCommon extends EventProps {
   /** Public, page-local element id used by `solidraw export --element`. */
   id?: string;
+  /** Free-positioning coordinates; honored only for direct `<canvas>` children. */
   x?: number;
+  /** Free-positioning coordinates; honored only for direct `<canvas>` children. */
   y?: number;
-  dx?: number;
-  dy?: number;
   w?: Length;
   h?: Length;
   opacity?: number;
@@ -157,32 +128,45 @@ export interface TexturedProps extends StyledProps {
   font?: FontFamily;
 }
 
-export interface ContainerProps extends StyledProps {
+/** Layout-only flex/grid containers draw no surface, border, padding, or title. */
+export interface ContainerProps extends LayoutCommon {
   gap?: number;
-  pad?: Padding;
   align?: Align;
   justify?: Justify;
   wrap?: boolean;
-  cols?: GridColumns;
-  direction?: Direction;
-  rankGap?: number;
   children?: unknown;
 }
 
 export type RowProps = ContainerProps;
 export type ColProps = ContainerProps;
-export type GridProps = ContainerProps;
-export type FlowProps = ContainerProps;
-export type FrameProps = ContainerProps & { title?: string };
-export type CanvasProps = ContainerProps;
+export type GridProps = ContainerProps & {
+  cols?: GridColumns;
+};
+
+export type FrameProps = LayoutCommon & {
+  title?: string;
+  pad?: Padding;
+  gap?: number;
+  align?: Align;
+  justify?: Justify;
+  wrap?: boolean;
+  fill?: Color;
+  stroke?: Color;
+  children?: unknown;
+};
+
+export type CanvasProps = StyledProps & {
+  pad?: Padding;
+  children?: unknown;
+};
 
 export type BoxProps = TexturedProps & {
   shape?: Shape;
-  label?: string;
-  gap?: number;
   pad?: Padding;
+  gap?: number;
   align?: Align;
   justify?: Justify;
+  wrap?: boolean;
   children?: unknown;
 };
 
@@ -226,9 +210,10 @@ export type CellProps = EventProps & {
   children?: unknown;
 };
 
-export type NoteProps = TexturedProps & {
+export type NoteProps = Omit<TexturedProps, "x" | "y"> & {
   title?: string;
-  anchor?: string;
+  /** Required public element id this callout attaches beside. */
+  anchor: string;
   side?: Side;
   gap?: number;
   pad?: Padding;
@@ -239,8 +224,6 @@ export type NoteProps = TexturedProps & {
 };
 
 export type SvgProps = StyledProps & {
-  code?: string;
-  src?: string;
   children?: unknown;
 };
 
@@ -259,7 +242,6 @@ export namespace JSX {
     row: RowProps;
     col: ColProps;
     grid: GridProps;
-    flow: FlowProps;
     frame: FrameProps;
     canvas: CanvasProps;
     box: BoxProps;

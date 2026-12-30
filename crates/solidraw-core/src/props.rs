@@ -57,8 +57,6 @@ define_prop_names! {
     Id => "id",
     X => "x",
     Y => "y",
-    Dx => "dx",
-    Dy => "dy",
     W => "w",
     H => "h",
     Gap => "gap",
@@ -67,8 +65,6 @@ define_prop_names! {
     Justify => "justify",
     Wrap => "wrap",
     Cols => "cols",
-    Direction => "direction",
-    RankGap => "rankGap",
     Title => "title",
     Shape => "shape",
     Fill => "fill",
@@ -94,7 +90,6 @@ define_prop_names! {
     Side => "side",
     ColSpan => "colSpan",
     Src => "src",
-    Code => "code",
 }
 
 impl From<&str> for PropName {
@@ -214,20 +209,14 @@ define_string_enum! {
 }
 
 define_string_enum! {
-    /// Flow direction. `LR` and `TB` are the diagram-style spellings of `right`
-    /// and `down`; the authored spelling is preserved for source round-trips.
-    Direction { Right => "right", Down => "down", Left => "left", Up => "up", Lr => "LR", Tb => "TB" }
-}
-
-define_string_enum! {
     /// Anchor or port side.
     Side { Top => "top", Right => "right", Bottom => "bottom", Left => "left", Center => "center" }
 }
 
 define_string_enum! {
-    /// Arrow routing strategy. `ortho` is orthogonal with rounded corners and
-    /// `elbow` is the same route with sharp corners.
-    Route { Straight => "straight", Elbow => "elbow", Curve => "curve", Ortho => "ortho" }
+    /// Arrow routing strategy. `elbow` routes orthogonally with crisp corners
+    /// and `curve` draws a smooth curve.
+    Route { Straight => "straight", Elbow => "elbow", Curve => "curve" }
 }
 
 define_string_enum! {
@@ -237,7 +226,7 @@ define_string_enum! {
 
 define_string_enum! {
     /// Text font family token.
-    FontFamily { Sans => "sans", Serif => "serif", Mono => "mono", Hand => "hand" }
+    FontFamily { Sans => "sans", Mono => "mono" }
 }
 
 /// Figma-style length: fixed pixels, percentage, fill, or hug content.

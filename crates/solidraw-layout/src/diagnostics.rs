@@ -224,13 +224,19 @@ impl Check<'_> {
         let references = References::new(self.graph);
         for id in order {
             let issues: Vec<(PropName, String)> = match self.kind(*id) {
-                ElementKind::Arrow => [PropName::From, PropName::To]
-                    .into_iter()
-                    .filter_map(|prop| {
-                        let issue = references.endpoint(self.graph, *id, &prop).err()?;
-                        Some((prop, issue.to_string()))
-                    })
-                    .collect(),
+                ElementKind::Arrow => {
+                    let mut issues: Vec<(PropName, String)> = [PropName::From, PropName::To]
+                        .into_iter()
+                        .filter_map(|prop| {
+                            let issue = references.endpoint(self.graph, *id, &prop).err()?;
+                            Some((prop, issue.to_string()))
+                        })
+                        .collect();
+                    if let Err(issue) = references.waypoints_valid(self.graph, *id) {
+                        issues.push((PropName::Waypoints, issue.to_string()));
+                    }
+                    issues
+                }
                 ElementKind::Note => references
                     .anchor_issue(*id)
                     .map(|issue| (PropName::Anchor, issue.to_string()))
@@ -263,11 +269,8 @@ impl Check<'_> {
             | ElementKind::Frame
             | ElementKind::Svg
             | ElementKind::Image => true,
-            ElementKind::Row
-            | ElementKind::Col
-            | ElementKind::Grid
-            | ElementKind::Flow
-            | ElementKind::Canvas => self.graph.node(id).is_some_and(|node| {
+            ElementKind::Row | ElementKind::Col | ElementKind::Grid => false,
+            ElementKind::Canvas => self.graph.node(id).is_some_and(|node| {
                 [PropName::Fill, PropName::Stroke].iter().any(|prop| {
                     node.prop(prop)
                         .and_then(PropValue::as_str)
@@ -378,7 +381,7 @@ impl Check<'_> {
         if marked || self.is_marked_overlay(common) {
             return true;
         }
-        let free = matches!(self.kind(common), ElementKind::Canvas | ElementKind::Root);
+        let free = self.kind(common) == ElementKind::Canvas;
         free && (self.covers(a, b) || self.covers(b, a))
     }
 
