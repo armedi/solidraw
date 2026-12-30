@@ -6,6 +6,7 @@
 //! vector SVG or antialiased PNG pixels without a GPU, browser, or Rune
 //! dependency.
 
+pub mod mermaid;
 mod png;
 mod svg;
 
@@ -15,6 +16,9 @@ use solidraw_core::{SceneGraph, Theme};
 use solidraw_layout::LayoutResult;
 use thiserror::Error;
 
+pub use mermaid::{
+    MermaidPart, MermaidPartKind, extract_mermaid_parts, inline_mermaid_css, inline_mermaid_svg,
+};
 pub use png::PngExport;
 /// Compatibility aliases for the PNG result type.
 pub type PngImage = PngExport;
