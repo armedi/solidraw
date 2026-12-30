@@ -2547,6 +2547,7 @@ dependencies = [
  "serde",
  "serde_json",
  "solidraw-core",
+ "solidraw-layout",
  "solidraw-tsx",
  "thiserror",
 ]

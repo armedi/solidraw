@@ -256,6 +256,7 @@ impl ViewerState {
             Ok((scene, layout)) => {
                 self.scene = scene;
                 self.layout = layout;
+                self.mermaid.borrow_mut().prune(&self.scene);
                 true
             }
             Err(error) => {
@@ -363,49 +364,59 @@ impl ViewerState {
 
     /// Resolve the Pele sub-element under a world point.
     pub fn mermaid_part_at_world(&self, world: Point) -> Option<(NodeId, MermaidPart)> {
-        let mut ids: Vec<NodeId> = self.scene.descendants(NodeId::ROOT).skip(1).collect();
-        ids.reverse();
-        for id in ids {
-            let Some(node) = self.scene.node(id) else {
-                continue;
-            };
-            if node.kind() != ElementKind::Mermaid {
-                continue;
-            }
-            let Some(entry) = self.layout.get(id) else {
-                continue;
-            };
-            let local = Turn::of(&self.scene, &self.layout, id).undo_point(world);
-            if !entry.rect.contains(local) {
-                continue;
-            }
-            let Some(data) = node.mermaid() else {
-                continue;
-            };
-            let Some((view_w, view_h)) = data.intrinsic_size() else {
-                continue;
-            };
-            let rect = entry.rect;
-            let scale = (rect.w / view_w).min(rect.h / view_h);
-            if !scale.is_finite() || scale <= 0.0 {
-                continue;
-            }
-            let offset_x = rect.x + (rect.w - view_w * scale) * 0.5;
-            let offset_y = rect.y + (rect.h - view_h * scale) * 0.5;
-            let q = Point::new((local.x - offset_x) / scale, (local.y - offset_y) / scale);
-            if q.x < 0.0 || q.y < 0.0 || q.x > view_w || q.y > view_h {
-                continue;
-            }
-            let css = node
-                .prop(&PropName::Css)
-                .and_then(PropValue::as_str)
-                .unwrap_or("");
-            let parts = self.mermaid.borrow_mut().parts(id, data, self.theme, css)?;
-            if let Some(part) = parts.into_iter().find(|part| part.rect.contains(q)) {
-                return Some((id, part));
-            }
+        let id = hit_test_world(
+            &self.scene,
+            &self.layout,
+            world,
+            arrow_tolerance_world(self),
+        )?;
+        let node = self.scene.node(id)?;
+        if node.kind() != ElementKind::Mermaid {
+            return None;
         }
-        None
+        let data = node.mermaid()?;
+        let (view_w, view_h) = data.intrinsic_size()?;
+        let entry = self.layout.get(id)?;
+        let local = Turn::of(&self.scene, &self.layout, id).undo_point(world);
+        if !entry.rect.contains(local) {
+            return None;
+        }
+        // Respect frame/table clipping of ancestor containers.
+        let mut ancestor = self.scene.parent(id);
+        while let Some(container) = ancestor {
+            let container_node = self.scene.node(container)?;
+            if matches!(
+                container_node.kind(),
+                ElementKind::Frame | ElementKind::Table
+            ) {
+                let container_entry = self.layout.get(container)?;
+                let point = Turn::of(&self.scene, &self.layout, container).undo_point(world);
+                if !container_entry.rect.contains(point) {
+                    return None;
+                }
+            }
+            ancestor = self.scene.parent(container);
+        }
+        let rect = entry.rect;
+        let scale = (rect.w / view_w).min(rect.h / view_h);
+        if !scale.is_finite() || scale <= 0.0 {
+            return None;
+        }
+        let offset_x = rect.x + (rect.w - view_w * scale) * 0.5;
+        let offset_y = rect.y + (rect.h - view_h * scale) * 0.5;
+        let q = Point::new((local.x - offset_x) / scale, (local.y - offset_y) / scale);
+        if q.x < 0.0 || q.y < 0.0 || q.x > view_w || q.y > view_h {
+            return None;
+        }
+        let css = node
+            .prop(&PropName::Css)
+            .and_then(PropValue::as_str)
+            .unwrap_or("");
+        let parts = self.mermaid.borrow_mut().parts(id, data, self.theme, css)?;
+        parts
+            .into_iter()
+            .find(|part| part.rect.contains(q))
+            .map(|part| (id, part))
     }
 
     /// Reload the active page from disk, preserving camera and selection; failures keep the last

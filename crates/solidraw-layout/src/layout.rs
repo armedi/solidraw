@@ -1821,7 +1821,13 @@ impl LayoutEngine {
                                 line.y += content_rect.y;
                                 line.baseline += content_rect.y;
                             }
-                            let output_lines = to_output_lines(&lines, style, LineRole::Body);
+                            let mut output_lines = to_output_lines(&lines, style, LineRole::Body);
+                            if node.kind() == ElementKind::Mermaid {
+                                output_lines.retain(|line| {
+                                    line.rect.y >= content_rect.y - 0.5
+                                        && line.rect.bottom() <= content_rect.bottom() + 0.5
+                                });
+                            }
                             if let Some(layout) = out.result.nodes.get_mut(&node_id) {
                                 layout.text_lines.extend(output_lines);
                             }

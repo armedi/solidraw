@@ -104,13 +104,26 @@ fn gantt_is_deterministic_across_timezones() {
         "scene.tsx",
         r##"
 export default function Scene() {
-  const source = `gantt
+  return (
+    <col gap={8}>
+      <mermaid id="gantt">{`gantt
 dateFormat YYYY-MM-DD
 axisFormat %Y-%m-%d %H:%M
 section Build
 a :a1, 2024-03-09, 3d
-b :after a1, 2d`;
-  return <mermaid id="gantt">{source}</mermaid>;
+b :after a1, 2d`}</mermaid>
+      <mermaid id="gantt-slash">{`gantt
+dateFormat MM/DD/YYYY
+section Build
+a :a1, 03/09/2024, 3d
+b :after a1, 2d`}</mermaid>
+      <mermaid id="gantt-fraction">{`gantt
+dateFormat YYYY-MM-DD HH:mm:ss.SSS
+section Build
+a :a1, 2024-03-09 03:00:00.123, 3d
+b :after a1, 2d`}</mermaid>
+    </col>
+  );
 }
 "##,
     );
@@ -122,12 +135,19 @@ b :after a1, 2d`;
         let mut engine = QuickJsEngine::new();
         engine.load_scene(PathBuf::from(entry_var)).unwrap();
         let scene = engine.scene();
-        let node = scene.node_by_id("gantt").unwrap();
-        let resolved = scene.node(node).unwrap();
-        assert_eq!(resolved.mermaid_error(), None);
-        let data = resolved.mermaid().expect("resolved gantt");
-        assert!(data.is_ready());
-        fs::write(out_var, &data.svg).unwrap();
+        let mut combined = String::new();
+        for id in ["gantt", "gantt-slash", "gantt-fraction"] {
+            let node = scene
+                .node_by_id(id)
+                .unwrap_or_else(|| panic!("missing {id}"));
+            let resolved = scene.node(node).unwrap();
+            assert_eq!(resolved.mermaid_error(), None, "{id}");
+            let data = resolved.mermaid().expect("resolved gantt");
+            assert!(data.is_ready(), "{id}");
+            combined.push_str(&data.svg);
+            combined.push_str("\n---\n");
+        }
+        fs::write(out_var, combined).unwrap();
         return;
     }
 
@@ -199,6 +219,44 @@ fn reports_empty_and_syntax_errors_and_normalizes_indented_frontmatter() {
     let indented = indented_node.mermaid().unwrap();
     assert!(indented.is_ready());
     assert!(indented.svg.contains("Normalized"));
+}
+
+#[test]
+fn measures_non_ascii_labels_with_bundled_liberation_fonts() {
+    let project = FixtureProject::new("mermaid-cyrillic");
+    project.write(
+        "scene.tsx",
+        r##"
+export default function Scene() {
+  return (
+    <mermaid id="cyrillic">{`flowchart LR
+  label[Ш Ш Ш Ш Ш Ш Ш Ш Ш Ш Ш Ш Ш Ш Ш Ш Ш Ш Ш Ш] --> done[Done]`}</mermaid>
+  );
+}
+"##,
+    );
+    let mut engine = QuickJsEngine::new();
+    engine.load_scene(project.entry()).unwrap();
+    let scene = engine.scene();
+    let node = scene.node_by_id("cyrillic").unwrap();
+    let resolved = scene.node(node).unwrap();
+    assert_eq!(resolved.mermaid_error(), None);
+    let data = resolved.mermaid().unwrap();
+    assert!(data.is_ready());
+    let node_marker = "data-id=\"label\"";
+    let index = data.svg.find(node_marker).expect("label node in svg");
+    let end = data.svg[index..].find("</g>").unwrap() + index;
+    let fragment = &data.svg[index..end];
+    assert!(fragment.contains("<rect"), "flowchart node rect missing");
+    // The node must be wide enough for the bundled Liberation Sans glyphs
+    // instead of the narrow non-ASCII DOM-free fallback.
+    let width = fragment
+        .split("width=\"")
+        .nth(1)
+        .and_then(|rest| rest.split('"').next())
+        .and_then(|value| value.parse::<f64>().ok())
+        .expect("node rect width");
+    assert!(width > 170.0, "Cyrillic node unexpectedly narrow: {width}");
 }
 
 const REACTIVE_SCENE: &str = r##"

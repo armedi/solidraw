@@ -3,7 +3,7 @@
 
 use std::{
     cell::RefCell,
-    collections::{BTreeSet, HashMap, VecDeque},
+    collections::{BTreeSet, HashMap, HashSet, VecDeque},
     fs,
     hash::{Hash, Hasher},
     path::{Path as FsPath, PathBuf},
@@ -88,6 +88,28 @@ impl MermaidCache {
         self.raster_bytes = 0;
     }
 
+    pub(crate) fn prune(&mut self, graph: &SceneGraph) {
+        let live: HashSet<NodeId> = graph
+            .node_ids()
+            .filter(|id| {
+                graph.is_attached(*id)
+                    && graph
+                        .node(*id)
+                        .is_some_and(|node| node.kind() == ElementKind::Mermaid)
+            })
+            .collect();
+        self.prepared.retain(|id, _| live.contains(id));
+        let mut bytes = 0usize;
+        self.rasters.retain(|entry| {
+            let keep = live.contains(&NodeId(entry.key.node_id));
+            if keep {
+                bytes = bytes.saturating_add(entry.bytes);
+            }
+            keep
+        });
+        self.raster_bytes = bytes;
+    }
+
     fn ensure_prepared(
         &mut self,
         node_id: NodeId,
@@ -146,7 +168,7 @@ impl MermaidCache {
         let prepared = self.ensure_prepared(node_id, data, theme, css);
         let fit = (rect.w / data.width).min(rect.h / data.height).max(0.0);
         let needed = camera_scale.max(0.01) * fit;
-        let bucket = if needed <= 1.0 {
+        let bucket: f64 = if needed <= 1.0 {
             1.0
         } else if needed <= 2.0 {
             2.0
@@ -156,8 +178,9 @@ impl MermaidCache {
             8.0
         };
         let longest = data.width.max(data.height);
-        let scale = if longest * bucket > f64::from(MERMAID_MAX_PIXEL_DIM) {
-            bucket * f64::from(MERMAID_MAX_PIXEL_DIM) / longest
+        let max_dim = f64::from(MERMAID_MAX_PIXEL_DIM);
+        let scale = if longest > 0.0 {
+            bucket.min(max_dim / longest)
         } else {
             bucket
         };

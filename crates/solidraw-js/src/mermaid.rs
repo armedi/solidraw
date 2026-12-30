@@ -6,7 +6,7 @@
 
 use std::{
     cell::RefCell,
-    collections::VecDeque,
+    collections::{HashMap, VecDeque},
     rc::Rc,
     sync::{
         Arc,
@@ -16,7 +16,8 @@ use std::{
 };
 
 use rquickjs::{Context, Function, Object, Runtime};
-use solidraw_core::{ElementKind, MermaidData, NodeId};
+use solidraw_core::{ElementKind, FontFamily, MermaidData, NodeId};
+use solidraw_layout::{TextStyle, TextSystem, WrapMode};
 
 use crate::error::JsError;
 use crate::host::HostState;
@@ -26,6 +27,10 @@ const PELE_SOURCE: &str = include_str!("../vendor/pele-1.13.0.global.js");
 
 const DATE_SHIM: &str = r#"(() => {
   const D = Date, U = D.UTC, p = D.prototype;
+  const OG = {
+    year: p.getFullYear, month: p.getMonth, date: p.getDate,
+    hours: p.getHours, minutes: p.getMinutes, seconds: p.getSeconds, ms: p.getMilliseconds,
+  };
   for (const f of ["FullYear", "Month", "Date", "Hours", "Minutes", "Seconds", "Milliseconds", "Day"]) {
     p["get" + f] = p["getUTC" + f];
     if (p["setUTC" + f]) p["set" + f] = p["setUTC" + f];
@@ -34,10 +39,21 @@ const DATE_SHIM: &str = r#"(() => {
   const NOW = 1704067200000;
   function parse(s) {
     s = String(s);
-    const m = /^\s*(\d{4})-(\d\d)-(\d\d)[T ](\d\d):(\d\d)(?::(\d\d)(?:\.(\d{1,3}))?)?\s*$/.exec(s);
-    return m
-      ? U(+m[1], m[2] - 1, +m[3], +m[4], +m[5], +(m[6] || 0), +((m[7] || "0").padEnd(3, "0")))
-      : D.parse(s);
+    const m = /^\s*(\d{4})-(\d\d)-(\d\d)[T ](\d\d):(\d\d)(?::(\d\d)(?:\.(\d+))?)?\s*$/.exec(s);
+    if (m) {
+      const ms = (m[7] || "0").slice(0, 3).padEnd(3, "0");
+      return U(+m[1], m[2] - 1, +m[3], +m[4], +m[5], +(m[6] || 0), +ms);
+    }
+    const dateOnly = /^\s*(\d{4})-(\d\d)-(\d\d)\s*$/.exec(s);
+    if (dateOnly) return U(+dateOnly[1], dateOnly[2] - 1, +dateOnly[3]);
+    if (/(?:[zZ]|[+-]\d{2}:?\d{2}|GMT|UTC)\s*$/.test(s)) return D.parse(s);
+    const ts = D.parse(s);
+    if (!Number.isFinite(ts)) return ts;
+    const d = new D(ts);
+    return U(
+      OG.year.call(d), OG.month.call(d), OG.date.call(d),
+      OG.hours.call(d), OG.minutes.call(d), OG.seconds.call(d), OG.ms.call(d)
+    );
   }
   function P(...args) {
     let value;
@@ -70,6 +86,15 @@ const RENDER_WRAPPER: &str = r#"(source) => {
       links: false,
       images: true,
       now: 1704067200000,
+      measurer: {
+        width(text, size, flags) {
+          return globalThis.__solidraw_pele_measure(
+            String(text),
+            Number(size) || 16,
+            Number(flags) || 0
+          );
+        },
+      },
     });
     return { ok: true, svg: result.svg, width: result.width, height: result.height };
   } catch (error) {
@@ -90,11 +115,52 @@ const STACK_SIZE_BYTES: usize = 256 * 1024;
 const RENDER_TIMEOUT_NANOS: u64 = 5_000_000_000;
 const EMPTY_SOURCE_MESSAGE: &str = "Mermaid source is empty.";
 
+struct MermaidMeasurer {
+    text: TextSystem,
+    cache: HashMap<(String, u64, u32), f64>,
+}
+
+impl MermaidMeasurer {
+    fn new() -> Self {
+        Self {
+            text: TextSystem::new(),
+            cache: HashMap::new(),
+        }
+    }
+
+    fn measure(&mut self, text: &str, size: f64, flags: i64) -> f64 {
+        let size = if size.is_finite() && size > 0.0 {
+            size
+        } else {
+            16.0
+        };
+        let flags = flags.clamp(0, i64::from(u32::MAX)) as u32;
+        let key = (text.to_owned(), size.to_bits(), flags);
+        if let Some(width) = self.cache.get(&key) {
+            return *width;
+        }
+        let weight = if flags & 1 != 0 { 700 } else { 400 };
+        let family = if flags & 4 != 0 {
+            FontFamily::Mono
+        } else {
+            FontFamily::Sans
+        };
+        let style = TextStyle::new(size, weight, family);
+        let width = self.text.shape(text, &style, None, WrapMode::None).width;
+        if self.cache.len() >= 4096 {
+            self.cache.clear();
+        }
+        self.cache.insert(key, width);
+        width
+    }
+}
+
 pub(crate) struct MermaidRenderer {
     context: Option<Context>,
     runtime: Option<Runtime>,
     timeout_baseline: Instant,
     deadline_nanos: Arc<AtomicU64>,
+    measurer: Rc<RefCell<MermaidMeasurer>>,
     cache: VecDeque<(String, Result<MermaidData, String>)>,
 }
 
@@ -111,6 +177,7 @@ impl MermaidRenderer {
             runtime: None,
             timeout_baseline: Instant::now(),
             deadline_nanos: Arc::new(AtomicU64::new(RENDER_TIMEOUT_NANOS)),
+            measurer: Rc::new(RefCell::new(MermaidMeasurer::new())),
             cache: VecDeque::with_capacity(CACHE_CAPACITY),
         }
     }
@@ -206,7 +273,18 @@ impl MermaidRenderer {
             stack: None,
         })?;
         self.arm_timeout();
+        let measurer = self.measurer.clone();
         let initialized = context.with(|ctx| -> Result<(), JsError> {
+            let measure = Function::new(
+                ctx.clone(),
+                move |text: String, size: f64, flags: i64| -> f64 {
+                    measurer.borrow_mut().measure(&text, size, flags)
+                },
+            )
+            .map_err(|error| js_error(&ctx, error))?;
+            ctx.globals()
+                .set("__solidraw_pele_measure", measure)
+                .map_err(|error| js_error(&ctx, error))?;
             ctx.eval::<(), _>(DATE_SHIM)
                 .map_err(|error| js_error(&ctx, error))?;
             ctx.eval::<(), _>(PELE_SOURCE)

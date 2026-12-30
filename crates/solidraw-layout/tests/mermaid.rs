@@ -81,6 +81,25 @@ fn mermaid_error_lays_out_as_text_card_and_reports_error_diagnostic() {
 }
 
 #[test]
+fn small_explicit_error_card_truncates_text_lines_inside_its_bounds() {
+    let message = "Parse error on line 3:\n  B -->\n------^";
+    let (_, result) = layout_mermaid(
+        json!({"id": "d", "w": 160, "h": 50}),
+        Some(Err(format!("Mermaid error test\n{}", message))),
+    );
+    let entry = result.get(NodeId(1)).unwrap();
+    assert_eq!((entry.rect.w, entry.rect.h), (160.0, 50.0));
+    assert!(
+        entry
+            .text_lines
+            .iter()
+            .all(|line| line.rect.bottom() <= entry.rect.bottom() + 0.5),
+        "error lines overflow card bounds: {:?}",
+        entry.text_lines
+    );
+}
+
+#[test]
 fn empty_mermaid_text_without_resolved_data_reports_mermaid_error() {
     let graph = common::build(&json!([["mermaid", {"id": "d"}]]));
     let result = LayoutEngine::new().layout(&graph).unwrap();

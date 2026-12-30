@@ -668,11 +668,11 @@ impl<'a> Emitter<'a> {
 
     fn render_mermaid(&mut self, node: &Node, entry: &ComputedLayout) {
         if let Some(message) = node.mermaid_error() {
-            self.render_mermaid_error(entry, message);
+            self.render_mermaid_error(entry, message, false);
             return;
         }
         let Some(data) = node.mermaid() else {
-            self.render_mermaid_error(entry, "Mermaid diagram has not been rendered.");
+            self.render_mermaid_error(entry, "Mermaid diagram has not been rendered.", true);
             return;
         };
         let css = node
@@ -684,14 +684,23 @@ impl<'a> Emitter<'a> {
                 if let Some(markup) = render_svg_fragment(node.id(), &inlined, entry.rect) {
                     self.out.push_str(&markup);
                 } else {
-                    self.render_mermaid_error(entry, "Could not parse the rendered Mermaid SVG.");
+                    self.render_mermaid_error(
+                        entry,
+                        "Could not parse the rendered Mermaid SVG.",
+                        true,
+                    );
                 }
             }
-            Err(error) => self.render_mermaid_error(entry, &error.to_string()),
+            Err(error) => self.render_mermaid_error(entry, &error.to_string(), true),
         }
     }
 
-    fn render_mermaid_error(&mut self, entry: &ComputedLayout, message: &str) {
+    fn render_mermaid_error(
+        &mut self,
+        entry: &ComputedLayout,
+        message: &str,
+        use_fallback_lines: bool,
+    ) {
         let red = self.tokens().palette.red;
         draw_rect(
             &mut self.out,
@@ -701,25 +710,26 @@ impl<'a> Emitter<'a> {
             Some(red.solid),
             1.0,
         );
-        let lines = if entry.text_lines.is_empty() {
-            vec![LaidOutLine {
-                text: format!("Mermaid error\n{message}"),
-                rect: Rect::new(
-                    entry.rect.x + 12.0,
-                    entry.rect.y + 12.0,
-                    (entry.rect.w - 24.0).max(0.0),
-                    36.0,
-                ),
-                baseline: entry.rect.y + 28.0,
-                font_size: 13.0,
-                line_height: 18.2,
-                weight: 500,
-                family: FontFamily::Sans,
-                role: LineRole::Body,
-            }]
+        let mut lines = if entry.text_lines.is_empty() && use_fallback_lines {
+            let content = entry.content_rect;
+            if content.h >= 18.2 {
+                vec![LaidOutLine {
+                    text: format!("Mermaid error: {message}"),
+                    rect: Rect::new(content.x, content.y, content.w.max(0.0), content.h),
+                    baseline: content.y + 13.0,
+                    font_size: 13.0,
+                    line_height: 18.2,
+                    weight: 500,
+                    family: FontFamily::Sans,
+                    role: LineRole::Body,
+                }]
+            } else {
+                Vec::new()
+            }
         } else {
             entry.text_lines.clone()
         };
+        lines.retain(|line| line.rect.bottom() <= entry.rect.bottom() + 0.5);
         draw_lines(&mut self.out, &lines, red.text, red.text);
     }
 

@@ -1617,6 +1617,53 @@ fn viewer_gestures_and_shortcuts_never_write_source() {
     assert_eq!(b_after, b_rect, "sibling layout must stay unchanged");
 }
 
+#[test]
+fn mermaid_parts_do_not_leak_through_foreground_elements() {
+    let fixture = Fixture::new("mermaid-viewer-foreground");
+    fixture.write(
+        "scene.tsx",
+        r##"
+export default function Scene() {
+  return (
+    <canvas id="cv" w={400} h={240}>
+      <mermaid id="diagram" x={20} y={20} w={320}>{`flowchart LR
+  api[API] --> db[(DB)]`}</mermaid>
+      <box id="cover" x={0} y={0} w={400} h={240} fill="#ffffff">Cover</box>
+    </canvas>
+  );
+}
+"##,
+    );
+    let state = ViewerState::from_path(&fixture.entry(), None).unwrap();
+    let diagram = state.node_by_public_id("diagram").unwrap();
+    let data = state.scene().node(diagram).unwrap().mermaid().unwrap();
+    let parts = state.mermaid_parts(diagram).unwrap();
+    let api = parts
+        .iter()
+        .find(|part| part.kind == solidraw_export::MermaidPartKind::Node && part.id == "api")
+        .unwrap();
+    let rect = state.layout().get(diagram).unwrap().rect;
+    let scale = (rect.w / data.width).min(rect.h / data.height);
+    let offset_x = rect.x + (rect.w - data.width * scale) * 0.5;
+    let offset_y = rect.y + (rect.h - data.height * scale) * 0.5;
+    let world = solidraw_core::Point::new(
+        offset_x + (api.rect.x + api.rect.w * 0.5) * scale,
+        offset_y + (api.rect.y + api.rect.h * 0.5) * scale,
+    );
+    assert!(
+        state.mermaid_part_at_world(world).is_none(),
+        "opaque foreground box must block Mermaid part hits"
+    );
+    assert_eq!(
+        state.hit_test_screen(
+            state
+                .camera()
+                .world_to_screen([world.x as f32, world.y as f32])
+        ),
+        state.node_by_public_id("cover")
+    );
+}
+
 const MERMAID_SCENE: &str = r##"
 export default function Scene() {
   return (
