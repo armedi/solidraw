@@ -55,9 +55,12 @@ fn is_hittable(node: &Node) -> bool {
 
 /// Hit-test a world point against the scene's boxes and routed arrows.
 ///
-/// Boxes are checked in reverse document order so nested/topmost visual elements win. Arrows
-/// are then checked with `solidraw-core`'s exact line/cubic Bézier distance test; `tolerance`
-/// is in world units (convert from screen slop by dividing by the camera scale).
+/// Elements are checked in reverse document order, so the frontmost one wins and content wins
+/// over the element that holds it. Arrows paint on top of containers and must stay pickable
+/// inside them, so an arrow within reach wins over a container, but not over a leaf visual (an
+/// arrow endpoint drawn on a box still picks the box). Arrows use `solidraw-core`'s exact
+/// line/cubic Bézier distance test; `tolerance` is in world units (convert from screen slop by
+/// dividing by the camera scale).
 pub fn hit_test_world(
     graph: &SceneGraph,
     layout: &LayoutResult,
@@ -65,26 +68,18 @@ pub fn hit_test_world(
     arrow_tolerance: f64,
 ) -> Option<NodeId> {
     let order: Vec<NodeId> = graph.descendants(NodeId::ROOT).collect();
-
-    // Leaf visuals win when the pointer is directly over a box/cell/media element (so an
-    // arrow endpoint drawn on a box still picks the box). Arrows are then checked before
-    // containers, because arrows paint on top of frames/canvases/flow graphs and must stay
-    // pickable when nested inside a styled container.
-    for id in order.iter().rev().copied() {
-        if id == NodeId::ROOT {
-            continue;
-        }
-        let Some(node) = graph.node(id) else {
-            continue;
-        };
-        if !is_leaf_visual(graph, node) {
-            continue;
-        }
-        if let Some(entry) = layout.get(id)
-            && entry.rect.contains(world)
-        {
-            return Some(id);
-        }
+    let front = order.into_iter().rev().find(|id| {
+        graph.node(*id).is_some_and(is_hittable)
+            && layout
+                .get(*id)
+                .is_some_and(|entry| entry.rect.contains(world))
+    });
+    if let Some(id) = front
+        && graph
+            .node(id)
+            .is_some_and(|node| is_leaf_visual(graph, node))
+    {
+        return Some(id);
     }
 
     let tolerance = if arrow_tolerance.is_finite() && arrow_tolerance >= 0.0 {
@@ -108,27 +103,7 @@ pub fn hit_test_world(
             best = Some((distance, *id));
         }
     }
-    if let Some((_, id)) = best {
-        return Some(id);
-    }
-
-    for id in order.into_iter().rev() {
-        if id == NodeId::ROOT {
-            continue;
-        }
-        let Some(node) = graph.node(id) else {
-            continue;
-        };
-        if node.kind() == ElementKind::Arrow || !is_hittable(node) || is_leaf_visual(graph, node) {
-            continue;
-        }
-        if let Some(entry) = layout.get(id)
-            && entry.rect.contains(world)
-        {
-            return Some(id);
-        }
-    }
-    None
+    best.map(|(_, id)| id).or(front)
 }
 
 /// All attached visual nodes/arrows whose bounds intersect a world-space marquee rectangle.

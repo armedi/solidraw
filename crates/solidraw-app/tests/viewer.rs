@@ -888,6 +888,81 @@ export default function Scene() {
 }
 
 #[test]
+fn leaving_the_canvas_ends_the_hover() {
+    let fixture = Fixture::new("hover-leave");
+    let mut rt = open_scene(
+        &fixture,
+        r#"
+import { createSignal } from "solid-js";
+export default function Scene() {
+  const [log, setLog] = createSignal("");
+  const add = (name) => () => setLog((value) => value + name + " ");
+  return (
+    <col pad={24} gap={24}>
+      <text id="log">{log()}</text>
+      <box id="a" w={100} h={60} onPointerEnter={add("enter")} onPointerOut={add("out")} onPointerLeave={add("leave")} />
+    </col>
+  );
+}
+"#,
+    );
+    let a = center_on_screen(&rt, "a");
+    rt.pointer_move(a[0], a[1]);
+    settle(&mut rt, 1);
+    assert_eq!(text_of(&rt, "log").trim(), "enter");
+
+    rt.pointer_leave();
+    settle(&mut rt, 1);
+    assert_eq!(text_of(&rt, "log").trim(), "enter out leave");
+
+    let a = center_on_screen(&rt, "a");
+    rt.pointer_move(a[0], a[1]);
+    settle(&mut rt, 1);
+    assert_eq!(text_of(&rt, "log").trim(), "enter out leave enter");
+}
+
+#[test]
+fn padding_of_a_front_container_is_picked_before_what_it_covers() {
+    for tag in ["box", "frame"] {
+        let fixture = Fixture::new(&format!("front-{tag}"));
+        let rt = open_scene(
+            &fixture,
+            &format!(
+                r##"
+export default function Scene() {{
+  return (
+    <canvas w={{500}} h={{400}}>
+      <box id="back" x={{40}} y={{40}} w={{300}} h={{300}} fill="#dddddd" />
+      <{tag} id="front" x={{100}} y={{100}} w={{200}} h={{200}} pad={{60}} fill="#ffffff">
+        <box id="inner" w={{60}} h={{60}} fill="#ff0000" />
+      </{tag}>
+    </canvas>
+  );
+}}
+"##
+            ),
+        );
+        let scene = rt.state.scene();
+        let id = |name: &str| scene.node_by_id(name).expect("node");
+        let front = rt.state.layout().get(id("front")).expect("layout").rect;
+        let pick = |x: f64, y: f64| {
+            let at = rt.state.camera().world_to_screen([x as f32, y as f32]);
+            rt.state.hit_test_screen(at)
+        };
+        assert_eq!(
+            pick(front.x + 20.0, front.y + front.h - 20.0),
+            Some(id("front")),
+            "{tag} padding"
+        );
+        assert_eq!(pick(front.x - 20.0, front.y + 20.0), Some(id("back")));
+        assert_eq!(
+            rt.state.hit_test_screen(center_on_screen(&rt, "inner")),
+            Some(id("inner"))
+        );
+    }
+}
+
+#[test]
 fn content_of_a_box_is_picked_before_the_box() {
     let fixture = Fixture::new("box-content");
     let mut rt = open_scene(

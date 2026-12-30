@@ -1277,20 +1277,28 @@ impl ViewerState {
         let mut waypoints = Vec::new();
         if waypoint_mode {
             let origin = self.arrow_origin(arrow);
+            // Kept as authored: only the waypoint being dragged gets new numbers.
             waypoints = node
                 .prop(&PropName::Waypoints)
                 .and_then(PropValue::as_array)
                 .unwrap_or_default()
                 .iter()
                 .filter_map(point_prop)
+                .collect();
+            let mut in_scene: Vec<Point> = waypoints
+                .iter()
                 .map(|point| Point::new(point.x + origin.x, point.y + origin.y))
                 .collect();
             let (start, end, mid) = self.arrow_handle_points(arrow)?;
-            waypoint_index = grab_waypoint(&mut waypoints, start, end, mid, self.handle_tol());
-            for point in &mut waypoints {
-                *point = Point::new(
-                    round_tenth(point.x - origin.x),
-                    round_tenth(point.y - origin.y),
+            waypoint_index = grab_waypoint(&mut in_scene, start, end, mid, self.handle_tol());
+            if in_scene.len() > waypoints.len() {
+                let added = in_scene[waypoint_index];
+                waypoints.insert(
+                    waypoint_index,
+                    Point::new(
+                        round_tenth(added.x - origin.x),
+                        round_tenth(added.y - origin.y),
+                    ),
                 );
             }
         }

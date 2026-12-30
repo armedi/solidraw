@@ -57,6 +57,8 @@ pub struct ViewerState {
     interaction: Interaction,
     space_down: bool,
     hovered: Option<NodeId>,
+    /// Where the pointer last was over the canvas.
+    hover_at: [f32; 2],
     console_logs: Vec<String>,
     reported_errors: Vec<String>,
     inline_edit: Option<edit::InlineEditState>,
@@ -215,6 +217,7 @@ impl ViewerState {
             interaction: Interaction::Idle,
             space_down: false,
             hovered: None,
+            hover_at: [0.0, 0.0],
             console_logs: Vec::new(),
             reported_errors: Vec::new(),
             inline_edit: None,
@@ -654,6 +657,7 @@ pub fn view(s: &ViewerState, cx: &mut Cx<ViewerState>) -> El {
         .on_key(canvas_key)
         .on_key_up(canvas_key_up)
         .on_pointer_move_local(canvas_pointer_move)
+        .on_hover_change(canvas_hover_change)
         .on_secondary_press_local(canvas_context_menu)
         .child(world);
 
@@ -979,6 +983,7 @@ fn canvas_pointer_move(s: &mut ViewerState, event: PointerEvent, tx: &mut Tx) {
     }
     let at = [event.window_x, event.window_y];
     let hit = s.hit_test_screen(at);
+    s.hover_at = at;
     if s.update_hover(hit, at) {
         tx.instant();
     }
@@ -987,6 +992,13 @@ fn canvas_pointer_move(s: &mut ViewerState, event: PointerEvent, tx: &mut Tx) {
         if changed {
             tx.instant();
         }
+    }
+}
+
+/// Leaving the canvas ends the hover: no pointer move reports it.
+fn canvas_hover_change(s: &mut ViewerState, inside: bool, tx: &mut Tx) {
+    if !inside && s.update_hover(None, s.hover_at) {
+        tx.instant();
     }
 }
 

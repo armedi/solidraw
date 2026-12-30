@@ -1132,7 +1132,7 @@ fn bend_handle_keeps_the_other_waypoints() {
     <canvas id="cv" w={600} h={400}>
       <box id="a" x={20} y={20} w={80} h={40} />
       <box id="b" x={400} y={300} w={80} h={40} />
-      <arrow id="e" from="a" to="b" route="straight" waypoints={[{ x: 200, y: 40 }, { x: 200, y: 320 }]} />
+      <arrow id="e" from="a" to="b" route="straight" waypoints={[{ x: 200, y: 40.043 }, { x: 200, y: 320.043 }]} />
     </canvas>
   );
 }
@@ -1148,8 +1148,8 @@ fn bend_handle_keeps_the_other_waypoints() {
     let end = match *path.segments.last().unwrap() {
         PathSegment::Line { to } | PathSegment::Cubic { to, .. } => to,
     };
-    let corner_a = Point::new(origin.x + 200.0, origin.y + 40.0);
-    let corner_b = Point::new(origin.x + 200.0, origin.y + 320.0);
+    let corner_a = Point::new(origin.x + 200.0, origin.y + 40.043);
+    let corner_b = Point::new(origin.x + 200.0, origin.y + 320.043);
     let length = |a: Point, b: Point| (a.x - b.x).hypot(a.y - b.y);
     let first = length(path.start, corner_a);
     let half = (first + 280.0 + length(corner_b, end)) * 0.5;
@@ -1161,8 +1161,8 @@ fn bend_handle_keeps_the_other_waypoints() {
     let compact: String = line.chars().filter(|c| !c.is_whitespace()).collect();
     assert_ne!(edited, source, "the drag should be written");
     assert_eq!(compact.matches("x:").count(), 3, "{line}");
-    assert!(compact.contains("[{x:200,y:40},{x:260,"), "{line}");
-    assert!(compact.contains("{x:200,y:320}]"), "{line}");
+    assert!(compact.contains("[{x:200,y:40.043},{x:260,"), "{line}");
+    assert!(compact.contains("{x:200,y:320.043}]"), "{line}");
 }
 
 #[test]
