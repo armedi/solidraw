@@ -10,6 +10,7 @@ mod engine;
 mod error;
 mod host;
 mod loader;
+mod mermaid;
 mod reload;
 mod session;
 

@@ -741,3 +741,161 @@ fn examples_check_and_export_cleanly_with_matching_typings() {
         "expected at least three example scenes, found {scenes}"
     );
 }
+
+#[test]
+fn mermaid_check_and_export_work_in_light_and_dark_with_author_css() {
+    let temp = TempDir::new("mermaid-export");
+    let root = temp.join("project");
+    create_project(&root);
+    fs::write(
+        root.join("pages/index.tsx"),
+        r##"
+export default function Page() {
+  return (
+    <col id="page" gap={12}>
+      <mermaid
+        id="arch"
+        css={`:scope { --pele-accent: #e03131; } .pele-node[data-id="api"] rect { fill: #abcdef; stroke: var(--pele-accent); }`}
+      >{`flowchart LR
+  api[API] --> db[(DB)]`}</mermaid>
+    </col>
+  );
+}
+"##,
+    )
+    .unwrap();
+
+    let check = env_run_project(&temp, &root, &["check", "--json"]);
+    assert_eq!(check.status.code(), Some(0), "{}", stderr(&check));
+    let report: Value = serde_json::from_str(&stdout(&check)).unwrap();
+    assert_eq!(report["ok"], true, "{report}");
+    assert_eq!(report["summary"]["errors"], 0, "{report}");
+    assert_eq!(report["summary"]["warnings"], 0, "{report}");
+    assert_eq!(report["diagnostics"].as_array().unwrap().len(), 0);
+    assert!(report["bounds"]["w"].as_f64().unwrap() > 0.0);
+    assert!(report["bounds"]["h"].as_f64().unwrap() > 0.0);
+
+    let light_svg_path = temp.join("light.svg");
+    let dark_svg_path = temp.join("dark.svg");
+    env_ok_project(
+        &temp,
+        &root,
+        &[
+            "export",
+            "--theme",
+            "light",
+            "--format",
+            "svg",
+            "--out",
+            light_svg_path.to_str().unwrap(),
+        ],
+    );
+    env_ok_project(
+        &temp,
+        &root,
+        &[
+            "export",
+            "--theme",
+            "dark",
+            "--format",
+            "svg",
+            "--out",
+            dark_svg_path.to_str().unwrap(),
+        ],
+    );
+    let light_svg = fs::read_to_string(&light_svg_path).unwrap();
+    let dark_svg = fs::read_to_string(&dark_svg_path).unwrap();
+    roxmltree::Document::parse(&light_svg).expect("valid light SVG");
+    roxmltree::Document::parse(&dark_svg).expect("valid dark SVG");
+    assert_ne!(light_svg, dark_svg, "light and dark Mermaid exports differ");
+    for svg in [&light_svg, &dark_svg] {
+        assert!(!svg.contains("var("), "unresolved var() in export");
+        assert!(!svg.contains("<style"), "style tag left in export");
+    }
+    assert!(
+        light_svg.contains("#abcdef"),
+        "author fill override missing"
+    );
+    assert!(
+        light_svg.contains("#e03131"),
+        "author accent override missing"
+    );
+
+    for (name, theme) in [("light.png", "light"), ("dark.png", "dark")] {
+        let png_path = temp.join(name);
+        env_ok_project(
+            &temp,
+            &root,
+            &[
+                "export",
+                "--theme",
+                theme,
+                "--format",
+                "png",
+                "--out",
+                png_path.to_str().unwrap(),
+            ],
+        );
+        let bytes = fs::read(&png_path).unwrap();
+        assert_eq!(&bytes[..8], b"\x89PNG\r\n\x1a\n");
+        let (width, height) = png_dimensions(&bytes);
+        assert!(width > 0 && height > 0);
+        assert!(bytes.len() > 100);
+    }
+}
+
+fn env_ok_project(temp: &TempDir, root: &Path, args: &[&str]) {
+    let env = Env::new(temp.path());
+    let output = env.run(root, args);
+    assert_success(&output, args);
+}
+
+#[test]
+fn mermaid_check_reports_mermaid_error_with_source_location() {
+    let temp = TempDir::new("mermaid-errors");
+    let root = temp.join("project");
+    create_project(&root);
+    fs::write(
+        root.join("pages/index.tsx"),
+        r##"
+export default function Page() {
+  return (
+    <col gap={12}>
+      <mermaid id="broken">{`flowchart LR
+  A -->`}</mermaid>
+      <mermaid id="empty" />
+    </col>
+  );
+}
+"##,
+    )
+    .unwrap();
+
+    let output = env_run_project(&temp, &root, &["check", "--json"]);
+    assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
+    let report: Value = serde_json::from_str(&stdout(&output)).unwrap();
+    assert_eq!(report["ok"], false, "{report}");
+    assert!(
+        report["summary"]["errors"].as_u64().unwrap() >= 1,
+        "{report}"
+    );
+    let diagnostics = report["diagnostics"].as_array().unwrap();
+    let broken = diagnostics
+        .iter()
+        .find(|item| item["code"] == "mermaid_error" && item["element_id"] == "broken")
+        .unwrap_or_else(|| panic!("missing broken mermaid diagnostic: {report}"));
+    assert_eq!(broken["severity"], "error");
+    assert_eq!(broken["source_loc"]["file"], "pages/index.tsx");
+    assert_eq!(broken["source_loc"]["line"], 5);
+    let message = broken["message"].as_str().unwrap();
+    assert!(
+        message.contains("Parse error") || message.contains("Syntax error"),
+        "unexpected message: {message}"
+    );
+    let empty = diagnostics
+        .iter()
+        .find(|item| item["code"] == "mermaid_error" && item["element_id"] == "empty")
+        .expect("missing empty mermaid diagnostic");
+    assert_eq!(empty["severity"], "error");
+    assert!(empty["message"].as_str().unwrap().contains("empty"));
+}

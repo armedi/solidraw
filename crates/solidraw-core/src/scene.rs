@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use thiserror::Error;
 
 use crate::kind::{ElementKind, NodeId};
+use crate::mermaid::MermaidData;
 use crate::op::SceneOp;
 use crate::props::{PropName, Props};
 use crate::source::StructuralKey;
@@ -21,6 +22,10 @@ pub enum SceneError {
     InvalidKind(ElementKind),
     #[error("node {0} is not a text node")]
     NotText(NodeId),
+    #[error("node {0} is not a mermaid node")]
+    NotMermaid(NodeId),
+    #[error("mermaid node {0} has invalid intrinsic size")]
+    InvalidMermaidSize(NodeId),
     #[error("the root node cannot be inserted, removed or destroyed")]
     RootImmutable,
     #[error("node {0} cannot have children")]
@@ -45,6 +50,8 @@ pub struct Node {
     props: Props,
     text: Option<String>,
     source: Option<StructuralKey>,
+    mermaid: Option<MermaidData>,
+    mermaid_error: Option<String>,
 }
 
 impl Node {
@@ -85,6 +92,30 @@ impl Node {
         self.source.as_ref()
     }
 
+    /// Resolved raw Pele result for [`ElementKind::Mermaid`] nodes.
+    pub fn mermaid(&self) -> Option<&MermaidData> {
+        self.mermaid.as_ref()
+    }
+
+    /// Alias for [`Node::mermaid`].
+    pub fn mermaid_data(&self) -> Option<&MermaidData> {
+        self.mermaid.as_ref()
+    }
+
+    /// Exact render error for a failed [`ElementKind::Mermaid`] node.
+    pub fn mermaid_error(&self) -> Option<&str> {
+        self.mermaid_error.as_deref()
+    }
+
+    /// Resolved success or exact render error for a Mermaid node.
+    pub fn mermaid_result(&self) -> Option<Result<&MermaidData, &str>> {
+        if let Some(error) = self.mermaid_error() {
+            Some(Err(error))
+        } else {
+            self.mermaid().map(Ok)
+        }
+    }
+
     /// The public, page-local `id` prop when it is a non-empty string.
     pub fn public_id(&self) -> Option<&str> {
         self.prop(&PropName::Id)
@@ -121,6 +152,8 @@ impl SceneGraph {
             props: Props::new(),
             text: None,
             source: None,
+            mermaid: None,
+            mermaid_error: None,
         };
         let mut nodes = BTreeMap::new();
         nodes.insert(NodeId::ROOT, root);
@@ -195,6 +228,8 @@ impl SceneGraph {
             props: Props::new(),
             text: None,
             source,
+            mermaid: None,
+            mermaid_error: None,
         };
         self.nodes.insert(id, node);
         self.bump();
@@ -212,6 +247,8 @@ impl SceneGraph {
             props: Props::new(),
             text: Some(text.into()),
             source: None,
+            mermaid: None,
+            mermaid_error: None,
         };
         self.nodes.insert(id, node);
         self.bump();
@@ -246,6 +283,8 @@ impl SceneGraph {
             props: Props::new(),
             text: None,
             source,
+            mermaid: None,
+            mermaid_error: None,
         };
         self.nodes.insert(id, node);
         self.next_id = id.raw() + 1;
@@ -263,6 +302,8 @@ impl SceneGraph {
             props: Props::new(),
             text: Some(text),
             source: None,
+            mermaid: None,
+            mermaid_error: None,
         };
         self.nodes.insert(id, node);
         self.next_id = id.raw() + 1;
@@ -342,6 +383,67 @@ impl SceneGraph {
         node.text = Some(text);
         self.bump();
         Ok(true)
+    }
+
+    /// Set or clear the resolved raw Pele data on a [`ElementKind::Mermaid`]
+    /// node. Returns whether the stored value changed.
+    pub fn set_mermaid(
+        &mut self,
+        id: NodeId,
+        value: Option<MermaidData>,
+    ) -> Result<bool, SceneError> {
+        let node = self.nodes.get_mut(&id).ok_or(SceneError::UnknownNode(id))?;
+        if node.kind != ElementKind::Mermaid {
+            return Err(SceneError::NotMermaid(id));
+        }
+        if let Some(data) = &value
+            && (!data.width.is_finite()
+                || !data.height.is_finite()
+                || data.width <= 0.0
+                || data.height <= 0.0)
+        {
+            return Err(SceneError::InvalidMermaidSize(id));
+        }
+        if node.mermaid == value && node.mermaid_error.is_none() {
+            return Ok(false);
+        }
+        node.mermaid = value;
+        node.mermaid_error = None;
+        self.bump();
+        Ok(true)
+    }
+
+    /// Set or clear the exact render error on a [`ElementKind::Mermaid`] node.
+    pub fn set_mermaid_error(
+        &mut self,
+        id: NodeId,
+        message: Option<String>,
+    ) -> Result<bool, SceneError> {
+        let node = self.nodes.get_mut(&id).ok_or(SceneError::UnknownNode(id))?;
+        if node.kind != ElementKind::Mermaid {
+            return Err(SceneError::NotMermaid(id));
+        }
+        if node.mermaid_error == message && (message.is_some() || node.mermaid.is_none()) {
+            return Ok(false);
+        }
+        if message.is_some() {
+            node.mermaid = None;
+        }
+        node.mermaid_error = message;
+        self.bump();
+        Ok(true)
+    }
+
+    /// Store the resolved success or error result for a Mermaid node.
+    pub fn set_mermaid_result(
+        &mut self,
+        id: NodeId,
+        result: Result<MermaidData, String>,
+    ) -> Result<bool, SceneError> {
+        match result {
+            Ok(data) => self.set_mermaid(id, Some(data)),
+            Err(message) => self.set_mermaid_error(id, Some(message)),
+        }
     }
 
     /// Insert or move `child` under `parent`, immediately before `anchor`

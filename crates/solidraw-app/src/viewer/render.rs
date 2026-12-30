@@ -3,7 +3,7 @@
 
 use std::{
     cell::RefCell,
-    collections::{BTreeSet, HashMap},
+    collections::{BTreeSet, HashMap, HashSet, VecDeque},
     fs,
     hash::{Hash, Hasher},
     path::{Path as FsPath, PathBuf},
@@ -23,6 +23,7 @@ use solidraw_core::{
     ArrowHead, ColorRole, ElementKind, FontFamily, Node, NodeId, PropName, PropValue, Rect, Rgba,
     SceneGraph, SourceLoc, Theme,
 };
+use solidraw_export::{MermaidPart, extract_mermaid_parts, inline_mermaid_svg};
 use solidraw_layout::{
     ComputedLayout, LaidOutLine, LayoutResult, LineRole, ResolvedShape, RoutedArrow, TableLayout,
     Turn, header_line_color, table_chrome,
@@ -33,6 +34,247 @@ use crate::viewer::hit::ARROW_HIT_TOLERANCE_PX;
 use crate::viewer::turn::Place;
 
 pub type AssetCache = RefCell<HashMap<String, Option<Pixels>>>;
+
+const MERMAID_MAX_PIXEL_DIM: u32 = 4096;
+const MERMAID_RASTER_ENTRIES: usize = 64;
+const MERMAID_RASTER_MAX_BYTES: usize = 128 * 1024 * 1024;
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct MermaidRasterKey {
+    node_id: u32,
+    prepared: u64,
+    width: u32,
+    height: u32,
+}
+
+struct PreparedMermaidEntry {
+    key: u64,
+    inlined_svg: Option<String>,
+    parts: Vec<MermaidPart>,
+}
+
+struct MermaidRasterEntry {
+    key: MermaidRasterKey,
+    pixels: Option<Pixels>,
+    bytes: usize,
+}
+
+/// Prepared inlined SVGs, semantic hit boxes and zoom-bucketed rasters for
+/// `<mermaid>` nodes.
+pub(crate) struct MermaidCache {
+    prepared: HashMap<NodeId, PreparedMermaidEntry>,
+    rasters: VecDeque<MermaidRasterEntry>,
+    raster_bytes: usize,
+}
+
+impl Default for MermaidCache {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl MermaidCache {
+    pub(crate) fn new() -> Self {
+        Self {
+            prepared: HashMap::new(),
+            rasters: VecDeque::new(),
+            raster_bytes: 0,
+        }
+    }
+
+    pub(crate) fn clear(&mut self) {
+        self.prepared.clear();
+        self.rasters.clear();
+        self.raster_bytes = 0;
+    }
+
+    pub(crate) fn prune(&mut self, graph: &SceneGraph) {
+        let live: HashSet<NodeId> = graph
+            .node_ids()
+            .filter(|id| {
+                graph.is_attached(*id)
+                    && graph
+                        .node(*id)
+                        .is_some_and(|node| node.kind() == ElementKind::Mermaid)
+            })
+            .collect();
+        self.prepared.retain(|id, _| live.contains(id));
+        let mut bytes = 0usize;
+        self.rasters.retain(|entry| {
+            let keep = live.contains(&NodeId(entry.key.node_id));
+            if keep {
+                bytes = bytes.saturating_add(entry.bytes);
+            }
+            keep
+        });
+        self.raster_bytes = bytes;
+    }
+
+    fn ensure_prepared(
+        &mut self,
+        node_id: NodeId,
+        data: &solidraw_core::MermaidData,
+        theme: Theme,
+        css: &str,
+    ) -> u64 {
+        let key = mermaid_prepared_key(data, theme, css);
+        let needs_prepare = self
+            .prepared
+            .get(&node_id)
+            .is_none_or(|entry| entry.key != key);
+        if needs_prepare {
+            let (inlined_svg, parts) = match inline_mermaid_svg(&data.svg, theme, css) {
+                Ok(inlined) => {
+                    let parts = extract_mermaid_parts(&inlined);
+                    (Some(inlined), parts)
+                }
+                Err(_) => (None, Vec::new()),
+            };
+            self.prepared.insert(
+                node_id,
+                PreparedMermaidEntry {
+                    key,
+                    inlined_svg,
+                    parts,
+                },
+            );
+        }
+        key
+    }
+
+    pub(crate) fn parts(
+        &mut self,
+        node_id: NodeId,
+        data: &solidraw_core::MermaidData,
+        theme: Theme,
+        css: &str,
+    ) -> Option<Vec<MermaidPart>> {
+        self.ensure_prepared(node_id, data, theme, css);
+        self.prepared.get(&node_id).map(|entry| entry.parts.clone())
+    }
+
+    pub(crate) fn raster_pixels(
+        &mut self,
+        node_id: NodeId,
+        data: &solidraw_core::MermaidData,
+        theme: Theme,
+        css: &str,
+        camera_scale: f64,
+        rect: Rect,
+    ) -> Option<Pixels> {
+        if data.width <= 0.0 || data.height <= 0.0 {
+            return None;
+        }
+        let prepared = self.ensure_prepared(node_id, data, theme, css);
+        let fit = (rect.w / data.width).min(rect.h / data.height).max(0.0);
+        let needed = camera_scale.max(0.01) * fit;
+        let bucket: f64 = if needed <= 1.0 {
+            1.0
+        } else if needed <= 2.0 {
+            2.0
+        } else if needed <= 4.0 {
+            4.0
+        } else {
+            8.0
+        };
+        let longest = data.width.max(data.height);
+        let max_dim = f64::from(MERMAID_MAX_PIXEL_DIM);
+        let scale = if longest > 0.0 {
+            bucket.min(max_dim / longest)
+        } else {
+            bucket
+        };
+        let target_w = (data.width * scale)
+            .ceil()
+            .clamp(1.0, f64::from(MERMAID_MAX_PIXEL_DIM)) as u32;
+        let target_h = (data.height * scale)
+            .ceil()
+            .clamp(1.0, f64::from(MERMAID_MAX_PIXEL_DIM)) as u32;
+        let key = MermaidRasterKey {
+            node_id: node_id.raw(),
+            prepared,
+            width: target_w,
+            height: target_h,
+        };
+        if let Some(cached) = self.raster_get(&key) {
+            return cached;
+        }
+        let inlined = self.prepared.get(&node_id)?.inlined_svg.clone()?;
+        let pixels = rasterize_svg_to_pixels(&inlined, target_w, target_h);
+        let bytes = if pixels.is_some() {
+            (target_w as usize)
+                .saturating_mul(target_h as usize)
+                .saturating_mul(4)
+        } else {
+            0
+        };
+        self.raster_put(key, pixels.clone(), bytes);
+        pixels
+    }
+
+    fn raster_get(&mut self, key: &MermaidRasterKey) -> Option<Option<Pixels>> {
+        let position = self.rasters.iter().position(|entry| &entry.key == key)?;
+        let entry = self.rasters.remove(position)?;
+        let pixels = entry.pixels.clone();
+        self.rasters.push_back(entry);
+        Some(pixels)
+    }
+
+    fn raster_put(&mut self, key: MermaidRasterKey, pixels: Option<Pixels>, bytes: usize) {
+        if let Some(position) = self.rasters.iter().position(|entry| entry.key == key)
+            && let Some(removed) = self.rasters.remove(position)
+        {
+            self.raster_bytes = self.raster_bytes.saturating_sub(removed.bytes);
+        }
+        while !self.rasters.is_empty()
+            && (self.rasters.len() >= MERMAID_RASTER_ENTRIES
+                || self.raster_bytes.saturating_add(bytes) > MERMAID_RASTER_MAX_BYTES)
+        {
+            if let Some(removed) = self.rasters.pop_front() {
+                self.raster_bytes = self.raster_bytes.saturating_sub(removed.bytes);
+            }
+        }
+        self.raster_bytes = self.raster_bytes.saturating_add(bytes);
+        self.rasters
+            .push_back(MermaidRasterEntry { key, pixels, bytes });
+    }
+}
+
+fn mermaid_prepared_key(data: &solidraw_core::MermaidData, theme: Theme, css: &str) -> u64 {
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    data.svg.hash(&mut hasher);
+    data.width.to_bits().hash(&mut hasher);
+    data.height.to_bits().hash(&mut hasher);
+    theme.hash(&mut hasher);
+    css.hash(&mut hasher);
+    hasher.finish()
+}
+
+fn rasterize_svg_to_pixels(document: &str, width: u32, height: u32) -> Option<Pixels> {
+    let options = usvg::Options {
+        font_family: "Liberation Sans".to_owned(),
+        ..usvg::Options::default()
+    };
+    let resolvers = usvg::Resolvers {
+        font: &*SVG_FONTS,
+        image_href: usvg::ImageHrefResolver {
+            resolve_data: usvg::ImageHrefResolver::default_data_resolver(),
+            resolve_string: Box::new(|_, _, _| None),
+        },
+    };
+    let tree = usvg::Tree::from_str(document, &options, &resolvers).ok()?;
+    let size = tree.size();
+    if size.width() <= 0.0 || size.height() <= 0.0 {
+        return None;
+    }
+    let sx = width as f32 / size.width();
+    let sy = height as f32 / size.height();
+    let mut pixmap = Pixmap::new(width, height)?;
+    pixmap.fill(SkiaColor::TRANSPARENT);
+    resvg::render(&tree, Transform::from_scale(sx, sy), &mut pixmap.as_mut());
+    let rgba = pixmap.take_demultiplied();
+    Some(Pixels::from_rgba(width, height, rgba))
+}
 
 const SVG_NS: &str = "http://www.w3.org/2000/svg";
 const XLINK_NS: &str = "http://www.w3.org/1999/xlink";
@@ -101,17 +343,22 @@ struct Builder<'a> {
     theme: Theme,
     selected: &'a BTreeSet<SourceLoc>,
     assets: &'a AssetCache,
+    mermaid: &'a RefCell<MermaidCache>,
+    zoom: f32,
     project_root: Option<&'a FsPath>,
     deferred: Vec<El>,
 }
 
 impl<'a> Builder<'a> {
+    #[allow(clippy::too_many_arguments)]
     fn new(
         graph: &'a SceneGraph,
         layout: &'a LayoutResult,
         theme: Theme,
         selected: &'a BTreeSet<SourceLoc>,
         assets: &'a AssetCache,
+        mermaid: &'a RefCell<MermaidCache>,
+        zoom: f32,
         project_root: Option<&'a FsPath>,
     ) -> Self {
         Self {
@@ -120,6 +367,8 @@ impl<'a> Builder<'a> {
             theme,
             selected,
             assets,
+            mermaid,
+            zoom,
             project_root,
             deferred: Vec::new(),
         }
@@ -257,6 +506,7 @@ impl<'a> Builder<'a> {
                 | ElementKind::Table
                 | ElementKind::Text
                 | ElementKind::Svg
+                | ElementKind::Mermaid
                 | ElementKind::Image
                 | ElementKind::Canvas
         ) || has_handlers
@@ -439,6 +689,45 @@ impl<'a> Builder<'a> {
                 stroke_width = 0.0;
                 container = container.child(self.render_asset(&node, &entry, id));
             }
+            ElementKind::Mermaid => {
+                let tokens = self.tokens();
+                let radius = visual_radius(&node, &entry, 6.0);
+                if node.mermaid_error().is_some() {
+                    let red = tokens.palette.red;
+                    body_color = red.text;
+                    title_color = red.text;
+                    stroke = red.solid;
+                    stroke_width = 1.0;
+                    if red.soft.a != 0 {
+                        container = container.child(rect_fill(w, h, radius as f32, red.soft));
+                    }
+                } else if node.mermaid().is_some() {
+                    body_color = tokens.text;
+                    title_color = body_color;
+                    stroke = Rgba::rgba(0, 0, 0, 0);
+                    stroke_width = 0.0;
+                    container = container.child(self.render_mermaid_asset(&node, &entry, id));
+                } else {
+                    let red = tokens.palette.red;
+                    body_color = red.text;
+                    title_color = red.text;
+                    stroke = red.solid;
+                    stroke_width = 1.0;
+                    if red.soft.a != 0 {
+                        container = container.child(rect_fill(w, h, radius as f32, red.soft));
+                    }
+                    container = container.child(
+                        text("Mermaid diagram has not been rendered.")
+                            .key(format!("mermaid-unresolved-{}", id.raw()))
+                            .absolute(10.0, 10.0)
+                            .w((w - 20.0).max(1.0))
+                            .h((h - 20.0).max(1.0))
+                            .font(TextStyle::new(13.0, 500.0))
+                            .color(rune_color(red.text))
+                            .wrap(),
+                    );
+                }
+            }
             ElementKind::Row | ElementKind::Col | ElementKind::Grid => {
                 body_color = self
                     .node_text_color(&node, id)
@@ -519,6 +808,16 @@ impl<'a> Builder<'a> {
                         w,
                         h,
                         shape_radius(&shape),
+                        stroke,
+                        stroke_width as f32,
+                    ));
+                }
+                ElementKind::Mermaid => {
+                    let radius = visual_radius(&node, &entry, 6.0);
+                    container = container.child(rect_border(
+                        w,
+                        h,
+                        radius as f32,
                         stroke,
                         stroke_width as f32,
                     ));
@@ -617,6 +916,59 @@ impl<'a> Builder<'a> {
             );
         }
         els
+    }
+
+    fn render_mermaid_asset(&self, node: &Node, entry: &ComputedLayout, id: NodeId) -> El {
+        let rect = entry.rect;
+        let w = rect.w.max(1.0) as f32;
+        let h = rect.h.max(1.0) as f32;
+        let Some(data) = node.mermaid() else {
+            return self.mermaid_placeholder(id, w, h);
+        };
+        let css = node
+            .prop(&PropName::Css)
+            .and_then(PropValue::as_str)
+            .unwrap_or("");
+        let pixels = self.mermaid.borrow_mut().raster_pixels(
+            id,
+            data,
+            self.theme,
+            css,
+            f64::from(self.zoom),
+            rect,
+        );
+        if let Some(pixels) = pixels {
+            return el()
+                .key(format!("mermaid-{}", id.raw()))
+                .absolute(0.0, 0.0)
+                .size(w, h)
+                .pixels_fit(&pixels, SurfaceFit::Fit);
+        }
+        self.mermaid_placeholder(id, w, h)
+    }
+
+    fn mermaid_placeholder(&self, id: NodeId, w: f32, h: f32) -> El {
+        let tokens = self.tokens();
+        let shape = Shape::new()
+            .rounded_rect([0.0, 0.0, w, h], 4.0, rune_color(tokens.surface))
+            .line(
+                [0.0, 0.0],
+                [w, h],
+                1.0,
+                LineCap::Butt,
+                rune_color(tokens.border),
+            )
+            .line(
+                [w, 0.0],
+                [0.0, h],
+                1.0,
+                LineCap::Butt,
+                rune_color(tokens.border),
+            );
+        canvas(shape)
+            .key(format!("mermaid-placeholder-{}", id.raw()))
+            .absolute(0.0, 0.0)
+            .size(w, h)
     }
 
     fn render_asset(&self, node: &Node, entry: &ComputedLayout, id: NodeId) -> El {
@@ -1301,6 +1653,8 @@ pub fn render_world(s: &ViewerState, graph: &SceneGraph) -> Vec<El> {
         s.theme,
         &s.selection,
         &s.assets,
+        &s.mermaid,
+        s.camera.scale(),
         s.engine.project_root(),
     )
     .render_scene()

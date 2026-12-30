@@ -12,6 +12,7 @@ workspace = true
 
 [dependencies]
 solidraw-core.workspace = true
+solidraw-layout.workspace = true
 solidraw-tsx.workspace = true
 rquickjs = { workspace = true, features = ["loader"] }
 serde.workspace = true

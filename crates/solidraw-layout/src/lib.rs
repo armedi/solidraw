@@ -33,7 +33,8 @@ pub use style::{
     NOTE_ANCHOR_MARGIN, TABLE_CELL_PADDING_X, TABLE_CELL_PADDING_Y, TITLE_FONT_SIZE, TextStyle,
 };
 pub use text::{
-    FONT_MONO_BOLD, FONT_MONO_REGULAR, FONT_SANS_BOLD, FONT_SANS_REGULAR, TextSystem, bundled_fonts,
+    FONT_MONO_BOLD, FONT_MONO_REGULAR, FONT_SANS_BOLD, FONT_SANS_REGULAR, TextSystem, WrapMode,
+    bundled_fonts,
 };
 pub use turn::Turn;
 

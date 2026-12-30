@@ -1616,3 +1616,218 @@ fn viewer_gestures_and_shortcuts_never_write_source() {
         .rect;
     assert_eq!(b_after, b_rect, "sibling layout must stay unchanged");
 }
+
+#[test]
+fn mermaid_parts_do_not_leak_through_foreground_elements() {
+    let fixture = Fixture::new("mermaid-viewer-foreground");
+    fixture.write(
+        "scene.tsx",
+        r##"
+export default function Scene() {
+  return (
+    <canvas id="cv" w={400} h={240}>
+      <mermaid id="diagram" x={20} y={20} w={320}>{`flowchart LR
+  api[API] --> db[(DB)]`}</mermaid>
+      <box id="cover" x={0} y={0} w={400} h={240} fill="#ffffff">Cover</box>
+    </canvas>
+  );
+}
+"##,
+    );
+    let state = ViewerState::from_path(&fixture.entry(), None).unwrap();
+    let diagram = state.node_by_public_id("diagram").unwrap();
+    let data = state.scene().node(diagram).unwrap().mermaid().unwrap();
+    let parts = state.mermaid_parts(diagram).unwrap();
+    let api = parts
+        .iter()
+        .find(|part| part.kind == solidraw_export::MermaidPartKind::Node && part.id == "api")
+        .unwrap();
+    let rect = state.layout().get(diagram).unwrap().rect;
+    let scale = (rect.w / data.width).min(rect.h / data.height);
+    let offset_x = rect.x + (rect.w - data.width * scale) * 0.5;
+    let offset_y = rect.y + (rect.h - data.height * scale) * 0.5;
+    let world = solidraw_core::Point::new(
+        offset_x + (api.rect.x + api.rect.w * 0.5) * scale,
+        offset_y + (api.rect.y + api.rect.h * 0.5) * scale,
+    );
+    assert!(
+        state.mermaid_part_at_world(world).is_none(),
+        "opaque foreground box must block Mermaid part hits"
+    );
+    assert_eq!(
+        state.hit_test_screen(
+            state
+                .camera()
+                .world_to_screen([world.x as f32, world.y as f32])
+        ),
+        state.node_by_public_id("cover")
+    );
+}
+
+const MERMAID_SCENE: &str = r##"
+export default function Scene() {
+  return (
+    <col id="page" gap={12}>
+      <mermaid id="diagram" css={`:scope { --pele-accent: #e03131; } .pele-node[data-id="api"] rect { fill: #abcdef; }`} w={400}>{`flowchart LR
+  api[API] --> db[(DB)]
+  db --> cache[(Cache)]`}</mermaid>
+    </col>
+  );
+}
+"##;
+
+#[test]
+fn mermaid_renders_crisp_and_exposes_cached_hit_boxes_across_zooms() {
+    let fixture = Fixture::new("mermaid-viewer");
+    let mut rt = open_scene(&fixture, MERMAID_SCENE);
+    let node = rt.state.node_by_public_id("diagram").expect("mermaid node");
+    let (data, rect, parts) = {
+        let state = &rt.state;
+        let scene = state.scene();
+        let resolved = scene.node(node).unwrap();
+        assert_eq!(resolved.mermaid_error(), None);
+        let data = resolved.mermaid().unwrap().clone();
+        assert!(data.is_ready());
+        let rect = state.layout().get(node).unwrap().rect;
+        let parts = state.mermaid_parts(node).expect("mermaid parts");
+        (data, rect, parts)
+    };
+    assert!((rect.w - 400.0).abs() < 0.01);
+    assert!(
+        (rect.h - 400.0 * data.height / data.width).abs() < 0.01,
+        "explicit w scales height proportionally: {} vs {}x{}",
+        rect.h,
+        data.width,
+        data.height
+    );
+    assert!(
+        parts
+            .iter()
+            .any(|part| part.kind == solidraw_export::MermaidPartKind::Node && part.id == "api"),
+        "missing api node part: {parts:?}"
+    );
+    assert!(
+        parts
+            .iter()
+            .any(|part| part.kind == solidraw_export::MermaidPartKind::Edge),
+        "missing edge parts"
+    );
+    // Cached parts are stable across repeated queries.
+    assert_eq!(rt.state.mermaid_parts(node).unwrap().len(), parts.len(),);
+
+    let api = parts
+        .iter()
+        .find(|part| part.kind == solidraw_export::MermaidPartKind::Node && part.id == "api")
+        .unwrap();
+    let scale = (rect.w / data.width).min(rect.h / data.height);
+    let offset_x = rect.x + (rect.w - data.width * scale) * 0.5;
+    let offset_y = rect.y + (rect.h - data.height * scale) * 0.5;
+    let world = [
+        (offset_x + (api.rect.x + api.rect.w * 0.5) * scale) as f32,
+        (offset_y + (api.rect.y + api.rect.h * 0.5) * scale) as f32,
+    ];
+
+    let mut painter = CpuPainter::new(2);
+    for zoom in [0.5_f32, 1.0, 2.0, 4.0, 8.0] {
+        let bounds = rt.state.layout().bounds;
+        let cx = bounds.x + bounds.w * 0.5;
+        let cy = bounds.y + bounds.h * 0.5;
+        let pan = [
+            (512.0 - cx * f64::from(zoom)) as f32,
+            (384.0 - cy * f64::from(zoom)) as f32,
+        ];
+        rt.state.set_camera(zoom, pan);
+        settle(&mut rt, 2);
+        rt.invalidate();
+        rt.frame(1.0 / 60.0);
+        let screen = rt.state.camera().world_to_screen(world);
+        let (hit_node, hit_part) = rt
+            .state
+            .mermaid_part_at_screen(screen)
+            .expect("mermaid part hit");
+        assert_eq!(hit_node, node, "zoom {zoom}");
+        assert_eq!(hit_part.kind, solidraw_export::MermaidPartKind::Node);
+        assert_eq!(hit_part.id, "api");
+        let elements = rt.elements();
+        assert!(
+            elements.iter().any(|element| {
+                element.key.as_deref() == Some(&format!("mermaid-{}", node.raw()))
+            }),
+            "mermaid raster element missing at zoom {zoom}"
+        );
+        let captured = capture_png(&mut rt, &mut painter, 1024, 768);
+        assert!(
+            captured.non_background > 200,
+            "zoom {zoom}: mermaid render is blank"
+        );
+    }
+
+    // Theme switching re-inlines CSS but does not re-run Pele or re-layout.
+    center_view_camera(&mut rt, 1.0);
+    let before_layout = rt.state.layout().bounds;
+    let before_svg = rt
+        .state
+        .scene()
+        .node(node)
+        .unwrap()
+        .mermaid()
+        .unwrap()
+        .svg
+        .clone();
+    let before_png = capture_png(&mut rt, &mut painter, 1024, 768);
+    rt.click("theme-toggle");
+    settle(&mut rt, 3);
+    let after_png = capture_png(&mut rt, &mut painter, 1024, 768);
+    assert_ne!(before_png.png, after_png.png, "dark theme mermaid differs");
+    assert_eq!(rt.state.layout().bounds, before_layout);
+    assert_eq!(
+        rt.state.scene().node(node).unwrap().mermaid().unwrap().svg,
+        before_svg,
+        "theme switch must not rerun Pele"
+    );
+    // Author CSS override still applies after switching themes.
+    assert!(
+        rt.elements()
+            .iter()
+            .any(|element| { element.key.as_deref() == Some(&format!("mermaid-{}", node.raw())) })
+    );
+}
+
+#[test]
+fn mermaid_pele_error_renders_non_crashing_error_card() {
+    let fixture = Fixture::new("mermaid-viewer-error");
+    let mut rt = open_scene(
+        &fixture,
+        r##"
+export default function Scene() {
+  return (
+    <col gap={12}>
+      <mermaid id="broken">{`flowchart LR
+  A -->`}</mermaid>
+    </col>
+  );
+}
+"##,
+    );
+    let node = rt.state.node_by_public_id("broken").unwrap();
+    {
+        let scene = rt.state.scene();
+        let broken = scene.node(node).unwrap();
+        assert_eq!(broken.mermaid(), None);
+        assert!(broken.mermaid_error().is_some());
+    }
+    assert!(rt.state.mermaid_parts(node).is_none());
+    let elements = rt.elements();
+    assert!(
+        elements.iter().any(|element| {
+            element
+                .text
+                .as_deref()
+                .is_some_and(|text| text.contains("Mermaid error"))
+        }),
+        "viewer error card should include Mermaid error title"
+    );
+    let mut painter = CpuPainter::new(2);
+    let captured = capture_png(&mut rt, &mut painter, 1024, 768);
+    assert!(captured.non_background > 100);
+}

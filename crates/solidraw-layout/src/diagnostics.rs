@@ -41,12 +41,14 @@ pub enum DiagnosticCode {
     ClippedText,
     /// Content extends past a `<frame>` with an explicit size.
     FrameOverflow,
+    /// A `<mermaid>` diagram source is empty or Pele rejected it.
+    MermaidError,
 }
 
 impl DiagnosticCode {
     pub fn severity(self) -> Severity {
         match self {
-            Self::DuplicateId | Self::UnresolvedReference => Severity::Error,
+            Self::DuplicateId | Self::UnresolvedReference | Self::MermaidError => Severity::Error,
             Self::OverlappingNodes | Self::ClippedText | Self::FrameOverflow => Severity::Warning,
         }
     }
@@ -99,6 +101,7 @@ pub fn diagnose(graph: &SceneGraph, layout: &LayoutResult) -> LayoutDiagnostics 
     };
     check.duplicate_ids(&order);
     check.references(&order);
+    check.mermaid_errors(&order);
     check.overlaps(&order);
     check.clipped_text(&order);
     check.frame_overflow(&order);
@@ -258,6 +261,37 @@ impl Check<'_> {
         }
     }
 
+    fn mermaid_errors(&mut self, order: &[NodeId]) {
+        for id in order {
+            let Some(node) = self.graph.node(*id) else {
+                continue;
+            };
+            if node.kind() != ElementKind::Mermaid {
+                continue;
+            }
+            let message = match (node.mermaid_error(), node.mermaid()) {
+                (Some(error), _) => Some(error.to_owned()),
+                (None, Some(_)) => None,
+                (None, None) if self.graph.text_content(*id).trim().is_empty() => {
+                    Some("Mermaid source is empty.".to_owned())
+                }
+                (None, None) => None,
+            };
+            let Some(message) = message else {
+                continue;
+            };
+            let text = format!("{}: {message}", self.name(*id));
+            self.report(
+                DiagnosticCode::MermaidError,
+                *id,
+                None,
+                Vec::new(),
+                text,
+                self.drawn(*id),
+            );
+        }
+    }
+
     /// Whether an element draws something that an overlap would hide. Bare
     /// layout containers do not, and table parts belong to their table.
     fn is_drawn(&self, id: NodeId) -> bool {
@@ -268,6 +302,7 @@ impl Check<'_> {
             | ElementKind::Note
             | ElementKind::Frame
             | ElementKind::Svg
+            | ElementKind::Mermaid
             | ElementKind::Image => true,
             ElementKind::Row | ElementKind::Col | ElementKind::Grid => false,
             ElementKind::Canvas => self.graph.node(id).is_some_and(|node| {
@@ -387,6 +422,9 @@ impl Check<'_> {
 
     fn clipped_text(&mut self, order: &[NodeId]) {
         for id in order {
+            if self.kind(*id) == ElementKind::Mermaid {
+                continue;
+            }
             let Some(layout) = self.layout.get(*id) else {
                 continue;
             };

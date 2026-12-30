@@ -15,6 +15,7 @@ use crate::{
     error::JsError,
     host::HandleTable,
     loader::{ModuleTable, RUNTIME_ID},
+    mermaid::{MermaidRenderer, resolve_mermaids},
     reload::merge_graph,
     session::{Session, finalize_session, js_error, settle_ctx},
 };
@@ -109,6 +110,7 @@ pub struct QuickJsEngine {
     last_root: Option<PathBuf>,
     last_entry: Option<PathBuf>,
     session: Option<Session>,
+    mermaid: MermaidRenderer,
     empty_scene: RefCell<SceneGraph>,
 }
 
@@ -126,6 +128,7 @@ impl QuickJsEngine {
             last_root: None,
             last_entry: None,
             session: None,
+            mermaid: MermaidRenderer::new(),
             empty_scene: RefCell::new(SceneGraph::new()),
         }
     }
@@ -137,6 +140,7 @@ impl QuickJsEngine {
             last_root: None,
             last_entry: None,
             session: None,
+            mermaid: MermaidRenderer::new(),
             empty_scene: RefCell::new(SceneGraph::new()),
         }
     }
@@ -211,7 +215,7 @@ impl QuickJsEngine {
     /// Advance the deterministic timer clock and drain due timers.
     pub fn advance_time(&mut self, milliseconds: f64) -> Result<(), JsError> {
         let session = self.session.as_ref().ok_or(JsError::NoScene)?;
-        session.with_context(|ctx| {
+        let result = session.with_context(|ctx| {
             let advance: Function = ctx
                 .globals()
                 .get("__solidraw_advance_clock")
@@ -220,9 +224,10 @@ impl QuickJsEngine {
                 .call::<_, f64>((milliseconds,))
                 .map_err(|error| js_error(ctx, error))?;
             settle_ctx(ctx)
-        })?;
+        });
         finalize_session(&session.state);
-        Ok(())
+        resolve_mermaids(&session.state, &mut self.mermaid)?;
+        result
     }
 
     fn load_scene_impl(&mut self, entry_path: &Path) -> Result<(), JsError> {
@@ -230,6 +235,7 @@ impl QuickJsEngine {
         let graph = prepare_graph(&root, &entry)?;
         let table = ModuleTable::from_graph(&graph)?;
         let session = Session::create(table)?;
+        resolve_mermaids(&session.state, &mut self.mermaid)?;
         let old = self.session.replace(session);
         drop(old);
         self.last_root = Some(root);
@@ -298,6 +304,7 @@ impl QuickJsEngine {
             fresh_guard.logs = logs;
         }
 
+        resolve_mermaids(&fresh_state, &mut self.mermaid)?;
         let old_session = self.session.replace(new_session);
         drop(old_session);
         self.last_root = Some(root);
@@ -342,7 +349,7 @@ impl QuickJsEngine {
         let state = session.state.clone();
         let event_type = event.to_owned();
         let rejection_mark = state.borrow().unhandled_rejections.len();
-        session.with_context(|ctx| {
+        let result = session.with_context(|ctx| {
             let target_handle = {
                 let mut st = state.borrow_mut();
                 st.handles.handle_for(node_id)
@@ -408,7 +415,9 @@ impl QuickJsEngine {
                 });
             }
             settle_result
-        })
+        });
+        resolve_mermaids(&state, &mut self.mermaid)?;
+        result
     }
 
     fn resolve_paths(&self, entry_path: &Path) -> Result<(PathBuf, PathBuf), JsError> {

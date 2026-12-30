@@ -17,9 +17,13 @@ use rune::{
     AppSpec, Color, Cursor, Cx, Drag, El, Key, KeyEvent, MagnifyEvent, Phase, PointerButton,
     PointerEvent, TextStyle, Tx, WakeKey, Waker, WheelEvent, col, el, row, text,
 };
-use solidraw_core::{NodeId, Point, Rect, SceneGraph, SourceLoc, Theme, ThemeTokens};
+use solidraw_core::{
+    ElementKind, NodeId, Point, PropName, PropValue, Rect, SceneGraph, SourceLoc, Theme,
+    ThemeTokens,
+};
+use solidraw_export::MermaidPart;
 use solidraw_js::{EventPayload, JsError, QuickJsEngine};
-use solidraw_layout::{LayoutEngine, LayoutResult};
+use solidraw_layout::{LayoutEngine, LayoutResult, Turn};
 
 use crate::{
     cli::OpenArgs,
@@ -30,7 +34,7 @@ use crate::{
 use camera::FIT_PADDING;
 pub use camera::ViewerCamera;
 use hit::{ARROW_HIT_TOLERANCE_PX, hit_test_world, marquee_hit};
-use render::{AssetCache, arrow_tolerance_world, render_world};
+use render::{AssetCache, MermaidCache, arrow_tolerance_world, render_world};
 use turn::drawn_bounds;
 use watch::{FileWatch, discover_watched_files};
 
@@ -53,6 +57,7 @@ pub struct ViewerState {
     marquee: Option<Marquee>,
     error: Option<String>,
     assets: AssetCache,
+    mermaid: RefCell<MermaidCache>,
     watch: Option<FileWatch>,
     interaction: Interaction,
     space_down: bool,
@@ -188,6 +193,7 @@ impl ViewerState {
             marquee: None,
             error: None,
             assets: RefCell::new(HashMap::new()),
+            mermaid: RefCell::new(MermaidCache::new()),
             watch: None,
             interaction: Interaction::Idle,
             space_down: false,
@@ -226,6 +232,7 @@ impl ViewerState {
                     self.error = None;
                     self.refresh_diagnostics();
                     self.assets.borrow_mut().clear();
+                    self.mermaid.borrow_mut().clear();
                     let mut tx = Tx::default();
                     self.camera
                         .fit_rect(drawn_bounds(&self.scene, &self.layout), &mut tx);
@@ -249,6 +256,7 @@ impl ViewerState {
             Ok((scene, layout)) => {
                 self.scene = scene;
                 self.layout = layout;
+                self.mermaid.borrow_mut().prune(&self.scene);
                 true
             }
             Err(error) => {
@@ -329,6 +337,88 @@ impl ViewerState {
         )
     }
 
+    /// Cached Pele semantic sub-element hit boxes for a `<mermaid>` node, in
+    /// the diagram's SVG user-space coordinates.
+    pub fn mermaid_parts(&self, node: NodeId) -> Option<Vec<MermaidPart>> {
+        let node_ref = self.scene.node(node)?;
+        if node_ref.kind() != ElementKind::Mermaid {
+            return None;
+        }
+        let data = node_ref.mermaid()?;
+        if node_ref.mermaid_error().is_some() {
+            return None;
+        }
+        let css = node_ref
+            .prop(&PropName::Css)
+            .and_then(PropValue::as_str)
+            .unwrap_or("");
+        self.mermaid.borrow_mut().parts(node, data, self.theme, css)
+    }
+
+    /// Resolve the Pele sub-element under a screen point, if it lies inside a
+    /// rendered `<mermaid>` node. Parts are ordered leaf-first.
+    pub fn mermaid_part_at_screen(&self, at: [f32; 2]) -> Option<(NodeId, MermaidPart)> {
+        let world = self.camera.point_at_screen(at);
+        self.mermaid_part_at_world(world)
+    }
+
+    /// Resolve the Pele sub-element under a world point.
+    pub fn mermaid_part_at_world(&self, world: Point) -> Option<(NodeId, MermaidPart)> {
+        let id = hit_test_world(
+            &self.scene,
+            &self.layout,
+            world,
+            arrow_tolerance_world(self),
+        )?;
+        let node = self.scene.node(id)?;
+        if node.kind() != ElementKind::Mermaid {
+            return None;
+        }
+        let data = node.mermaid()?;
+        let (view_w, view_h) = data.intrinsic_size()?;
+        let entry = self.layout.get(id)?;
+        let local = Turn::of(&self.scene, &self.layout, id).undo_point(world);
+        if !entry.rect.contains(local) {
+            return None;
+        }
+        // Respect frame/table clipping of ancestor containers.
+        let mut ancestor = self.scene.parent(id);
+        while let Some(container) = ancestor {
+            let container_node = self.scene.node(container)?;
+            if matches!(
+                container_node.kind(),
+                ElementKind::Frame | ElementKind::Table
+            ) {
+                let container_entry = self.layout.get(container)?;
+                let point = Turn::of(&self.scene, &self.layout, container).undo_point(world);
+                if !container_entry.rect.contains(point) {
+                    return None;
+                }
+            }
+            ancestor = self.scene.parent(container);
+        }
+        let rect = entry.rect;
+        let scale = (rect.w / view_w).min(rect.h / view_h);
+        if !scale.is_finite() || scale <= 0.0 {
+            return None;
+        }
+        let offset_x = rect.x + (rect.w - view_w * scale) * 0.5;
+        let offset_y = rect.y + (rect.h - view_h * scale) * 0.5;
+        let q = Point::new((local.x - offset_x) / scale, (local.y - offset_y) / scale);
+        if q.x < 0.0 || q.y < 0.0 || q.x > view_w || q.y > view_h {
+            return None;
+        }
+        let css = node
+            .prop(&PropName::Css)
+            .and_then(PropValue::as_str)
+            .unwrap_or("");
+        let parts = self.mermaid.borrow_mut().parts(id, data, self.theme, css)?;
+        parts
+            .into_iter()
+            .find(|part| part.rect.contains(q))
+            .map(|part| (id, part))
+    }
+
     /// Reload the active page from disk, preserving camera and selection; failures keep the last
     /// good scene/layout and surface a banner error.
     pub fn reload_from_disk(&mut self) -> bool {
@@ -349,6 +439,7 @@ impl ViewerState {
                         .collect();
                     self.refresh_diagnostics();
                     self.assets.borrow_mut().clear();
+                    self.mermaid.borrow_mut().clear();
                 }
                 // Refresh even after a failed reload so newly added broken imports in other
                 // directories become watched and can recover.
@@ -379,6 +470,7 @@ impl ViewerState {
                     self.selection.clear();
                     self.refresh_diagnostics();
                     self.assets.borrow_mut().clear();
+                    self.mermaid.borrow_mut().clear();
                 }
                 self.refresh_watch();
                 true
