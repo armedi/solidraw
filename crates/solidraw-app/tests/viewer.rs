@@ -95,9 +95,8 @@ export default function Scene() {
       <frame id="frame" title="Details" pad={12}>
         <text id="frame-body">Frame body</text>
       </frame>
-      <table id="table" title="Rows">
-        <tr><th>Name</th><th>Value</th></tr>
-        <tr><td>Alpha</td><td>1</td></tr>
+      <table id="table" title="Rows" striped columns={[{ label: "Name" }, { label: "Value" }]}>
+        <tr><text>Alpha</text><text>1</text></tr>
       </table>
       <note id="note" title="Hint" anchor="a" side="right">Remember to save</note>
     </col>
@@ -517,9 +516,8 @@ export default function Scene() {
       <text id="text">Plain text</text>
       <frame id="frame" title="Frame"><text>body</text></frame>
       <note id="note" title="Note" anchor="text" side="right">note body</note>
-      <table id="table" title="Table">
-        <tr><th>H</th><th>V</th></tr>
-        <tr><td>D</td><td>2</td></tr>
+      <table id="table" title="Table" columns={[{ label: "H" }, { label: "V" }]}>
+        <tr><text>D</text><text>2</text></tr>
       </table>
       <svg id="svg" w={80} h={60}>{'<circle cx="40" cy="30" r="20" fill="#2563eb" />'}</svg>
       <image id="image" w={64} h={48} src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=" />
@@ -987,6 +985,56 @@ export default function Scene() {
     let a = center_on_screen(&rt, "a");
     assert_eq!(rt.state.hit_test_screen(a), rt.state.node_by_public_id("a"));
     settle(&mut rt, 1);
+}
+
+#[test]
+fn table_chrome_renders_in_both_themes_and_cell_click_bubbles_to_row() {
+    let fixture = Fixture::new("table-chrome");
+    let mut rt = open_scene(
+        &fixture,
+        r#"
+import { createSignal } from "solid-js";
+export default function Scene() {
+  const [count, setCount] = createSignal(0);
+  return (
+    <col gap={12}>
+      <table
+        id="table"
+        title="Quarterly"
+        striped
+        borders="grid"
+        columns={[{ label: "Name" }, { label: "Amount", align: "end" }]}
+      >
+        <tr id="row" onClick={() => setCount((value) => value + 1)}>
+          <text id="cell">Alpha</text>
+          <text>10</text>
+        </tr>
+        <tr section><text>Group</text></tr>
+        <tr footer fill="blue"><text colSpan={2}>Total</text></tr>
+      </table>
+      <text id="status">{count()}</text>
+    </col>
+  );
+}
+"#,
+    );
+    center_view_camera(&mut rt, 1.5);
+    let mut painter = CpuPainter::new(2);
+    let light = capture_png(&mut rt, &mut painter, 1024, 768);
+    assert!(light.non_background > 500, "light table chrome renders");
+    rt.click("theme-toggle");
+    settle(&mut rt, 2);
+    center_view_camera(&mut rt, 1.5);
+    let dark = capture_png(&mut rt, &mut painter, 1024, 768);
+    assert!(dark.non_background > 500, "dark table chrome renders");
+    assert_ne!(light.png, dark.png, "light and dark table themes differ");
+
+    let at = center_on_screen(&rt, "cell");
+    rt.pointer_move(at[0], at[1]);
+    rt.pointer_down(at[0], at[1]);
+    rt.pointer_up(at[0], at[1]);
+    settle(&mut rt, 4);
+    assert_eq!(text_of(&rt, "status"), "1");
 }
 
 #[test]

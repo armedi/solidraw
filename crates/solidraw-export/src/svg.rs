@@ -11,6 +11,7 @@ use solidraw_core::{
 };
 use solidraw_layout::{
     ComputedLayout, LaidOutLine, LayoutResult, LineRole, ResolvedShape, RoutedArrow,
+    header_line_color, table_chrome,
 };
 
 use crate::ExportError;
@@ -369,7 +370,7 @@ impl<'a> Emitter<'a> {
                         draw_shape(&mut self.out, &shape, entry.rect, fill, stroke, 1.0);
                     }
                     let color = self
-                        .prop_color(&node, &PropName::Color, ColorRole::Text)
+                        .node_text_color(&node, id)
                         .unwrap_or(self.tokens().text);
                     draw_lines(&mut self.out, &entry.text_lines, color, color);
                 }
@@ -390,34 +391,20 @@ impl<'a> Emitter<'a> {
                     self.render_image_asset(&node, entry.rect);
                 }
             }
-            ElementKind::Th | ElementKind::Td => {
+            ElementKind::Tr => {
                 if inside_table {
-                    self.render_table_cell_text(&node, layout_entry.as_ref());
                     self.render_children(id, true);
                 } else {
                     if let Some(entry) = layout_entry.as_ref() {
-                        let tokens = self.tokens();
-                        let header = is_header_cell(self.graph, id);
-                        let fill = self
-                            .prop_color(&node, &PropName::Fill, ColorRole::Fill)
-                            .or_else(|| header.then_some(tokens.palette.blue.soft));
-                        let stroke = self
-                            .prop_color(&node, &PropName::Stroke, ColorRole::Stroke)
-                            .or_else(|| {
-                                self.table_ancestor_color(id, &PropName::Stroke, ColorRole::Stroke)
-                            })
-                            .unwrap_or(tokens.border);
-                        if fill.is_some() || stroke.a != 0 {
-                            draw_rect(&mut self.out, entry.rect, 0.0, fill, Some(stroke), 1.0);
+                        let fill = self.prop_color(&node, &PropName::Fill, ColorRole::Fill);
+                        if let Some(fill) = fill
+                            && fill.a != 0
+                        {
+                            draw_rect(&mut self.out, entry.rect, 0.0, Some(fill), None, 1.0);
                         }
-                        let color = self.cell_text_color(&node, id, header);
-                        draw_lines(&mut self.out, &entry.text_lines, color, color);
                     }
                     self.render_children(id, false);
                 }
-            }
-            ElementKind::Thead | ElementKind::Tbody | ElementKind::Tr if inside_table => {
-                self.render_children(id, true);
             }
             _ => self.render_container(&node, layout_entry.as_ref(), inside_table, id),
         }
@@ -459,9 +446,7 @@ impl<'a> Emitter<'a> {
                         .unwrap_or(ResolvedShape::Rect { radius: 0.0 });
                     draw_shape(&mut self.out, &shape, entry.rect, fill, stroke, 1.5);
                 }
-                let color = self
-                    .prop_color(node, &PropName::Color, ColorRole::Text)
-                    .unwrap_or(self.tokens().text);
+                let color = self.node_text_color(node, id).unwrap_or(self.tokens().text);
                 draw_lines(&mut self.out, &entry.text_lines, color, color);
             }
         }
@@ -491,7 +476,7 @@ impl<'a> Emitter<'a> {
                 1.5,
             );
             let color = self
-                .prop_color(node, &PropName::Color, ColorRole::Text)
+                .node_text_color(node, node.id())
                 .unwrap_or(self.tokens().text);
             draw_lines(&mut self.out, &entry.text_lines, color, color);
         }
@@ -546,7 +531,7 @@ impl<'a> Emitter<'a> {
             );
         }
         let body_color = self
-            .prop_color(node, &PropName::Color, ColorRole::Text)
+            .node_text_color(node, node.id())
             .unwrap_or(self.tokens().text);
         draw_lines(&mut self.out, &entry.text_lines, body_color, body_color);
 
@@ -590,7 +575,7 @@ impl<'a> Emitter<'a> {
         let stroke = self
             .prop_color(node, &PropName::Stroke, ColorRole::Stroke)
             .unwrap_or(palette.solid);
-        let authored = self.prop_color(node, &PropName::Color, ColorRole::Text);
+        let authored = self.node_text_color(node, node.id());
         let body_color = authored.unwrap_or(palette.text);
         let title_color = authored.unwrap_or(palette.text);
         draw_rect(&mut self.out, rect, radius, Some(fill), None, 1.0);
@@ -604,106 +589,63 @@ impl<'a> Emitter<'a> {
             self.render_children(node.id(), true);
             return;
         };
-        let tokens = self.tokens();
-        let rect = entry.rect;
-        let radius = visual_radius(node, entry, 6.0);
-        let fill = self
-            .prop_color(node, &PropName::Fill, ColorRole::Fill)
-            .unwrap_or(tokens.surface);
-        let stroke = self
-            .prop_color(node, &PropName::Stroke, ColorRole::Stroke)
-            .unwrap_or(tokens.border);
-        let clip = self.add_clip_rect(rect, radius);
-
-        draw_rect(&mut self.out, rect, radius, Some(fill), None, 1.0);
-        self.out
-            .push_str(&format!("<g clip-path=\"url(#{clip})\">\n"));
-
-        let has_title = entry
-            .text_lines
-            .iter()
-            .any(|line| line.role == LineRole::Title);
-        if has_title {
-            let band_h = (entry.content_rect.y - rect.y).max(0.0);
-            if band_h > 0.5 {
-                draw_rect(
-                    &mut self.out,
-                    Rect::new(rect.x, rect.y, rect.w, band_h),
-                    0.0,
-                    Some(tokens.grid),
-                    None,
-                    1.0,
-                );
-            }
-        }
-
-        // Cell backgrounds and grid lines come directly from laid-out cells so
-        // spanning cells produce the correct missing inner lines.
-        let descendants: Vec<NodeId> = self.graph.descendants(node.id()).collect();
-        for cell_id in descendants {
-            let Some(cell) = self.graph.node(cell_id).cloned() else {
-                continue;
-            };
-            if !matches!(cell.kind(), ElementKind::Th | ElementKind::Td) {
-                continue;
-            }
-            let Some(cell_layout) = self.layout.get(cell_id) else {
-                continue;
-            };
-            let header = is_header_cell(self.graph, cell_id);
-            let cell_fill = self
-                .prop_color(&cell, &PropName::Fill, ColorRole::Fill)
-                .or_else(|| header.then_some(tokens.palette.blue.soft));
-            let cell_stroke = self
-                .prop_color(&cell, &PropName::Stroke, ColorRole::Stroke)
-                .unwrap_or(stroke);
-            draw_rect(
-                &mut self.out,
-                cell_layout.rect,
-                0.0,
-                cell_fill,
-                Some(cell_stroke),
-                1.0,
-            );
-        }
-
-        let body_color = self
-            .prop_color(node, &PropName::Color, ColorRole::Text)
-            .unwrap_or(self.tokens().text);
-        draw_lines(&mut self.out, &entry.text_lines, body_color, body_color);
-        self.render_children(node.id(), true);
-        self.out.push_str("</g>\n");
-        draw_rect(&mut self.out, rect, radius, None, Some(stroke), 1.0);
-    }
-
-    fn render_table_cell_text(&mut self, node: &Node, entry: Option<&ComputedLayout>) {
-        let Some(entry) = entry else {
+        let Some(chrome) = table_chrome(self.graph, self.layout, node.id(), self.theme) else {
+            self.render_children(node.id(), true);
             return;
         };
-        let header = is_header_cell(self.graph, node.id());
-        let color = self.cell_text_color(node, node.id(), header);
-        draw_lines(&mut self.out, &entry.text_lines, color, color);
-    }
+        let rect = entry.rect;
+        let radius = visual_radius(node, entry, 6.0);
+        let clip = self.add_clip_rect(rect, radius);
 
-    fn cell_text_color(&self, node: &Node, id: NodeId, header: bool) -> Rgba {
-        let tokens = self.tokens();
-        self.prop_color(node, &PropName::Color, ColorRole::Text)
-            .or_else(|| self.table_ancestor_color(id, &PropName::Color, ColorRole::Text))
-            .unwrap_or(if header {
-                tokens.palette.blue.text
-            } else {
-                tokens.text
-            })
-    }
-
-    fn table_ancestor_color(&self, id: NodeId, name: &PropName, role: ColorRole) -> Option<Rgba> {
-        let mut cursor = self.graph.parent(id);
-        while let Some(parent) = cursor {
-            let node = self.graph.node(parent)?;
-            if node.kind() == ElementKind::Table {
-                return self.prop_color(node, name, role);
+        draw_rect(&mut self.out, rect, radius, Some(chrome.surface), None, 1.0);
+        self.out
+            .push_str(&format!("<g clip-path=\"url(#{clip})\">\n"));
+        for fill in &chrome.fills {
+            draw_rect(&mut self.out, fill.rect, 0.0, Some(fill.color), None, 1.0);
+        }
+        for rule in &chrome.rules {
+            draw_rect(&mut self.out, rule.rect, 0.0, Some(rule.color), None, 1.0);
+        }
+        if let Some(table) = self.layout.table(node.id()) {
+            for line in &entry.text_lines {
+                let color = match line.role {
+                    LineRole::Title => chrome.title_text,
+                    LineRole::Label => header_line_color(&chrome, table, line, self.theme),
+                    _ => chrome.body_text,
+                };
+                draw_line_text(&mut self.out, line, color);
             }
-            cursor = self.graph.parent(parent);
+        }
+        self.render_children(node.id(), true);
+        self.out.push_str("</g>\n");
+        if let Some(frame) = chrome.frame {
+            draw_rect(&mut self.out, rect, radius, None, Some(frame), 1.0);
+        }
+    }
+
+    fn node_text_color(&self, node: &Node, id: NodeId) -> Option<Rgba> {
+        self.prop_color(node, &PropName::Color, ColorRole::Text)
+            .or_else(|| self.table_text_color(id))
+    }
+
+    fn table_text_color(&self, id: NodeId) -> Option<Rgba> {
+        let mut cursor = Some(id);
+        while let Some(current) = cursor {
+            let node = self.graph.node(current)?;
+            if node.kind() == ElementKind::Table {
+                return self.prop_color(node, &PropName::Color, ColorRole::Text);
+            }
+            if let Some(column) = self.layout.column_for_cell(current) {
+                if let Some(color) = self.prop_color(node, &PropName::Color, ColorRole::Text) {
+                    return Some(color);
+                }
+                if let Some(token) = column.color.as_deref()
+                    && let Some(color) = self.theme.resolve(token, ColorRole::Text)
+                {
+                    return Some(color);
+                }
+            }
+            cursor = self.graph.parent(current);
         }
         None
     }
@@ -804,21 +746,6 @@ impl<'a> Emitter<'a> {
             .push_str(&format!("<clipPath id=\"{id}\"{turn}>{shape}</clipPath>\n"));
         id
     }
-}
-
-fn is_header_cell(graph: &SceneGraph, cell_id: NodeId) -> bool {
-    let mut cursor = Some(cell_id);
-    while let Some(id) = cursor {
-        let Some(node) = graph.node(id) else {
-            break;
-        };
-        match node.kind() {
-            ElementKind::Th | ElementKind::Thead => return true,
-            ElementKind::Table => return false,
-            _ => cursor = graph.parent(id),
-        }
-    }
-    false
 }
 
 fn resolve_prop_color(
@@ -1062,32 +989,36 @@ fn draw_lines(out: &mut String, lines: &[LaidOutLine], body_color: Rgba, title_c
         } else {
             body_color
         };
-        let family = font_family_css(line.family);
-        let mut text = format!(
-            "<text x=\"{}\" y=\"{}\" font-family=\"{}\" font-size=\"{}\" font-weight=\"{}\"{} xml:space=\"preserve\"",
-            fnum(line.rect.x),
-            fnum(line.baseline),
-            family,
-            fnum(line.font_size),
-            line.weight,
-            color_attrs("fill", Some(color)),
-        );
-        let trimmed = line.text.trim_end();
-        if !trimmed.is_empty()
-            && trimmed.chars().count() > 1
-            && line.rect.w > 0.0
-            && line.rect.w.is_finite()
-        {
-            text.push_str(&format!(
-                " textLength=\"{}\" lengthAdjust=\"spacing\"",
-                fnum(line.rect.w)
-            ));
-        }
-        text.push('>');
-        text.push_str(&escape_xml(&line.text));
-        text.push_str("</text>\n");
-        out.push_str(&text);
+        draw_line_text(out, line, color);
     }
+}
+
+fn draw_line_text(out: &mut String, line: &LaidOutLine, color: Rgba) {
+    let family = font_family_css(line.family);
+    let mut text = format!(
+        "<text x=\"{}\" y=\"{}\" font-family=\"{}\" font-size=\"{}\" font-weight=\"{}\"{} xml:space=\"preserve\"",
+        fnum(line.rect.x),
+        fnum(line.baseline),
+        family,
+        fnum(line.font_size),
+        line.weight,
+        color_attrs("fill", Some(color)),
+    );
+    let trimmed = line.text.trim_end();
+    if !trimmed.is_empty()
+        && trimmed.chars().count() > 1
+        && line.rect.w > 0.0
+        && line.rect.w.is_finite()
+    {
+        text.push_str(&format!(
+            " textLength=\"{}\" lengthAdjust=\"spacing\"",
+            fnum(line.rect.w)
+        ));
+    }
+    text.push('>');
+    text.push_str(&escape_xml(&line.text));
+    text.push_str("</text>\n");
+    out.push_str(&text);
 }
 
 fn font_family_css(family: FontFamily) -> &'static str {

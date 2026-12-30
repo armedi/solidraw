@@ -19,24 +19,28 @@ export default function Plans() {
           <text>Cancel any time</text>
         </box>
       </row>
-      <table id="plans" stroke="gray">
-        <thead>
-          <tr><th>Plan</th><th align="end">Seats</th><th align="end">Price</th></tr>
-        </thead>
-        <tbody>
-          <For each={plans}>
-            {(plan) => (
-              <tr>
-                <td>{plan.name}</td>
-                <td align="end">{plan.seats}</td>
-                <td align="end">{plan.price}</td>
-              </tr>
-            )}
-          </For>
-          <tr>
-            <td colSpan={3}>Prices exclude tax</td>
-          </tr>
-        </tbody>
+      <table
+        id="plans"
+        stroke="gray"
+        striped
+        columns={[
+          { label: "Plan" },
+          { label: "Seats", align: "end" },
+          { label: "Price", align: "end" },
+        ]}
+      >
+        <For each={plans}>
+          {(plan) => (
+            <tr>
+              <text>{plan.name}</text>
+              <text align="end">{plan.seats}</text>
+              <text align="end">{plan.price}</text>
+            </tr>
+          )}
+        </For>
+        <tr footer>
+          <text colSpan={3}>Prices exclude tax</text>
+        </tr>
       </table>
     </frame>
   );

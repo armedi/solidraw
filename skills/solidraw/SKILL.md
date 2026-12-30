@@ -101,9 +101,9 @@ All intrinsic tags are lowercase and DOM-free. Never access `window` or
 | `frame` | Titled artboard / exportable section: `title`, `w`, `h`, `pad`, `gap`, `align`, `justify`, `wrap`, `fill`, `stroke`. Content overflowing an explicit size warns. |
 | `canvas` | The only free-positioning container; direct children use `x`/`y` in canvas coordinates. |
 | `box` | Styled surface / shape / card: `shape` (`rect`, `pill`, `diamond`, `ellipse`, `cylinder`), `fill`, `stroke`, `radius`, `pad`, `gap`, `align`, `justify`, `wrap`, `w`, `h`, and children only. It accepts no `label`; put text in children. |
-| `text` | Text block: children, `size` (`s`/`m`/`l`/`xl`), `weight` (`normal`/`medium`/`bold`), `font` (`sans`/`mono`), `color`, `align` (table cells only), `w`, `h`. |
+| `text` | Text block: children, `size` (`s`/`m`/`l`/`xl`), `weight` (`normal`/`medium`/`bold`), `font` (`sans`/`mono`), `color`, `align` (inside its box or table cell), `w`, `h`. |
 | `arrow` | Connector: `from`/`to` (public id or `[x,y]`), `fromPort`/`toPort`, `route` (`straight`/`elbow`/`curve`), `startHead`/`endHead`, `label`, `bend`, `waypoints` (`[x,y]` tuples). `elbow` has crisp corners. No children. |
-| `table` | Auto-height table with `thead`/`tbody`/`tr`/`th`/`td`; `title`, `w`, `pad`, text styles inherited by cells. Cells accept `colSpan`, `align`, `color`, `fill`, `stroke`, `size`, `weight`, `font`. |
+| `table` | Taffy Grid table with required `columns` (`ColumnDef[]`: `label`, `w`, `align`, `font`, `weight`, `color`), `title`, `w`, `striped`, `borders` (`rows`/`grid`/`none`). Column labels synthesize a bold header row; all labels omitted gives a headerless table. Rows are `<tr>` elements whose direct children are any primitive cell with optional `colSpan`/`rowSpan`; row props `footer`/`section`/`fill`. |
 | `note` | Callout anchored beside an element: `anchor` (required public id), `side` (top/right/bottom/left), `title`, text children, layout props. Missing or invalid anchors are errors. |
 | `svg` | Inline SVG markup via children only, e.g. `<svg w={64} h={64}>{'<circle cx="32" cy="32" r="16" />'}</svg>`; `w`, `h`. |
 | `image` | External project-relative image path (including `.svg`) or safe data URI via `src`; `w`, `h`. Remote URLs are not fetched during export. |

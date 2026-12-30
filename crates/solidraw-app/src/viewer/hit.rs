@@ -18,12 +18,7 @@ fn is_leaf_visual(graph: &SceneGraph, node: &Node) -> bool {
     !holds_elements
         && matches!(
             node.kind(),
-            ElementKind::Box
-                | ElementKind::Text
-                | ElementKind::Th
-                | ElementKind::Td
-                | ElementKind::Svg
-                | ElementKind::Image
+            ElementKind::Box | ElementKind::Text | ElementKind::Svg | ElementKind::Image
         )
 }
 
@@ -46,8 +41,7 @@ fn is_hittable(node: &Node) -> bool {
         | ElementKind::Note
         | ElementKind::Text
         | ElementKind::Table
-        | ElementKind::Th
-        | ElementKind::Td
+        | ElementKind::Tr
         | ElementKind::Svg
         | ElementKind::Image
         | ElementKind::Canvas => true,

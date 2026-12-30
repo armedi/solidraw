@@ -1,9 +1,7 @@
 mod common;
 
 use solidraw_core::{ElementKind, NodeId, PropValue, Rect, SceneGraph};
-use solidraw_layout::{
-    ComputedLayout, HEADER_VERTICAL_PADDING, LayoutEngine, LayoutResult, TABLE_MAX_COLUMN_WIDTH,
-};
+use solidraw_layout::{ComputedLayout, HEADER_VERTICAL_PADDING, LayoutEngine, LayoutResult};
 
 fn elem(
     graph: &mut SceneGraph,
@@ -643,126 +641,291 @@ fn parent_flex_ignores_xy() {
 }
 
 #[test]
-fn table_auto_width_and_colspan() {
-    let mut graph = SceneGraph::new();
-    let table = elem(&mut graph, NodeId::ROOT, ElementKind::Table, &[]);
-    let thead = elem(&mut graph, table, ElementKind::Thead, &[]);
-    let hrow = elem(&mut graph, thead, ElementKind::Tr, &[]);
-    let h1 = elem(&mut graph, hrow, ElementKind::Th, &[]);
-    raw_text(&mut graph, h1, "Endpoint");
-    let h2 = elem(
-        &mut graph,
-        hrow,
-        ElementKind::Th,
-        &[("colSpan", PropValue::from(2.0))],
-    );
-    raw_text(&mut graph, h2, "Latency");
-    let tbody = elem(&mut graph, table, ElementKind::Tbody, &[]);
-    let row1 = elem(&mut graph, tbody, ElementKind::Tr, &[]);
-    let c1 = elem(&mut graph, row1, ElementKind::Td, &[]);
-    raw_text(&mut graph, c1, "Auth");
-    let c2 = elem(&mut graph, row1, ElementKind::Td, &[]);
-    raw_text(&mut graph, c2, "12ms");
-    let c3 = elem(&mut graph, row1, ElementKind::Td, &[]);
-    raw_text(&mut graph, c3, "OK");
-    let row2 = elem(&mut graph, tbody, ElementKind::Tr, &[]);
-    let d1 = elem(&mut graph, row2, ElementKind::Td, &[]);
-    raw_text(&mut graph, d1, "Search");
-    let d2 = elem(&mut graph, row2, ElementKind::Td, &[]);
-    raw_text(&mut graph, d2, "30ms");
-    let d3 = elem(&mut graph, row2, ElementKind::Td, &[]);
-    raw_text(&mut graph, d3, "Slow");
-
-    let result = layout(&graph);
-    let t = node(&result, table);
-    assert!(t.rect.w > 0.0 && t.rect.w <= 3.0 * TABLE_MAX_COLUMN_WIDTH);
-    let h2_layout = node(&result, h2);
+fn table_column_tracks_header_and_colspan() {
+    let scene = common::scene(serde_json::json!([[
+        "table", {
+            "id": "t",
+            "columns": [
+                {"label": "Name"},
+                {"label": "Details"},
+                {"label": "Total", "w": 80}
+            ]
+        },
+        ["tr", {},
+            ["text", {"id": "a"}, "Alpha"],
+            ["text", {"id": "b", "colSpan": 2}, "Spanning information"]],
+        ["tr", {},
+            ["text", {"id": "c"}, "Beta"],
+            ["text", {"id": "d"}, "x"],
+            ["text", {"id": "e"}, "z"]]
+    ]]));
+    let table = scene.result.table(scene.id("t")).expect("table metadata");
+    assert_eq!(table.columns.len(), 3);
+    assert_eq!(table.rows.len(), 3);
+    assert_eq!(table.rows[0].kind, solidraw_layout::TableRowKind::Header);
+    assert!(scene.rect("b").w > scene.rect("a").w);
     assert_close(
-        h2_layout.rect.w,
-        node(&result, c2).rect.w + node(&result, c3).rect.w,
+        scene.rect("b").w,
+        node(&scene.result, scene.id("d")).rect.w + node(&scene.result, scene.id("e")).rect.w,
     );
-    assert!(node(&result, thead).rect.h > 0.0);
-    assert!(node(&result, tbody).rect.h > 0.0);
-    assert!(node(&result, row1).rect.y > t.rect.y);
-    assert!(!node(&result, h1).text_lines.is_empty());
-    assert_eq!(node(&result, h1).text_lines[0].weight, 700);
-    assert!(node(&result, tbody).text_lines.is_empty());
-
-    // Table auto width caps a long natural column at the soft wrap width.
-    let mut graph2 = SceneGraph::new();
-    let table2 = elem(&mut graph2, NodeId::ROOT, ElementKind::Table, &[]);
-    let r = elem(&mut graph2, table2, ElementKind::Tr, &[]);
-    let c = elem(&mut graph2, r, ElementKind::Td, &[]);
-    raw_text(&mut graph2, c, &"wide ".repeat(80));
-    let result2 = layout(&graph2);
-    let t2 = node(&result2, table2);
-    assert!(t2.rect.w <= TABLE_MAX_COLUMN_WIDTH + 0.01);
-    assert!(node(&result2, c).text_lines.len() > 1);
-
-    // Title adds a header band and title line.
-    let mut graph3 = SceneGraph::new();
-    let table3 = elem(
-        &mut graph3,
-        NodeId::ROOT,
-        ElementKind::Table,
-        &[("title", PropValue::from("Results"))],
-    );
-    let r = elem(&mut graph3, table3, ElementKind::Tr, &[]);
-    let c = elem(&mut graph3, r, ElementKind::Td, &[]);
-    raw_text(&mut graph3, c, "OK");
-    let result3 = layout(&graph3);
-    let t3 = node(&result3, table3);
-    assert_eq!(t3.text_lines.len(), 1);
-    assert_eq!(t3.text_lines[0].text, "Results");
-    assert!(t3.content_rect.y > t3.rect.y);
+    assert_close(scene.rect("b").right(), scene.rect("t").right());
+    let table_layout = node(&scene.result, scene.id("t"));
+    let labels: Vec<_> = table_layout
+        .text_lines
+        .iter()
+        .filter(|line| line.role == solidraw_layout::LineRole::Label)
+        .collect();
+    assert_eq!(labels.len(), 3);
+    assert!(labels.iter().all(|line| line.weight == 700));
+    let d = scene.result.get(scene.id("d")).unwrap();
+    assert!(!d.text_lines.is_empty());
+    let row1_y = scene.rect("c").y;
+    let row2_y = scene.result.table(scene.id("t")).unwrap().rows[2].rect.y;
+    assert_close(row1_y, row2_y);
 }
 
 #[test]
-fn table_fixed_width_wraps_and_grows_height_proportionally() {
-    let build = |width: Option<f64>| {
-        let mut graph = SceneGraph::new();
-        let mut props = Vec::new();
-        if let Some(width) = width {
-            props.push(("w", PropValue::from(width)));
-        }
-        let table = elem(&mut graph, NodeId::ROOT, ElementKind::Table, &props);
-        let row = elem(&mut graph, table, ElementKind::Tr, &[]);
-        let a = elem(&mut graph, row, ElementKind::Td, &[]);
-        raw_text(&mut graph, a, &"alpha beta gamma delta epsilon ".repeat(4));
-        let b = elem(&mut graph, row, ElementKind::Td, &[]);
-        raw_text(&mut graph, b, "short");
-        let c = elem(&mut graph, row, ElementKind::Td, &[]);
-        raw_text(&mut graph, c, "tail");
-        (graph, table, row, a, b, c)
+fn table_headerless_and_track_widths() {
+    let headerless = common::scene(serde_json::json!([[
+        "table", {"id": "t", "columns": [{}, {}]},
+        ["tr", {}, ["text", {"id": "a"}, "Left"], ["text", {"id": "b"}, "Right"]],
+        ["tr", {}, ["text", {"id": "c"}, "One"], ["text", {"id": "d"}, "Two"]]
+    ]]));
+    let table = headerless.result.table(headerless.id("t")).unwrap();
+    assert_eq!(table.rows.len(), 2);
+    assert!(
+        table
+            .rows
+            .iter()
+            .all(|row| row.kind == solidraw_layout::TableRowKind::Body)
+    );
+    assert!(
+        node(&headerless.result, headerless.id("t"))
+            .text_lines
+            .is_empty()
+    );
+
+    let fixed = common::scene(serde_json::json!([[
+        "table", {
+            "id": "t",
+            "w": 300,
+            "columns": [{"w": "2fr"}, {"w": "1fr"}]
+        },
+        ["tr", {}, ["text", {"id": "a"}, "Left"], ["text", {"id": "b"}, "Right"]]
+    ]]));
+    let left = fixed.rect("a");
+    let right = fixed.rect("b");
+    assert_close(left.w + right.w, 300.0);
+    assert_close(left.w, 200.0);
+    assert_close(right.w, 100.0);
+
+    let omitted = common::scene(serde_json::json!([[
+        "table", {"id": "t", "w": 300, "columns": [{}, {}]},
+        ["tr", {}, ["text", {"id": "a"}, "Left"], ["text", {"id": "b"}, "Right"]]
+    ]]));
+    assert_close(omitted.rect("a").w, 150.0);
+    assert_close(omitted.rect("b").w, 150.0);
+
+    let mixed = common::scene(serde_json::json!([[
+        "table", {
+            "id": "t",
+            "w": 400,
+            "columns": [{"w": 100}, {"w": "auto"}, {"w": "1fr"}]
+        },
+        ["tr", {},
+            ["text", {"id": "a"}, "Fixed"],
+            ["text", {"id": "b"}, "abc"],
+            ["text", {"id": "c"}, "Grow"]]
+    ]]));
+    let b = mixed.rect("b");
+    let c = mixed.rect("c");
+    assert_close(mixed.rect("a").w, 100.0);
+    assert!(b.w > 0.0 && b.w < 150.0);
+    assert!(c.w > b.w);
+    assert_close(mixed.rect("a").w + b.w + c.w, 400.0);
+}
+
+#[test]
+fn table_column_style_inheritance_footer_section_and_stripes() {
+    let scene = common::scene(serde_json::json!([[
+        "table", {
+            "id": "t",
+            "striped": true,
+            "columns": [
+                {"label": "Item", "align": "end", "font": "mono", "weight": "bold", "color": "green"},
+                {"label": "Value"}
+            ]
+        },
+        ["tr", {}, ["text", {"id": "inherit"}, "Alpha"], ["text", {"id": "plain"}, "1"]],
+        ["tr", {"section": true}, ["text", {"id": "section"}, "Group"]],
+        ["tr", {}, ["text", {"id": "override", "weight": "normal", "font": "sans"}, "Beta"], ["text", {"id": "v"}, "2"]],
+        ["tr", {}, ["text", {"id": "after"}, "Gamma"], ["text", {"id": "v2"}, "4"]],
+        ["tr", {"footer": true, "fill": "blue"},
+            ["text", {"id": "footer"}, "Total"], ["text", {"id": "sum"}, "3"]]
+    ]]));
+    let table = scene.result.table(scene.id("t")).unwrap();
+    let kinds: Vec<_> = table.rows.iter().map(|row| row.kind).collect();
+    assert_eq!(
+        kinds,
+        vec![
+            solidraw_layout::TableRowKind::Header,
+            solidraw_layout::TableRowKind::Body,
+            solidraw_layout::TableRowKind::Section,
+            solidraw_layout::TableRowKind::Body,
+            solidraw_layout::TableRowKind::Body,
+            solidraw_layout::TableRowKind::Footer,
+        ]
+    );
+    assert!(!table.rows[1].striped);
+    assert!(!table.rows[3].striped);
+    assert!(table.rows[4].striped);
+    assert_eq!(table.rows[5].fill.as_deref(), Some("blue"));
+    assert_eq!(table.columns[0].color.as_deref(), Some("green"));
+    assert_eq!(table.columns[0].align, Some(solidraw_core::Align::End));
+    let inherit = &node(&scene.result, scene.id("inherit")).text_lines[0];
+    assert_eq!(inherit.weight, 700);
+    assert_eq!(inherit.family, solidraw_core::FontFamily::Mono);
+    let override_line = &node(&scene.result, scene.id("override")).text_lines[0];
+    assert_eq!(override_line.weight, 400);
+    assert_eq!(override_line.family, solidraw_core::FontFamily::Sans);
+    let footer_line = &node(&scene.result, scene.id("footer")).text_lines[0];
+    assert_eq!(footer_line.weight, 700);
+    let section_cell = scene.rect("section");
+    assert_close(section_cell.w, scene.rect("t").w);
+    let inherit_rect = node(&scene.result, scene.id("inherit"));
+    let last = inherit_rect.text_lines[0].rect;
+    assert_close(last.right(), inherit_rect.content_rect.right());
+}
+
+#[test]
+fn table_row_span_and_rich_cell_primitives() {
+    let scene = common::scene(serde_json::json!([[
+        "table", {"id": "t", "columns": [{"label": "A"}, {"label": "B"}, {"label": "C"}]},
+        ["tr", {},
+            ["text", {"id": "a0"}, "A0"],
+            ["box", {"id": "spanbox", "rowSpan": 2, "pad": 4},
+                ["row", {"id": "richrow", "gap": 4},
+                    ["text", {"id": "r1"}, "R1"],
+                    ["text", {"id": "r2"}, "R2"]]],
+            ["text", {"id": "c0"}, "C0"]],
+        ["tr", {},
+            ["text", {"id": "a1"}, "A1"],
+            ["text", {"id": "c1"}, "C1"]],
+        ["tr", {},
+            ["text", {"id": "d0"}, "D0"],
+            ["col", {"id": "richcol", "gap": 4},
+                ["text", {"id": "co1"}, "Top"],
+                ["text", {"id": "co2"}, "Bottom"]]]
+    ]]));
+    let table = scene.result.table(scene.id("t")).unwrap();
+    let cell = |id: &str| {
+        table
+            .rows
+            .iter()
+            .flat_map(|row| row.cells.iter())
+            .find(|cell| cell.node_id == scene.id(id))
+            .unwrap()
     };
-    let (g_auto, t_auto, _r_auto, a_auto, _b_auto, _c_auto) = build(None);
-    let (g_fixed, t_fixed, _r_fixed, a_fixed, b_fixed, c_fixed) = build(Some(200.0));
-    let res_auto = layout(&g_auto);
-    let res_fixed = layout(&g_fixed);
-    let t_auto = node(&res_auto, t_auto).clone();
-    let t_fixed = node(&res_fixed, t_fixed).clone();
-    assert_close(t_fixed.rect.w, 200.0);
-    assert!(t_auto.rect.w > t_fixed.rect.w);
-    assert!(t_fixed.content_rect.h > 0.0);
-    // Column widths sum to the fixed declared width.
-    let sum = node(&res_fixed, a_fixed).rect.w
-        + node(&res_fixed, b_fixed).rect.w
-        + node(&res_fixed, c_fixed).rect.w;
-    assert_close(sum, 200.0);
-    // Wrapped long column makes the fixed table taller than the auto table.
-    assert!(t_fixed.rect.h > t_auto.rect.h);
-    assert!(node(&res_fixed, a_fixed).text_lines.len() > node(&res_auto, a_auto).text_lines.len());
+    assert_eq!(cell("spanbox").column, 1);
+    assert_eq!(cell("spanbox").row_span, 2);
+    assert_eq!(cell("a1").column, 0);
+    assert_eq!(cell("c1").column, 2);
+    let span = scene.rect("spanbox");
+    assert!(span.h > scene.rect("a0").h + 1.0);
+    let rich_row = scene.rect("richrow");
+    let r1 = scene.rect("r1");
+    let r2 = scene.rect("r2");
+    assert_close(r1.y, r2.y);
+    assert!(r2.x > r1.x);
+    assert!(rich_row.w <= span.w + 0.01);
+    let co1 = scene.rect("co1");
+    let co2 = scene.rect("co2");
+    assert_close(co1.x, co2.x);
+    assert!(co2.y > co1.y);
+}
+
+#[test]
+fn table_title_wraps_and_auto_respects_container() {
+    let titled = common::scene(serde_json::json!([[
+        "table", {
+            "id": "t",
+            "w": 160,
+            "title": "A long title that must wrap inside a narrow table",
+            "columns": [{"label": "One"}]
+        },
+        ["tr", {}, ["text", {"id": "a"}, "value"]]
+    ]]));
+    let entry = node(&titled.result, titled.id("t"));
+    assert_close(entry.rect.w, 160.0);
+    assert!(entry.content_rect.y > entry.rect.y);
+    let title_lines: Vec<_> = entry
+        .text_lines
+        .iter()
+        .filter(|line| line.role == solidraw_layout::LineRole::Title)
+        .collect();
+    assert!(title_lines.len() > 1);
+    assert!(!entry.clipped_text);
+
+    let constrained = common::scene(serde_json::json!([[
+        "row", {"id": "row", "w": 120},
+        ["table", {"id": "t", "columns": [{}]},
+            ["tr", {}, ["text", {"id": "cell"}, "overflowing table cell text overflowing table cell text"]]]
+    ]]));
+    let row = constrained.rect("row");
+    let table = constrained.rect("t");
+    assert!(table.w <= row.w + 0.01);
+    assert!(constrained.rect("cell").right() <= table.right() + 0.01);
+}
+
+#[test]
+fn table_title_geometry_and_metadata_translate_inside_canvas() {
+    let scene = common::scene(serde_json::json!([[
+        "canvas", {"id": "canvas"},
+        ["table", {
+            "id": "t",
+            "x": 20,
+            "y": 30,
+            "columns": [{"label": "Key"}, {"label": "Value"}]
+        },
+        ["tr", {}, ["text", {"id": "k"}, "Alpha"], ["text", {"id": "v"}, "42"]]]
+    ]]));
+    let table_rect = scene.rect("t");
+    let meta = scene.result.table(scene.id("t")).expect("table meta");
+    assert!(meta.columns[0].x >= table_rect.x - 0.01);
+    assert!(meta.rows[0].rect.y >= table_rect.y - 0.01);
+    assert!(meta.rows[1].rect.y >= meta.rows[0].rect.y);
+    assert!(scene.rect("k").y >= table_rect.y);
+    assert!(scene.rect("v").x > scene.rect("k").x);
+    assert!(table_rect.x >= 20.0);
+    assert!(table_rect.y >= 30.0);
+
+    let noted = common::scene(serde_json::json!([
+        ["box", {"id": "target", "w": 80, "h": 40}],
+        ["note", {"id": "callout", "anchor": "target", "side": "right"},
+            ["table", {"id": "t", "columns": [{}, {}]},
+                ["tr", {}, ["text", {"id": "a"}, "A"], ["text", {"id": "b"}, "B"]]]]
+    ]));
+    let table_rect = noted.rect("t");
+    let meta = noted.result.table(noted.id("t")).expect("noted table meta");
+    assert_close(meta.columns[0].x, table_rect.x);
+    assert!(meta.rows[0].rect.y >= table_rect.y - 0.01);
+    assert!(noted.rect("a").x >= table_rect.x - 0.01);
 }
 
 #[test]
 fn table_explicit_text_cell_owns_its_lines() {
     let mut graph = SceneGraph::new();
-    let table = elem(&mut graph, NodeId::ROOT, ElementKind::Table, &[]);
+    let columns = PropValue::Array(vec![PropValue::Object(std::collections::BTreeMap::new())]);
+    let table = elem(
+        &mut graph,
+        NodeId::ROOT,
+        ElementKind::Table,
+        &[("columns", columns)],
+    );
     let row = elem(&mut graph, table, ElementKind::Tr, &[]);
-    let cell = elem(&mut graph, row, ElementKind::Td, &[]);
     let explicit = text_elem(
         &mut graph,
-        cell,
+        row,
         "12ms",
         &[
             ("color", PropValue::from("green")),
@@ -770,7 +933,6 @@ fn table_explicit_text_cell_owns_its_lines() {
         ],
     );
     let result = layout(&graph);
-    assert!(node(&result, cell).text_lines.is_empty());
     let text_layout = node(&result, explicit);
     assert_eq!(text_layout.text_lines.len(), 1);
     assert_eq!(text_layout.text_lines[0].text, "12ms");
@@ -778,24 +940,79 @@ fn table_explicit_text_cell_owns_its_lines() {
 }
 
 #[test]
-fn table_auto_respects_constrained_container_width() {
+fn table_header_stays_bold_when_weight_prop_is_not_a_token() {
     let mut graph = SceneGraph::new();
-    let row = elem(
+    let columns = PropValue::Array(vec![PropValue::Object(std::collections::BTreeMap::from([
+        ("label".to_owned(), PropValue::from("Header")),
+    ]))]);
+    let table = elem(
         &mut graph,
         NodeId::ROOT,
-        ElementKind::Row,
-        &[("w", PropValue::from(120.0))],
+        ElementKind::Table,
+        &[
+            ("columns", columns),
+            ("weight", PropValue::from(900.0)),
+            ("size", PropValue::from(30.0)),
+        ],
     );
-    let table = elem(&mut graph, row, ElementKind::Table, &[]);
-    let tr = elem(&mut graph, table, ElementKind::Tr, &[]);
-    let cell = elem(&mut graph, tr, ElementKind::Td, &[]);
-    raw_text(&mut graph, cell, &"overflowing table cell text ".repeat(10));
+    let row = elem(&mut graph, table, ElementKind::Tr, &[]);
+    text_elem(&mut graph, row, "cell", &[]);
     let result = layout(&graph);
-    let row_layout = node(&result, row);
-    let table_layout = node(&result, table);
-    assert!(table_layout.rect.w <= row_layout.rect.w + 0.01);
-    assert!(node(&result, tr).rect.w <= table_layout.rect.w + 0.01);
-    assert!(node(&result, cell).rect.right() <= table_layout.rect.right() + 0.01);
+    let line = node(&result, table)
+        .text_lines
+        .iter()
+        .find(|line| line.role == solidraw_layout::LineRole::Label)
+        .expect("header label");
+    assert_eq!(line.weight, 700);
+    assert_eq!(line.font_size, 14.0);
+}
+
+#[test]
+fn table_fixed_width_wraps_and_grows_height() {
+    let build = |width: Option<f64>| {
+        let mut graph = SceneGraph::new();
+        let columns = PropValue::Array(vec![
+            PropValue::Object(std::collections::BTreeMap::new());
+            3
+        ]);
+        let mut props = vec![("columns", columns)];
+        if let Some(width) = width {
+            props.push(("w", PropValue::from(width)));
+        }
+        let table = elem(&mut graph, NodeId::ROOT, ElementKind::Table, &props);
+        let row = elem(&mut graph, table, ElementKind::Tr, &[]);
+        let a = text_elem(&mut graph, row, &"alpha beta gamma delta ".repeat(6), &[]);
+        let b = text_elem(&mut graph, row, "short", &[]);
+        let c = text_elem(&mut graph, row, "tail", &[]);
+        (graph, table, a, b, c)
+    };
+    let (g_auto, t_auto, _a_auto, _b_auto, _c_auto) = build(None);
+    let (g_fixed, t_fixed, a_fixed, b_fixed, c_fixed) = build(Some(200.0));
+    let res_auto = layout(&g_auto);
+    let res_fixed = layout(&g_fixed);
+    let t_auto = node(&res_auto, t_auto).clone();
+    let t_fixed = node(&res_fixed, t_fixed).clone();
+    assert_close(t_fixed.rect.w, 200.0);
+    assert!(t_auto.rect.w > t_fixed.rect.w);
+    let sum = node(&res_fixed, a_fixed).rect.w
+        + node(&res_fixed, b_fixed).rect.w
+        + node(&res_fixed, c_fixed).rect.w;
+    assert_close(sum, 200.0);
+    assert!(node(&res_fixed, a_fixed).text_lines.len() > 1);
+    assert!(t_fixed.rect.h > t_auto.rect.h);
+}
+
+#[test]
+fn table_wrapped_cells_align_every_line() {
+    let scene = common::scene(serde_json::json!([[
+        "table", {"w": 300, "columns": [{"align": "end"}]},
+        ["tr", {}, ["text", {"id": "end"}, "a much longer first line\nshort"]]
+    ]]));
+    let cell = node(&scene.result, scene.id("end"));
+    let lines = &cell.text_lines;
+    assert_eq!(lines.len(), 2);
+    assert!((lines[0].rect.right() - lines[1].rect.right()).abs() < 0.01);
+    assert_close(lines[0].rect.right(), cell.content_rect.right());
 }
 
 #[test]
@@ -831,47 +1048,6 @@ fn wrapped_frame_and_note_titles_reserve_all_lines() {
         assert!(node(&result, child).rect.y >= title_bottom + 2.0);
         assert!(container_layout.content_rect.y > title_bottom);
     }
-}
-
-#[test]
-fn colspan_cap_is_per_column() {
-    let mut graph = SceneGraph::new();
-    let table = elem(&mut graph, NodeId::ROOT, ElementKind::Table, &[]);
-    let row1 = elem(&mut graph, table, ElementKind::Tr, &[]);
-    let span = elem(
-        &mut graph,
-        row1,
-        ElementKind::Td,
-        &[("colSpan", PropValue::from(2.0))],
-    );
-    raw_text(&mut graph, span, &"wide ".repeat(120));
-    let row2 = elem(&mut graph, table, ElementKind::Tr, &[]);
-    let a = elem(&mut graph, row2, ElementKind::Td, &[]);
-    raw_text(&mut graph, a, "a");
-    let b = elem(&mut graph, row2, ElementKind::Td, &[]);
-    raw_text(&mut graph, b, "b");
-    let result = layout(&graph);
-    let span_layout = node(&result, span);
-    let a_layout = node(&result, a);
-    let b_layout = node(&result, b);
-    assert!(a_layout.rect.w <= TABLE_MAX_COLUMN_WIDTH + 0.01);
-    assert!(b_layout.rect.w <= TABLE_MAX_COLUMN_WIDTH + 0.01);
-    assert_close(span_layout.rect.w, a_layout.rect.w + b_layout.rect.w);
-    assert!(node(&result, table).rect.w <= 2.0 * TABLE_MAX_COLUMN_WIDTH + 0.01);
-
-    // A spanning cell alone still respects the per-column cap.
-    let mut graph2 = SceneGraph::new();
-    let table2 = elem(&mut graph2, NodeId::ROOT, ElementKind::Table, &[]);
-    let r = elem(&mut graph2, table2, ElementKind::Tr, &[]);
-    let s = elem(
-        &mut graph2,
-        r,
-        ElementKind::Td,
-        &[("colSpan", PropValue::from(2.0))],
-    );
-    raw_text(&mut graph2, s, &"long ".repeat(160));
-    let result2 = layout(&graph2);
-    assert!(node(&result2, table2).rect.w <= 2.0 * TABLE_MAX_COLUMN_WIDTH + 0.01);
 }
 
 #[test]
@@ -916,63 +1092,6 @@ fn synthetic_box_text_measurement_matches_emitted_lines() {
         layout.text_lines.len(),
         line_height
     );
-}
-
-#[test]
-fn table_title_geometry_is_consistent() {
-    // A wide title on an auto-width table expands the column allocation too.
-    let mut graph = SceneGraph::new();
-    let table = elem(
-        &mut graph,
-        NodeId::ROOT,
-        ElementKind::Table,
-        &[(
-            "title",
-            PropValue::from("A very long table title on an otherwise tiny row"),
-        )],
-    );
-    let row = elem(&mut graph, table, ElementKind::Tr, &[]);
-    let cell = elem(&mut graph, row, ElementKind::Td, &[]);
-    raw_text(&mut graph, cell, "OK");
-    let result = layout(&graph);
-    let table_layout = node(&result, table);
-    let cell_layout = node(&result, cell);
-    assert_close(cell_layout.rect.w, table_layout.rect.w);
-    assert!(be_close(
-        cell_layout.rect.right(),
-        table_layout.content_rect.right()
-    ));
-
-    // A title-only table pinned to a narrow width wraps inside that width.
-    let mut graph2 = SceneGraph::new();
-    let narrow = elem(
-        &mut graph2,
-        NodeId::ROOT,
-        ElementKind::Table,
-        &[
-            ("w", PropValue::from(80.0)),
-            (
-                "title",
-                PropValue::from("A long title that must wrap inside eighty pixels"),
-            ),
-        ],
-    );
-    let result2 = layout(&graph2);
-    let narrow_layout = node(&result2, narrow);
-    assert_close(narrow_layout.rect.w, 80.0);
-    assert!(narrow_layout.content_rect.w <= 80.01);
-    assert!(narrow_layout.text_lines.len() > 1);
-    assert!(!narrow_layout.clipped_text);
-    assert!(
-        narrow_layout
-            .text_lines
-            .iter()
-            .all(|line| line.rect.right() <= narrow_layout.rect.right() + 0.5)
-    );
-}
-
-fn be_close(a: f64, b: f64) -> bool {
-    (a - b).abs() < 0.05
 }
 
 #[test]
@@ -1072,67 +1191,6 @@ fn deeply_nested_islands_do_not_explode() {
     }
     assert!(result.contains(leaf));
     assert!(result.bounds.w > 0.0 && result.bounds.h > 0.0);
-}
-
-#[test]
-fn multiple_explicit_cell_text_children_and_box_text_ownership() {
-    let mut graph = SceneGraph::new();
-    let table = elem(&mut graph, NodeId::ROOT, ElementKind::Table, &[]);
-    let row = elem(&mut graph, table, ElementKind::Tr, &[]);
-    let cell = elem(&mut graph, row, ElementKind::Td, &[]);
-    let first = text_elem(&mut graph, cell, "first", &[]);
-    let second = text_elem(
-        &mut graph,
-        cell,
-        "second",
-        &[("weight", PropValue::from("bold"))],
-    );
-    let result = layout(&graph);
-    assert!(node(&result, cell).text_lines.is_empty());
-    let first_layout = node(&result, first);
-    let second_layout = node(&result, second);
-    assert_eq!(first_layout.text_lines.len(), 1);
-    assert_eq!(first_layout.text_lines[0].text, "first");
-    assert_eq!(second_layout.text_lines.len(), 1);
-    assert_eq!(second_layout.text_lines[0].text, "second");
-    assert!(second_layout.rect.y > first_layout.rect.y);
-
-    // Raw text inside a box belongs to the box.
-    let mut graph2 = SceneGraph::new();
-    let enclosing = elem(&mut graph2, NodeId::ROOT, ElementKind::Box, &[]);
-    let body = raw_text(&mut graph2, enclosing, "in box");
-    let result2 = layout(&graph2);
-    assert_eq!(node(&result2, enclosing).text_lines[0].text, "in box");
-    let body_rect = node(&result2, body).rect;
-    let content = node(&result2, enclosing).content_rect;
-    assert_close(body_rect.x, content.x);
-    assert_close(body_rect.y, content.y);
-    assert_close(body_rect.w, content.w);
-    assert_close(body_rect.h, content.h);
-}
-
-#[test]
-fn table_fixed_width_uses_proportional_column_allocation() {
-    let mut graph = SceneGraph::new();
-    let table = elem(
-        &mut graph,
-        NodeId::ROOT,
-        ElementKind::Table,
-        &[("w", PropValue::from(300.0))],
-    );
-    let row = elem(&mut graph, table, ElementKind::Tr, &[]);
-    let long = elem(&mut graph, row, ElementKind::Td, &[]);
-    raw_text(&mut graph, long, "a much longer cell value here");
-    let short = elem(&mut graph, row, ElementKind::Td, &[]);
-    raw_text(&mut graph, short, "ok");
-    let result = layout(&graph);
-    let long_w = node(&result, long).rect.w;
-    let short_w = node(&result, short).rect.w;
-    assert_close(long_w + short_w, 300.0);
-    assert!(
-        long_w > short_w * 1.5,
-        "expected proportional widths, got {long_w} and {short_w}"
-    );
 }
 
 #[test]
@@ -1335,22 +1393,6 @@ fn titled_frame_justifies_its_body_and_keeps_the_title_on_top() {
 }
 
 #[test]
-fn wrapped_labels_and_cells_align_every_line() {
-    let scene = common::scene(serde_json::json!([[
-        "col", {},
-        ["box", {"id": "box", "w": 220}, "a much longer first line\nshort"],
-        ["table", {"w": 300}, ["tr", {}, ["td", {"id": "end", "align": "end"}, "a much longer first line\nshort"]]]
-    ]]));
-    let lines = |id: &str| scene.result.get(scene.id(id)).unwrap().text_lines.clone();
-    let label = lines("box");
-    assert_eq!(label.len(), 2);
-    assert!((label[0].rect.center().x - label[1].rect.center().x).abs() < 0.01);
-    let cell = lines("end");
-    assert_eq!(cell.len(), 2);
-    assert!((cell[0].rect.right() - cell[1].rect.right()).abs() < 0.01);
-}
-
-#[test]
 fn layout_only_containers_ignore_padding() {
     for kind in [ElementKind::Row, ElementKind::Col, ElementKind::Grid] {
         let build = |padded: bool| {
@@ -1484,25 +1526,4 @@ fn typography_accepts_tokens_only() {
     assert_eq!(token.font_size, 24.0);
     assert_eq!(token.weight, 700);
     assert_eq!(token.family, solidraw_core::FontFamily::Mono);
-}
-
-#[test]
-fn table_header_stays_bold_when_weight_prop_is_not_a_token() {
-    let mut graph = SceneGraph::new();
-    let table = elem(&mut graph, NodeId::ROOT, ElementKind::Table, &[]);
-    let row = elem(&mut graph, table, ElementKind::Tr, &[]);
-    let header = elem(
-        &mut graph,
-        row,
-        ElementKind::Th,
-        &[
-            ("weight", PropValue::from(900.0)),
-            ("size", PropValue::from(30.0)),
-        ],
-    );
-    raw_text(&mut graph, header, "Header");
-    let result = layout(&graph);
-    let line = &node(&result, header).text_lines[0];
-    assert_eq!(line.weight, 700);
-    assert_eq!(line.font_size, 14.0);
 }

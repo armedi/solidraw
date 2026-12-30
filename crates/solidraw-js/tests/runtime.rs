@@ -872,6 +872,95 @@ export default function Scene() {
 }
 
 #[test]
+fn table_rows_from_for_and_show_are_reactive() {
+    let project = FixtureProject::new("table-reactive");
+    project.write(
+        "scene.tsx",
+        r#"
+import { createSignal, For, Show } from "solid-js";
+export default function Scene() {
+  const [rows, setRows] = createSignal([
+    { name: "Alpha", value: "1" },
+    { name: "Beta", value: "2" },
+  ]);
+  return (
+    <col>
+      <box id="toggle" onClick={() => setRows([{ name: "Only", value: "9" }])} />
+      <table
+        id="table"
+        columns={[{ label: "Name" }, { label: "Value", align: "end" }]}
+      >
+        <For each={rows()}>
+          {(row) => (
+            <tr>
+              <text>{row.name}</text>
+              <text>{row.value}</text>
+            </tr>
+          )}
+        </For>
+        <Show
+          when={rows().length > 1}
+          fallback={<tr><text colSpan={2}>Single row</text></tr>}
+        >
+          <tr footer><text colSpan={2}>Many rows</text></tr>
+        </Show>
+      </table>
+    </col>
+  );
+}
+"#,
+    );
+    let mut engine = QuickJsEngine::new();
+    engine.load_scene(project.entry()).unwrap();
+    let tr_count = |scene: &SceneGraph| {
+        let table = scene.node_by_id("table").unwrap();
+        scene
+            .node(table)
+            .unwrap()
+            .children()
+            .iter()
+            .filter(|id| scene.node(**id).unwrap().kind() == ElementKind::Tr)
+            .count()
+    };
+    {
+        let scene = engine.scene();
+        assert_eq!(tr_count(&scene), 3);
+        assert!(
+            scene
+                .nodes()
+                .any(|node| scene.text_content(node.id()) == "Many rows")
+        );
+        assert!(
+            !scene
+                .nodes()
+                .any(|node| scene.text_content(node.id()) == "Single row")
+        );
+    }
+    let toggle = engine.scene().node_by_id("toggle").unwrap();
+    engine.dispatch_event(toggle, "click", ()).unwrap();
+    {
+        let scene = engine.scene();
+        assert_eq!(tr_count(&scene), 2);
+        assert!(
+            scene
+                .nodes()
+                .any(|node| scene.text_content(node.id()) == "Single row")
+        );
+        assert!(
+            scene
+                .nodes()
+                .any(|node| scene.text_content(node.id()) == "Only")
+        );
+        assert!(
+            !scene
+                .nodes()
+                .any(|node| scene.text_content(node.id()) == "Many rows")
+        );
+        assert_exact_element_sources(&scene, &project);
+    }
+}
+
+#[test]
 fn packages_may_read_node_env_from_process() {
     let project = FixtureProject::new("node-env");
     project.write(

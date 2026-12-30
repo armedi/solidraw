@@ -137,22 +137,18 @@ fn rich_scene(image_src: &str) -> SceneGraph {
             "id": "metrics",
             "title": "Metrics",
             "w": 380,
-            "fill": "white"
+            "fill": "white",
+            "columns": [
+                {"label": "Key"},
+                {"label": "Value"}
+            ]
         },
-            ["thead", {},
-                ["tr", {},
-                    ["th", {"align": "start"}, "Key"],
-                    ["th", {}, "Value"]
-                ]
+            ["tr", {},
+                ["text", {}, "Alpha"],
+                ["text", {}, "42"]
             ],
-            ["tbody", {},
-                ["tr", {},
-                    ["td", {}, "Alpha"],
-                    ["td", {}, "42"]
-                ],
-                ["tr", {},
-                    ["td", {"colSpan": 2}, "Spanning footer"]
-                ]
+            ["tr", {"footer": true},
+                ["text", {"colSpan": 2}, "Spanning footer"]
             ]
         ],
         ["note", {
@@ -505,16 +501,16 @@ fn image_paths_embed_as_data_uris_and_missing_assets_use_placeholder() {
 }
 
 #[test]
-fn selected_table_cell_keeps_header_tint_and_table_text_color() {
+fn selected_table_keeps_header_tint_and_table_text_color() {
     let roots = json!([[
         "table",
-        {"id": "table", "color": "red"},
-        ["thead", {}, ["tr", {}, ["td", {"id": "h"}, "Header"]]]
+        {"id": "table", "color": "red", "columns": [{"label": "Header"}]},
+        ["tr", {}, ["text", {"id": "h"}, "Body"]]
     ]]);
     let graph = build(&roots);
     let solved = layout(&graph);
     let opts = ExportOptions::default()
-        .with_element_id("h")
+        .with_element_id("table")
         .with_padding(0.0);
     let svg = export_svg(&graph, &solved, &opts).unwrap();
     parse_svg(&svg);
@@ -525,6 +521,59 @@ fn selected_table_cell_keeps_header_tint_and_table_text_color() {
     );
     let png = export_png(&graph, &solved, &opts).unwrap();
     assert_non_blank(&png.bytes);
+}
+
+#[test]
+fn table_chrome_matches_border_modes_and_themes() {
+    let make = |borders: &str, theme: Theme| {
+        let roots = json!([[
+            "table", {
+                "id": "t",
+                "title": "Quarterly",
+                "columns": [
+                    {"label": "Item", "color": "green"},
+                    {"label": "Amount", "align": "end"}
+                ],
+                "striped": true,
+                "borders": borders
+            },
+            ["tr", {}, ["text", {}, "Alpha"], ["text", {}, "10"]],
+            ["tr", {"section": true}, ["text", {}, "Group"]],
+            ["tr", {"fill": "blue"}, ["text", {}, "Filled"], ["text", {}, "20"]],
+            ["tr", {"footer": true}, ["text", {"colSpan": 2}, "Total 30"]]
+        ]]);
+        let graph = build(&roots);
+        let solved = layout(&graph);
+        let svg = export_svg(&graph, &solved, options(theme)).unwrap();
+        parse_svg(&svg);
+        let png = export_png(&graph, &solved, options(theme)).unwrap();
+        assert_non_blank(&png.bytes);
+        (graph, solved, svg)
+    };
+    let (_, _, grid_light) = make("grid", Theme::Light);
+    let (_, _, rows_light) = make("rows", Theme::Light);
+    let (_, _, none_light) = make("none", Theme::Light);
+    let (_, _, grid_dark) = make("grid", Theme::Dark);
+    let rules = |svg: &str| svg.matches("fill=\"#cbd5e1\"").count();
+    assert!(rules(&grid_light) > rules(&rows_light));
+    assert!(rules(&rows_light) > rules(&none_light));
+    assert!(grid_light.contains("fill=\"#dbeafe\""), "header/fill tint");
+    assert!(
+        grid_light.contains("fill=\"#e2e8f0\""),
+        "section/title tint"
+    );
+    assert!(grid_light.contains("fill=\"#f8fafc\""), "stripe tint");
+    assert!(
+        grid_light.contains("fill=\"#166534\""),
+        "column header color"
+    );
+    assert!(
+        grid_light.contains("fill=\"#64748b\""),
+        "strong footer rule"
+    );
+    assert!(grid_dark.contains("fill=\"#172554\""), "dark header band");
+    assert!(grid_dark.contains("fill=\"#172236\""), "dark section tint");
+    assert!(grid_dark.contains("fill=\"#0b1220\""), "dark stripe tint");
 }
 
 #[test]

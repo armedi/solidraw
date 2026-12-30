@@ -88,7 +88,13 @@ define_prop_names! {
     Waypoints => "waypoints",
     Anchor => "anchor",
     Side => "side",
+    Columns => "columns",
+    Striped => "striped",
+    Borders => "borders",
+    Footer => "footer",
+    Section => "section",
     ColSpan => "colSpan",
+    RowSpan => "rowSpan",
     Src => "src",
 }
 
@@ -227,6 +233,18 @@ define_string_enum! {
 define_string_enum! {
     /// Text font family token.
     FontFamily { Sans => "sans", Mono => "mono" }
+}
+
+define_string_enum! {
+    /// Table divider style.
+    TableBorders { Rows => "rows", Grid => "grid", None => "none" }
+}
+
+#[allow(clippy::derivable_impls)]
+impl Default for TableBorders {
+    fn default() -> Self {
+        Self::Rows
+    }
 }
 
 /// Figma-style length: fixed pixels, percentage, fill, or hug content.

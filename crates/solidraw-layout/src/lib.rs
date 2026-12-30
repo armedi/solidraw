@@ -6,6 +6,7 @@
 //! reports authoring problems in a solved scene for `solidraw check`.
 
 mod arrows;
+mod chrome;
 mod diagnostics;
 mod layout;
 mod notes;
@@ -19,14 +20,17 @@ mod turn;
 
 use thiserror::Error;
 
+pub use chrome::{TableChrome, TablePaint, header_line_color, table_chrome};
 pub use diagnostics::{DiagnosticCode, LayoutDiagnostic, LayoutDiagnostics, Severity, diagnose};
 pub use layout::{LayoutEngine, layout};
-pub use result::{ComputedLayout, LaidOutLine, LayoutResult, LineRole, ResolvedShape, RoutedArrow};
+pub use result::{
+    ComputedLayout, LaidOutLine, LayoutResult, LineRole, ResolvedShape, RoutedArrow,
+    TableCellLayout, TableColumnLayout, TableLayout, TableRowKind, TableRowLayout,
+};
 pub use style::{
     DEFAULT_BOX_PADDING, DEFAULT_CANVAS_PADDING, DEFAULT_CONTAINER_PADDING, DEFAULT_FONT_SIZE,
     DEFAULT_MEDIA_HEIGHT, DEFAULT_MEDIA_WIDTH, HEADER_VERTICAL_PADDING, LINE_HEIGHT_SCALE,
-    NOTE_ANCHOR_MARGIN, TABLE_CELL_PADDING_X, TABLE_CELL_PADDING_Y, TABLE_MAX_COLUMN_WIDTH,
-    TABLE_MIN_COLUMN_WIDTH, TITLE_FONT_SIZE, TextStyle,
+    NOTE_ANCHOR_MARGIN, TABLE_CELL_PADDING_X, TABLE_CELL_PADDING_Y, TITLE_FONT_SIZE, TextStyle,
 };
 pub use text::{
     FONT_MONO_BOLD, FONT_MONO_REGULAR, FONT_SANS_BOLD, FONT_SANS_REGULAR, TextSystem, bundled_fonts,

@@ -24,7 +24,8 @@ use solidraw_core::{
     SceneGraph, SourceLoc, Theme,
 };
 use solidraw_layout::{
-    ComputedLayout, LaidOutLine, LayoutResult, LineRole, ResolvedShape, RoutedArrow, Turn,
+    ComputedLayout, LaidOutLine, LayoutResult, LineRole, ResolvedShape, RoutedArrow, TableLayout,
+    Turn, header_line_color, table_chrome,
 };
 
 use crate::viewer::ViewerState;
@@ -88,55 +89,10 @@ fn visual_radius(node: &Node, entry: &ComputedLayout, default: f64) -> f64 {
         .min(half)
 }
 
-fn is_header_cell(graph: &SceneGraph, cell_id: NodeId) -> bool {
-    let mut cursor = Some(cell_id);
-    while let Some(id) = cursor {
-        let Some(node) = graph.node(id) else {
-            break;
-        };
-        match node.kind() {
-            ElementKind::Th | ElementKind::Thead => return true,
-            ElementKind::Table => return false,
-            _ => cursor = graph.parent(id),
-        }
-    }
-    false
-}
-
-fn table_ancestor_color(
-    graph: &SceneGraph,
-    theme: Theme,
-    id: NodeId,
-    name: &PropName,
-    role: ColorRole,
-) -> Option<Rgba> {
-    let mut cursor = graph.parent(id);
-    while let Some(parent) = cursor {
-        let node = graph.node(parent)?;
-        if node.kind() == ElementKind::Table {
-            return prop_color(theme, node, name, role);
-        }
-        cursor = graph.parent(parent);
-    }
-    None
-}
-
 fn palette_fill_as_stroke(theme: Theme, node: &Node) -> Option<Rgba> {
     let fill = node.prop(&PropName::Fill)?.as_str()?;
     let name = fill.trim().to_ascii_lowercase();
     theme.tokens().palette.get(&name).map(|swatch| swatch.solid)
-}
-
-fn cell_text_color(graph: &SceneGraph, theme: Theme, node: &Node, header: bool) -> Rgba {
-    prop_color(theme, node, &PropName::Color, ColorRole::Text)
-        .or_else(|| {
-            table_ancestor_color(graph, theme, node.id(), &PropName::Color, ColorRole::Text)
-        })
-        .unwrap_or(if header {
-            theme.tokens().palette.blue.text
-        } else {
-            theme.tokens().text
-        })
 }
 
 struct Builder<'a> {
@@ -184,6 +140,34 @@ impl<'a> Builder<'a> {
     fn is_selected(&self, node: &Node) -> bool {
         node.source()
             .is_some_and(|source| self.selected.contains(&source.loc))
+    }
+
+    fn node_text_color(&self, node: &Node, id: NodeId) -> Option<Rgba> {
+        prop_color(self.theme, node, &PropName::Color, ColorRole::Text)
+            .or_else(|| self.table_text_color(id))
+    }
+
+    fn table_text_color(&self, id: NodeId) -> Option<Rgba> {
+        let mut cursor = Some(id);
+        while let Some(current) = cursor {
+            let node = self.graph.node(current)?;
+            if node.kind() == ElementKind::Table {
+                return prop_color(self.theme, node, &PropName::Color, ColorRole::Text);
+            }
+            if let Some(column) = self.layout.column_for_cell(current) {
+                if let Some(color) = prop_color(self.theme, node, &PropName::Color, ColorRole::Text)
+                {
+                    return Some(color);
+                }
+                if let Some(token) = column.color.as_deref()
+                    && let Some(color) = self.theme.resolve(token, ColorRole::Text)
+                {
+                    return Some(color);
+                }
+            }
+            cursor = self.graph.parent(current);
+        }
+        None
     }
 
     fn render_scene(mut self) -> Vec<El> {
@@ -271,8 +255,6 @@ impl<'a> Builder<'a> {
                 | ElementKind::Frame
                 | ElementKind::Note
                 | ElementKind::Table
-                | ElementKind::Th
-                | ElementKind::Td
                 | ElementKind::Text
                 | ElementKind::Svg
                 | ElementKind::Image
@@ -325,6 +307,7 @@ impl<'a> Builder<'a> {
         let title_color;
         let mut stroke;
         let mut stroke_width;
+        let mut table_ctx: Option<(solidraw_layout::TableChrome, TableLayout)> = None;
 
         match kind {
             ElementKind::Box => {
@@ -335,8 +318,7 @@ impl<'a> Builder<'a> {
                     prop_color(self.theme, &node, &PropName::Stroke, ColorRole::Stroke)
                         .or_else(|| palette_fill_as_stroke(self.theme, &node))
                         .unwrap_or(tokens.border);
-                body_color = prop_color(self.theme, &node, &PropName::Color, ColorRole::Text)
-                    .unwrap_or(tokens.text);
+                body_color = self.node_text_color(&node, id).unwrap_or(tokens.text);
                 title_color = body_color;
                 stroke = stroke_rgba;
                 stroke_width = 1.5;
@@ -354,8 +336,7 @@ impl<'a> Builder<'a> {
                     prop_color(self.theme, &node, &PropName::Stroke, ColorRole::Stroke)
                         .unwrap_or(tokens.border);
                 let radius = visual_radius(&node, &entry, 8.0);
-                body_color = prop_color(self.theme, &node, &PropName::Color, ColorRole::Text)
-                    .unwrap_or(tokens.text);
+                body_color = self.node_text_color(&node, id).unwrap_or(tokens.text);
                 title_color = body_color;
                 stroke = stroke_rgba;
                 stroke_width = 1.0;
@@ -386,7 +367,7 @@ impl<'a> Builder<'a> {
                     prop_color(self.theme, &node, &PropName::Stroke, ColorRole::Stroke)
                         .unwrap_or(palette.solid);
                 let radius = visual_radius(&node, &entry, 6.0);
-                let authored = prop_color(self.theme, &node, &PropName::Color, ColorRole::Text);
+                let authored = self.node_text_color(&node, id);
                 body_color = authored.unwrap_or(palette.text);
                 title_color = authored.unwrap_or(palette.text);
                 stroke = stroke_rgba;
@@ -397,62 +378,52 @@ impl<'a> Builder<'a> {
             }
             ElementKind::Table => {
                 let tokens = self.tokens();
-                let fill = prop_color(self.theme, &node, &PropName::Fill, ColorRole::Fill)
-                    .unwrap_or(tokens.surface);
-                let stroke_rgba =
-                    prop_color(self.theme, &node, &PropName::Stroke, ColorRole::Stroke)
-                        .unwrap_or(tokens.border);
                 let radius = visual_radius(&node, &entry, 6.0);
-                body_color = prop_color(self.theme, &node, &PropName::Color, ColorRole::Text)
-                    .unwrap_or(tokens.text);
-                title_color = body_color;
-                stroke = stroke_rgba;
-                stroke_width = 1.0;
-                if fill.a != 0 {
-                    container = container.child(rect_fill(w, h, radius as f32, fill));
-                }
-                let has_title = entry
-                    .text_lines
-                    .iter()
-                    .any(|line| line.role == LineRole::Title);
-                if has_title {
-                    let band_h = (entry.content_rect.y - rect.y).max(0.0) as f32;
-                    if band_h > 0.5 {
-                        container = container.child(rect_fill(w, band_h, 0.0, tokens.grid));
+                if let Some(chrome) = table_chrome(self.graph, self.layout, id, self.theme) {
+                    body_color = chrome.body_text;
+                    title_color = chrome.title_text;
+                    stroke = chrome.frame.unwrap_or(Rgba::rgba(0, 0, 0, 0));
+                    stroke_width = if chrome.frame.is_some() { 1.0 } else { 0.0 };
+                    if chrome.surface.a != 0 {
+                        container = container.child(rect_fill(w, h, radius as f32, chrome.surface));
                     }
+                    for fill in &chrome.fills {
+                        container = container.child(
+                            rect_fill(fill.rect.w as f32, fill.rect.h as f32, 0.0, fill.color)
+                                .absolute(
+                                    (fill.rect.x - rect.x) as f32,
+                                    (fill.rect.y - rect.y) as f32,
+                                ),
+                        );
+                    }
+                    for rule in &chrome.rules {
+                        container = container.child(
+                            rect_fill(rule.rect.w as f32, rule.rect.h as f32, 0.0, rule.color)
+                                .absolute(
+                                    (rule.rect.x - rect.x) as f32,
+                                    (rule.rect.y - rect.y) as f32,
+                                ),
+                        );
+                    }
+                    table_ctx = Some((chrome, self.layout.table(id).cloned().unwrap_or_default()));
+                } else {
+                    body_color = tokens.text;
+                    title_color = body_color;
+                    stroke = Rgba::rgba(0, 0, 0, 0);
+                    stroke_width = 0.0;
                 }
             }
-            ElementKind::Th | ElementKind::Td => {
-                let tokens = self.tokens();
-                let header = is_header_cell(self.graph, id);
-                let fill = prop_color(self.theme, &node, &PropName::Fill, ColorRole::Fill)
-                    .or_else(|| header.then_some(tokens.palette.blue.soft));
-                let stroke_rgba =
-                    prop_color(self.theme, &node, &PropName::Stroke, ColorRole::Stroke)
-                        .or_else(|| {
-                            table_ancestor_color(
-                                self.graph,
-                                self.theme,
-                                id,
-                                &PropName::Stroke,
-                                ColorRole::Stroke,
-                            )
-                        })
-                        .unwrap_or(tokens.border);
-                body_color = cell_text_color(self.graph, self.theme, &node, header);
+            ElementKind::Tr => {
+                body_color = self
+                    .node_text_color(&node, id)
+                    .unwrap_or(self.tokens().text);
                 title_color = body_color;
-                stroke = stroke_rgba;
-                stroke_width = 1.0;
-                if let Some(fill) = fill
-                    && fill.a != 0
-                {
-                    container = container.child(rect_fill(w, h, 0.0, fill));
-                }
+                stroke = Rgba::rgba(0, 0, 0, 0);
+                stroke_width = 0.0;
             }
             ElementKind::Text => {
                 let tokens = self.tokens();
-                body_color = prop_color(self.theme, &node, &PropName::Color, ColorRole::Text)
-                    .unwrap_or(tokens.text);
+                body_color = self.node_text_color(&node, id).unwrap_or(tokens.text);
                 title_color = body_color;
                 stroke = Rgba::rgba(0, 0, 0, 0);
                 stroke_width = 0.0;
@@ -478,7 +449,9 @@ impl<'a> Builder<'a> {
                 container = container.child(self.render_asset(&node, &entry, id));
             }
             ElementKind::Row | ElementKind::Col | ElementKind::Grid => {
-                body_color = self.tokens().text;
+                body_color = self
+                    .node_text_color(&node, id)
+                    .unwrap_or(self.tokens().text);
                 title_color = body_color;
                 stroke = Rgba::rgba(0, 0, 0, 0);
                 stroke_width = 0.0;
@@ -488,8 +461,7 @@ impl<'a> Builder<'a> {
                 let fill = prop_color(self.theme, &node, &PropName::Fill, ColorRole::Fill);
                 let stroke_rgba =
                     prop_color(self.theme, &node, &PropName::Stroke, ColorRole::Stroke);
-                body_color = prop_color(self.theme, &node, &PropName::Color, ColorRole::Text)
-                    .unwrap_or(tokens.text);
+                body_color = self.node_text_color(&node, id).unwrap_or(tokens.text);
                 title_color = body_color;
                 stroke = stroke_rgba.unwrap_or(Rgba::rgba(0, 0, 0, 0));
                 stroke_width = 1.5;
@@ -502,7 +474,11 @@ impl<'a> Builder<'a> {
             }
         }
 
-        let lines = self.line_els(id, &entry.text_lines, rect, body_color, title_color);
+        let lines = if let Some((chrome, table)) = table_ctx.as_ref() {
+            self.table_line_els(id, &entry.text_lines, rect, chrome, table)
+        } else {
+            self.line_els(id, &entry.text_lines, rect, body_color, title_color)
+        };
         container = container.children(lines);
 
         let mut child_els = Vec::new();
@@ -523,11 +499,7 @@ impl<'a> Builder<'a> {
                         container = container.child(border);
                     }
                 }
-                ElementKind::Frame
-                | ElementKind::Note
-                | ElementKind::Table
-                | ElementKind::Th
-                | ElementKind::Td => {
+                ElementKind::Frame | ElementKind::Note | ElementKind::Table => {
                     let radius = match kind {
                         ElementKind::Frame => visual_radius(&node, &entry, 8.0),
                         ElementKind::Note | ElementKind::Table => visual_radius(&node, &entry, 6.0),
@@ -579,6 +551,48 @@ impl<'a> Builder<'a> {
                 title_color
             } else {
                 body_color
+            };
+            let family = match line.family {
+                FontFamily::Mono => Family::Mono,
+                FontFamily::Sans => Family::Sans,
+            };
+            let font = TextStyle::new(line.font_size as f32, line.weight as f32)
+                .family(family)
+                .lh(line.line_height as f32);
+            let x = (line.rect.x - owner_rect.x) as f32;
+            let y = (line.rect.y - owner_rect.y) as f32;
+            let w = (line.rect.w as f32 + 2.0).max(1.0);
+            let h = (line.rect.h as f32).max(1.0);
+            els.push(
+                text(line.text.clone())
+                    .key(format!("ln-{}-{index}", owner.raw()))
+                    .absolute(x, y)
+                    .w(w)
+                    .h(h)
+                    .font(font)
+                    .color(rune_color(color)),
+            );
+        }
+        els
+    }
+
+    fn table_line_els(
+        &self,
+        owner: NodeId,
+        lines: &[LaidOutLine],
+        owner_rect: Rect,
+        chrome: &solidraw_layout::TableChrome,
+        table: &TableLayout,
+    ) -> Vec<El> {
+        let mut els = Vec::with_capacity(lines.len());
+        for (index, line) in lines.iter().enumerate() {
+            if line.text.trim().is_empty() {
+                continue;
+            }
+            let color = match line.role {
+                LineRole::Title => chrome.title_text,
+                LineRole::Label => header_line_color(chrome, table, line, self.theme),
+                _ => chrome.body_text,
             };
             let family = match line.family {
                 FontFamily::Mono => Family::Mono,

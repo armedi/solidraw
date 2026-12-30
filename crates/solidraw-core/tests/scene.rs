@@ -217,6 +217,15 @@ fn prop_name_known_and_other_are_stable() {
     assert!(matches!(PropName::from("data-foo"), PropName::Other(_)));
     let json = serde_json::to_string(&PropName::ColSpan).unwrap();
     assert_eq!(json, "\"colSpan\"");
+    assert_eq!(
+        serde_json::to_string(&PropName::RowSpan).unwrap(),
+        "\"rowSpan\""
+    );
+    for name in ["columns", "striped", "borders", "footer", "section"] {
+        let prop = PropName::parse(name);
+        assert_eq!(prop.as_str(), name);
+        assert!(!matches!(prop, PropName::Other(_)));
+    }
     let parsed: PropName = serde_json::from_str("\"data-tip\"").unwrap();
     assert_eq!(parsed.as_str(), "data-tip");
 }

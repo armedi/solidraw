@@ -2,16 +2,18 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use solidraw_core::{Align, ElementKind, Length, NodeId, PropName, Props, Rect, SceneGraph, Shape};
+use solidraw_core::{
+    Align, ElementKind, Length, NodeId, PropName, PropValue, Props, Rect, SceneGraph, Shape,
+};
 use taffy::{
     AlignContent, AlignSelf, AvailableSpace, Baselines, Display, FlexDirection, FlexWrap,
-    JustifySelf, LayoutInput, LayoutOutput, RunMode, Style, TaffyTree,
-    geometry::Size as TSize,
+    JustifyContent, JustifySelf, LayoutInput, LayoutOutput, RunMode, Style, TaffyTree,
+    geometry::{Line, Size as TSize},
     style::{
         Dimension, GridTemplateComponent, LengthPercentage, LengthPercentageAuto,
         TrackSizingFunction,
     },
-    style_helpers::{FromLength, TaffyAuto, flex, length},
+    style_helpers::{FromLength, TaffyAuto, flex, fr, length, line, span},
 };
 
 use crate::LayoutError;
@@ -27,7 +29,10 @@ use crate::style::{
     parse_padding, parse_px_prop, parse_radius, parse_shape, parse_size_length, parse_title,
     parse_weight, parse_wrap,
 };
-use crate::table::{align_lines, plan_table, table_min_content_width, to_output_lines};
+use crate::table::{
+    ColumnWidth, align_lines, align_offset, cell_style, header_style, parse_bool_prop,
+    parse_table_borders, table_layout, table_model, to_output_lines,
+};
 use crate::text::{TextSystem, WrapMode};
 
 const SQRT_2: f64 = std::f64::consts::SQRT_2;
@@ -87,7 +92,7 @@ impl LayoutEngine {
                 available,
                 TextStyle::default(),
             )?;
-            result.nodes.extend(child_layout.nodes);
+            result.absorb(child_layout);
         }
 
         self.place_anchored_notes(graph, &mut result)?;
@@ -183,6 +188,9 @@ enum TaffyRole {
         role: LineRole,
         text_nodes: Vec<NodeId>,
     },
+    TableGrid {
+        table_id: NodeId,
+    },
     Virtual,
 }
 
@@ -194,10 +202,6 @@ enum MeasureKind {
         style: TextStyle,
     },
     Media,
-    Table {
-        table_id: NodeId,
-        explicit_width: bool,
-    },
     Canvas {
         node_id: NodeId,
         inherited: TextStyle,
@@ -215,6 +219,7 @@ enum MeasureKind {
 struct NodeMeta {
     role: TaffyRole,
     measure: MeasureKind,
+    text_align: Option<Align>,
 }
 
 #[derive(Clone, Debug)]
@@ -228,12 +233,14 @@ struct SyntheticSpec {
     text_nodes: Vec<NodeId>,
     text: String,
     style: TextStyle,
+    align: Option<Align>,
 }
 
 struct BuildContext {
     parent_kind: Option<FlowParentExt>,
     inherited: TextStyle,
     stretch: (bool, bool),
+    text_align: Option<Align>,
 }
 
 struct CanvasConstraints {
@@ -360,6 +367,7 @@ impl LayoutEngine {
                 parent_kind,
                 inherited,
                 stretch: (false, false),
+                text_align: None,
             },
         )?;
         Ok(BuiltFlow {
@@ -424,6 +432,7 @@ impl LayoutEngine {
             parent_kind,
             inherited,
             stretch: parent_stretch,
+            text_align: parent_align,
         } = context;
         let Some(node) = graph.node(node_id) else {
             return Err(LayoutError::UnknownNode(node_id));
@@ -433,6 +442,11 @@ impl LayoutEngine {
 
         let mut effective = inherited;
         apply_text_style(&mut effective, kind, props);
+        let effective_align = props
+            .get(&PropName::Align)
+            .and_then(PropValue::as_str)
+            .and_then(Align::parse)
+            .or(parent_align);
 
         let box_shape = if kind == ElementKind::Box {
             parse_shape(props)
@@ -450,12 +464,15 @@ impl LayoutEngine {
                 | ElementKind::Grid
                 | ElementKind::Frame
                 | ElementKind::Note
+                | ElementKind::Table
         ) || (kind == ElementKind::Box && !is_box_island);
 
         if is_container {
             let mut children = Vec::new();
-            if matches!(kind, ElementKind::Frame | ElementKind::Note)
-                && let Some(title) = parse_title(props)
+            if matches!(
+                kind,
+                ElementKind::Frame | ElementKind::Note | ElementKind::Table
+            ) && let Some(title) = parse_title(props)
             {
                 let taffy_id = self.push_synthetic_text(
                     taffy,
@@ -466,9 +483,25 @@ impl LayoutEngine {
                         text_nodes: Vec::new(),
                         text: title,
                         style: header_title_style(props),
+                        align: effective_align,
                     },
                 )?;
                 children.push(taffy_id);
+            }
+            if kind == ElementKind::Table {
+                let grid =
+                    self.build_table_grid(graph, taffy, meta, node_id, table_base_style(props))?;
+                children.push(grid);
+                let taffy_id = taffy.new_with_children(style, &children)?;
+                meta.insert(
+                    taffy_id,
+                    NodeMeta {
+                        role: TaffyRole::Scene(node_id),
+                        measure: MeasureKind::None,
+                        text_align: effective_align,
+                    },
+                );
+                return Ok(taffy_id);
             }
             let child_parent = container_child_parent(kind);
             let child_stretch = container_child_stretch(kind, props);
@@ -508,6 +541,7 @@ impl LayoutEngine {
                                     text_nodes,
                                     text,
                                     style: effective,
+                                    align: effective_align,
                                 },
                             )?;
                             children.push(taffy_id);
@@ -526,6 +560,7 @@ impl LayoutEngine {
                                 parent_kind: Some(child_parent),
                                 inherited: effective,
                                 stretch: child_stretch,
+                                text_align: effective_align,
                             },
                         )?;
                         children.push(child_taffy);
@@ -564,6 +599,7 @@ impl LayoutEngine {
                     NodeMeta {
                         role: TaffyRole::Virtual,
                         measure: MeasureKind::None,
+                        text_align: None,
                     },
                 );
                 children.truncate(1);
@@ -575,6 +611,7 @@ impl LayoutEngine {
                 NodeMeta {
                     role: TaffyRole::Scene(node_id),
                     measure: MeasureKind::None,
+                    text_align: effective_align,
                 },
             );
             Ok(taffy_id)
@@ -583,10 +620,6 @@ impl LayoutEngine {
                 ElementKind::Text => MeasureKind::Text {
                     text: graph.text_content(node_id),
                     style: effective,
-                },
-                ElementKind::Table => MeasureKind::Table {
-                    table_id: node_id,
-                    explicit_width: has_explicit_size(props, &PropName::W),
                 },
                 ElementKind::Canvas => {
                     let stretched_w = match style.justify_self {
@@ -625,10 +658,146 @@ impl LayoutEngine {
                 NodeMeta {
                     role: TaffyRole::Scene(node_id),
                     measure,
+                    text_align: effective_align,
                 },
             );
             Ok(taffy_id)
         }
+    }
+
+    fn build_table_grid(
+        &mut self,
+        graph: &SceneGraph,
+        taffy: &mut TaffyTree<NodeCtx>,
+        meta: &mut HashMap<taffy::NodeId, NodeMeta>,
+        table_id: NodeId,
+        base_style: TextStyle,
+    ) -> Result<taffy::NodeId, LayoutError> {
+        let Some(table_node) = graph.node(table_id) else {
+            return Err(LayoutError::UnknownNode(table_id));
+        };
+        let props = table_node.props();
+        let model = table_model(graph, table_id);
+        let explicit_width = has_explicit_size(props, &PropName::W);
+        let tracks: Vec<GridTemplateComponent<String>> = model
+            .columns
+            .iter()
+            .map(|column| table_column_track(column, explicit_width))
+            .collect();
+        let row_tracks =
+            vec![GridTemplateComponent::Single(TrackSizingFunction::AUTO); model.rows.len()];
+        let grid_style = Style {
+            display: Display::Grid,
+            grid_template_columns: tracks,
+            grid_template_rows: row_tracks,
+            grid_auto_rows: vec![TrackSizingFunction::AUTO],
+            align_items: align_items(Align::Stretch),
+            justify_items: align_items(Align::Stretch),
+            align_content: AlignContent::START,
+            justify_content: JustifyContent::STRETCH,
+            gap: TSize::zero(),
+            padding: padding_rect(Edges::all(0.0)),
+            ..Style::default()
+        };
+
+        let mut children = Vec::new();
+        if model.has_header {
+            for (column_index, column) in model.columns.iter().enumerate() {
+                let Some(label) = column.label.clone() else {
+                    continue;
+                };
+                let align = column.align.unwrap_or(Align::Start);
+                let taffy_id = self.push_synthetic_text(
+                    taffy,
+                    meta,
+                    SyntheticSpec {
+                        owner: table_id,
+                        role: LineRole::Label,
+                        text_nodes: Vec::new(),
+                        text: label,
+                        style: header_style(base_style, column),
+                        align: Some(align),
+                    },
+                )?;
+                let mut style = taffy.style(taffy_id)?.clone();
+                style.grid_row = Line {
+                    start: line(1),
+                    end: span(1),
+                };
+                style.grid_column = Line {
+                    start: line(column_index as i16 + 1),
+                    end: span(1),
+                };
+                style.padding = table_cell_padding();
+                taffy.set_style(taffy_id, style)?;
+                children.push(taffy_id);
+            }
+        }
+
+        for row in &model.rows {
+            let footer = row.kind == crate::result::TableRowKind::Footer;
+            let section = row.kind == crate::result::TableRowKind::Section;
+            for cell in &row.cells {
+                let Some(cell_node) = graph.node(cell.node_id) else {
+                    continue;
+                };
+                let column = model.columns.get(cell.column).unwrap_or(&model.columns[0]);
+                let inherited = if section {
+                    base_style
+                } else {
+                    cell_style(base_style, column, footer)
+                };
+                let own_align = cell_node
+                    .props()
+                    .get(&PropName::Align)
+                    .and_then(PropValue::as_str)
+                    .and_then(Align::parse);
+                let cell_align = if section {
+                    own_align
+                } else {
+                    own_align.or(column.align)
+                };
+                let cell_taffy = self.build_taffy_node(
+                    graph,
+                    taffy,
+                    meta,
+                    cell.node_id,
+                    BuildContext {
+                        parent_kind: Some(FlowParentExt::Grid),
+                        inherited,
+                        stretch: (true, true),
+                        text_align: cell_align,
+                    },
+                )?;
+                let mut style = taffy.style(cell_taffy)?.clone();
+                style.grid_row = Line {
+                    start: line(cell.row as i16 + 1),
+                    end: span(cell.row_span as u16),
+                };
+                style.grid_column = Line {
+                    start: line(cell.column as i16 + 1),
+                    end: span(cell.col_span as u16),
+                };
+                if cell_node.kind() == ElementKind::Text
+                    && !cell_node.props().contains_key(&PropName::Pad)
+                {
+                    style.padding = table_cell_padding();
+                }
+                taffy.set_style(cell_taffy, style)?;
+                children.push(cell_taffy);
+            }
+        }
+
+        let grid_id = taffy.new_with_children(grid_style, &children)?;
+        meta.insert(
+            grid_id,
+            NodeMeta {
+                role: TaffyRole::TableGrid { table_id },
+                measure: MeasureKind::None,
+                text_align: None,
+            },
+        );
+        Ok(grid_id)
     }
 
     fn push_synthetic_text(
@@ -643,6 +812,7 @@ impl LayoutEngine {
             text_nodes,
             text,
             style,
+            align,
         } = spec;
         let mut leaf_style = Style::default();
         if role == LineRole::Title {
@@ -665,6 +835,7 @@ impl LayoutEngine {
                     text_nodes,
                 },
                 measure,
+                text_align: align,
             },
         );
         Ok(taffy_id)
@@ -722,6 +893,7 @@ impl LayoutEngine {
                                 text_nodes,
                                 text,
                                 style: effective,
+                                align: None,
                             },
                         )?;
                         children.push(taffy_id);
@@ -740,6 +912,7 @@ impl LayoutEngine {
                             parent_kind: Some(FlowParentExt::Col),
                             inherited: effective,
                             stretch: parent_stretch,
+                            text_align: None,
                         },
                     )?;
                     children.push(child_taffy);
@@ -884,6 +1057,13 @@ impl LayoutEngine {
                 style.justify_content =
                     justify_content(parse_justify(props, solidraw_core::Justify::Start));
             }
+            ElementKind::Table => {
+                style.display = Display::Flex;
+                style.flex_direction = FlexDirection::Column;
+                style.flex_wrap = FlexWrap::NoWrap;
+                style.align_items = align_items(Align::Stretch);
+                style.justify_content = JustifyContent::FLEX_START;
+            }
             ElementKind::Box if !is_box_island => {
                 style.display = Display::Flex;
                 style.flex_direction = FlexDirection::Column;
@@ -925,7 +1105,11 @@ impl LayoutEngine {
         if kind == ElementKind::Table {
             edges = parse_padding(props, 0.0);
         }
-        if matches!(kind, ElementKind::Frame | ElementKind::Note) && parse_title(props).is_some() {
+        if matches!(
+            kind,
+            ElementKind::Frame | ElementKind::Note | ElementKind::Table
+        ) && parse_title(props).is_some()
+        {
             // The synthetic title flex item supplies the rest of the header bar
             // height; this top padding is the header's top inset.
             edges.top += HEADER_VERTICAL_PADDING;
@@ -940,10 +1124,6 @@ impl LayoutEngine {
 
         if kind == ElementKind::Table {
             style.size.height = Dimension::AUTO;
-            let min_width = table_min_content_width(graph, node_id) + edges.horizontal();
-            if min_width > 0.0 {
-                style.min_size.width = LengthPercentageAuto::from_length(min_width);
-            }
         }
 
         Ok(style)
@@ -984,31 +1164,6 @@ impl LayoutEngine {
                     width: DEFAULT_MEDIA_WIDTH as f32,
                     height: DEFAULT_MEDIA_HEIGHT as f32,
                 },
-                MeasureKind::Table {
-                    table_id,
-                    explicit_width,
-                } => {
-                    let avail_w = match available.width {
-                        AvailableSpace::Definite(value) => Some(f64::from(value.max(0.0))),
-                        _ => None,
-                    };
-                    let plan = if *explicit_width {
-                        plan_table(graph, &mut self.text, *table_id, avail_w)
-                    } else if let Some(max_width) = avail_w {
-                        let natural = plan_table(graph, &mut self.text, *table_id, None);
-                        if natural.width > max_width + 0.01 {
-                            plan_table(graph, &mut self.text, *table_id, Some(max_width))
-                        } else {
-                            natural
-                        }
-                    } else {
-                        plan_table(graph, &mut self.text, *table_id, None)
-                    };
-                    TSize {
-                        width: plan.width as f32,
-                        height: plan.height as f32,
-                    }
-                }
                 MeasureKind::Canvas {
                     node_id,
                     inherited,
@@ -1377,6 +1532,7 @@ impl LayoutEngine {
             NodeMeta {
                 role: TaffyRole::Virtual,
                 measure: MeasureKind::None,
+                text_align: None,
             },
         );
         Ok(BuiltFlow {
@@ -1436,6 +1592,78 @@ impl LayoutEngine {
                 }
                 return Ok(());
             }
+            TaffyRole::TableGrid { table_id } => {
+                let table_id = *table_id;
+                let model = table_model(graph, table_id);
+                let (column_positions, row_positions) =
+                    match built.taffy.detailed_layout_info(taffy_id) {
+                        taffy::tree::DetailedLayoutInfo::Grid(info) => {
+                            (info.columns.positions.clone(), info.rows.positions.clone())
+                        }
+                        _ => (Vec::new(), Vec::new()),
+                    };
+                let column_rects: Vec<Rect> = (0..model.columns.len())
+                    .map(|index| {
+                        column_positions.get(index).map_or_else(
+                            || {
+                                let width = if model.columns.is_empty() {
+                                    rect.w
+                                } else {
+                                    rect.w / model.columns.len() as f64
+                                };
+                                Rect::new(rect.x + width * index as f64, rect.y, width, 0.0)
+                            },
+                            |position| {
+                                Rect::new(
+                                    rect.x + f64::from(position.start),
+                                    rect.y,
+                                    f64::from(position.end - position.start).max(0.0),
+                                    rect.h,
+                                )
+                            },
+                        )
+                    })
+                    .collect();
+                let row_rects: Vec<Rect> = (0..model.rows.len())
+                    .map(|index| {
+                        row_positions.get(index).map_or_else(
+                            || Rect::new(rect.x, rect.y, rect.w, 0.0),
+                            |position| {
+                                Rect::new(
+                                    rect.x,
+                                    rect.y + f64::from(position.start),
+                                    rect.w,
+                                    f64::from(position.end - position.start).max(0.0),
+                                )
+                            },
+                        )
+                    })
+                    .collect();
+                for (index, row) in model.rows.iter().enumerate() {
+                    if let Some(row_id) = row.node_id
+                        && let Some(row_rect) = row_rects.get(index).copied()
+                    {
+                        out.result.nodes.insert(
+                            row_id,
+                            ComputedLayout {
+                                rect: row_rect,
+                                content_rect: row_rect,
+                                text_lines: Vec::new(),
+                                clipped_text: false,
+                                resolved_shape: None,
+                            },
+                        );
+                    }
+                }
+                if let Some(table_node) = graph.node(table_id) {
+                    let borders = parse_table_borders(table_node.props());
+                    let striped = parse_bool_prop(table_node.props(), &PropName::Striped);
+                    out.result.tables.insert(
+                        table_id,
+                        table_layout(&model, borders, striped, &column_rects, &row_rects),
+                    );
+                }
+            }
             TaffyRole::Synthetic {
                 owner,
                 role,
@@ -1456,14 +1684,18 @@ impl LayoutEngine {
                         ),
                     };
                     let mut lines = shaped.lines;
-                    let align = graph
-                        .node(*owner)
-                        .map_or(Align::Start, synthetic_text_align);
+                    let align = meta.text_align.unwrap_or_else(|| {
+                        graph
+                            .node(*owner)
+                            .map_or(Align::Start, synthetic_text_align)
+                    });
+                    let widest = lines.iter().map(|line| line.width).fold(0.0_f64, f64::max);
                     align_lines(&mut lines, align);
+                    let offset = align_offset(align, content_rect.w, widest);
                     for line in &mut lines {
-                        line.x += rect.x;
-                        line.y += rect.y;
-                        line.baseline += rect.y;
+                        line.x += content_rect.x + offset;
+                        line.y += content_rect.y;
+                        line.baseline += content_rect.y;
                     }
                     to_output_lines(&lines, style, *role)
                 } else {
@@ -1519,8 +1751,13 @@ impl LayoutEngine {
                                 ),
                             };
                             let mut lines = shaped.lines;
+                            let align = meta.text_align.unwrap_or(Align::Start);
+                            let widest =
+                                lines.iter().map(|line| line.width).fold(0.0_f64, f64::max);
+                            align_lines(&mut lines, align);
+                            let offset = align_offset(align, content_rect.w, widest);
                             for line in &mut lines {
-                                line.x += content_rect.x;
+                                line.x += content_rect.x + offset;
                                 line.y += content_rect.y;
                                 line.baseline += content_rect.y;
                             }
@@ -1529,9 +1766,6 @@ impl LayoutEngine {
                                 layout.text_lines.extend(output_lines);
                             }
                         }
-                    }
-                    ElementKind::Table => {
-                        self.place_table_out(graph, node_id, &rect, &content_rect, out)?;
                     }
                     ElementKind::Canvas => {
                         if let MeasureKind::Canvas { inherited, .. } = &meta.measure {
@@ -1568,170 +1802,6 @@ impl LayoutEngine {
         for child in children {
             self.extract_walk(graph, built, child, origin, false, out)?;
         }
-        Ok(())
-    }
-
-    fn place_table_out(
-        &mut self,
-        graph: &SceneGraph,
-        table_id: NodeId,
-        _rect: &Rect,
-        outer_content_rect: &Rect,
-        out: &mut ExtractOutput,
-    ) -> Result<(), LayoutError> {
-        let target = if outer_content_rect.w > 0.0 {
-            Some(outer_content_rect.w)
-        } else {
-            None
-        };
-        let plan = plan_table(graph, &mut self.text, table_id, target);
-        let origin_x = outer_content_rect.x;
-        let origin_y = outer_content_rect.y;
-        let grid_rect = Rect::new(
-            origin_x,
-            origin_y + plan.title_height,
-            plan.width,
-            (outer_content_rect.h - plan.title_height).max(0.0),
-        );
-        if let Some(layout) = out.result.nodes.get_mut(&table_id) {
-            layout.content_rect = grid_rect;
-            if let Some((_, style, shaped)) = &plan.title {
-                let mut lines = shaped.lines.clone();
-                for line in &mut lines {
-                    line.x += origin_x;
-                    line.y += origin_y + HEADER_VERTICAL_PADDING;
-                    line.baseline += origin_y + HEADER_VERTICAL_PADDING;
-                }
-                layout
-                    .text_lines
-                    .extend(to_output_lines(&lines, style, LineRole::Title));
-            }
-        }
-
-        let mut section_rows: BTreeMap<NodeId, Vec<&crate::table::PlannedRow>> = BTreeMap::new();
-        for row in &plan.rows {
-            let row_rect = Rect::new(origin_x + row.x, origin_y + row.y, row.width, row.height);
-            out.result.nodes.insert(
-                row.row_id,
-                ComputedLayout {
-                    rect: row_rect,
-                    content_rect: row_rect,
-                    text_lines: Vec::new(),
-                    clipped_text: false,
-                    resolved_shape: None,
-                },
-            );
-            if let Some(section_id) = row.section_id {
-                section_rows.entry(section_id).or_default().push(row);
-            }
-            for cell in &row.cells {
-                let cell_rect = Rect::new(
-                    origin_x + cell.x,
-                    origin_y + cell.y,
-                    cell.width,
-                    cell.height,
-                );
-                let half_x = TABLE_CELL_PADDING_X / 2.0;
-                let half_y = TABLE_CELL_PADDING_Y / 2.0;
-                let cell_content = Rect::new(
-                    cell_rect.x + half_x,
-                    cell_rect.y + half_y,
-                    (cell_rect.w - TABLE_CELL_PADDING_X).max(0.0),
-                    (cell_rect.h - TABLE_CELL_PADDING_Y).max(0.0),
-                );
-                let shaped_runs = plan.shape_cell_runs(&mut self.text, cell);
-                let mut cell_lines = Vec::new();
-                let mut explicit_entries = Vec::new();
-                for run in shaped_runs {
-                    let mut lines = run.lines;
-                    for line in &mut lines {
-                        line.x += origin_x;
-                        line.y += origin_y;
-                        line.baseline += origin_y;
-                    }
-                    let output = to_output_lines(&lines, &run.style, LineRole::Body);
-                    if let Some(explicit_text) = run.explicit_text {
-                        let rect = Rect::new(
-                            origin_x + run.rect.x,
-                            origin_y + run.rect.y,
-                            run.rect.w,
-                            run.rect.h,
-                        );
-                        explicit_entries.push((explicit_text, rect, output));
-                    } else {
-                        cell_lines.extend(output);
-                    }
-                }
-                out.result.nodes.insert(
-                    cell.cell.cell_id,
-                    ComputedLayout {
-                        rect: cell_rect,
-                        content_rect: cell_content,
-                        text_lines: cell_lines,
-                        clipped_text: false,
-                        resolved_shape: None,
-                    },
-                );
-                for (explicit_text, rect, lines) in explicit_entries {
-                    out.result.nodes.insert(
-                        explicit_text,
-                        ComputedLayout {
-                            rect,
-                            content_rect: rect,
-                            text_lines: lines,
-                            clipped_text: false,
-                            resolved_shape: None,
-                        },
-                    );
-                }
-            }
-        }
-
-        if let Some(node) = graph.node(table_id) {
-            for child_id in node.children().iter().copied() {
-                let Some(child) = graph.node(child_id) else {
-                    continue;
-                };
-                if !matches!(child.kind(), ElementKind::Thead | ElementKind::Tbody) {
-                    continue;
-                }
-                let rows = section_rows.get(&child_id);
-                let (rect, content) = match rows {
-                    Some(rows) if !rows.is_empty() => {
-                        let first_y =
-                            origin_y + rows.iter().map(|row| row.y).fold(f64::INFINITY, f64::min);
-                        let last_bottom = origin_y
-                            + rows
-                                .iter()
-                                .map(|row| row.y + row.height)
-                                .fold(f64::NEG_INFINITY, f64::max);
-                        let rect = Rect::new(
-                            origin_x,
-                            first_y,
-                            plan.width,
-                            (last_bottom - first_y).max(0.0),
-                        );
-                        (rect, rect)
-                    }
-                    _ => {
-                        let rect =
-                            Rect::new(origin_x, origin_y + plan.title_height, plan.width, 0.0);
-                        (rect, rect)
-                    }
-                };
-                out.result.nodes.insert(
-                    child_id,
-                    ComputedLayout {
-                        rect,
-                        content_rect: content,
-                        text_lines: Vec::new(),
-                        clipped_text: false,
-                        resolved_shape: None,
-                    },
-                );
-            }
-        }
-
         Ok(())
     }
 
@@ -1840,7 +1910,7 @@ impl LayoutEngine {
                     let x = parse_px_prop(child.props(), &PropName::X).unwrap_or(0.0);
                     let y = parse_px_prop(child.props(), &PropName::Y).unwrap_or(0.0);
                     child_layout.translate(content_rect.x + x, content_rect.y + y);
-                    out.result.nodes.extend(child_layout.nodes);
+                    out.result.absorb(child_layout);
                     index += 1;
                 }
             }
@@ -1885,7 +1955,7 @@ impl LayoutEngine {
                 .map_or((0.0, 0.0), |layout| (layout.rect.w, layout.rect.h));
             let rect = place_note(graph, &result.nodes, &mut attached, note, target, size);
             solved.translate(rect.x, rect.y);
-            result.nodes.extend(solved.nodes);
+            result.absorb(solved);
         }
         Ok(())
     }
@@ -1922,7 +1992,7 @@ impl LayoutEngine {
         let mut block_out = ExtractOutput::default();
         self.extract_walk(graph, &built, built.root, (0.0, 0.0), true, &mut block_out)?;
         block_out.result.translate(block_rect.x, block_rect.y);
-        out.result.nodes.extend(block_out.result.nodes);
+        out.result.absorb(block_out.result);
         for (owner, mut lines) in block_out.extra_lines {
             for line in &mut lines {
                 line.rect.x += block_rect.x;
@@ -1953,6 +2023,31 @@ const MAX_CONTENT: TSize<AvailableSpace> = TSize {
     width: AvailableSpace::MaxContent,
     height: AvailableSpace::MaxContent,
 };
+
+fn table_base_style(props: &Props) -> TextStyle {
+    TextStyle::default().with_props(props)
+}
+
+fn table_column_track(
+    column: &crate::table::ColumnModel,
+    explicit_width: bool,
+) -> GridTemplateComponent<String> {
+    match column.width {
+        ColumnWidth::Px(value) => length(value.max(0.0)),
+        ColumnWidth::Auto if !column.width_explicit && explicit_width => fr(1.0),
+        ColumnWidth::Auto => taffy::style_helpers::auto(),
+        ColumnWidth::Fr(value) => fr(value.max(0.0)),
+    }
+}
+
+fn table_cell_padding() -> taffy::geometry::Rect<LengthPercentage> {
+    padding_rect(Edges {
+        top: TABLE_CELL_PADDING_Y / 2.0,
+        right: TABLE_CELL_PADDING_X / 2.0,
+        bottom: TABLE_CELL_PADDING_Y / 2.0,
+        left: TABLE_CELL_PADDING_X / 2.0,
+    })
+}
 
 /// Typography set on these elements is inherited by their content.
 fn apply_text_style(style: &mut TextStyle, kind: ElementKind, props: &Props) {
@@ -2080,8 +2175,10 @@ fn finalize_header_content_rect(graph: &SceneGraph, node_id: NodeId, layout: &mu
     let Some(node) = graph.node(node_id) else {
         return;
     };
-    if !matches!(node.kind(), ElementKind::Frame | ElementKind::Note)
-        || parse_title(node.props()).is_none()
+    if !matches!(
+        node.kind(),
+        ElementKind::Frame | ElementKind::Note | ElementKind::Table
+    ) || parse_title(node.props()).is_none()
     {
         return;
     }

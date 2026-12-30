@@ -27,6 +27,7 @@ pub use op::SceneOp;
 pub use page::{PageEntry, PagesMeta, natural_cmp, order_pages, order_slugs, page_slug};
 pub use props::{
     Align, ArrowHead, FontFamily, Justify, Length, OtherProp, PropName, Props, Route, Shape, Side,
+    TableBorders,
 };
 pub use scene::{Node, SceneError, SceneGraph};
 pub use snapshot::{SceneSnapshot, prop_str};

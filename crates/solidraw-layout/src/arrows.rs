@@ -295,14 +295,11 @@ fn prepare(
             facing_side(&to_rect, &waypoints.last().map_or(from_rect, as_rect)),
         ];
         // Above and below a row is the rest of its table; use the open sides.
-        let beside = |id: Option<NodeId>, rect: &Rect, other: &Rect, side: Side| {
-            let kind = id.and_then(|id| graph.node(id)).map(|node| node.kind());
-            match kind {
-                Some(kind) if !is_table_part(kind) => side,
-                Some(_) if other.center().x < rect.center().x => Side::Left,
-                Some(_) => Side::Right,
-                None => side,
-            }
+        let beside = |id: Option<NodeId>, rect: &Rect, other: &Rect, side: Side| match id {
+            Some(id) if !is_table_part(graph, id) => side,
+            Some(_) if other.center().x < rect.center().x => Side::Left,
+            Some(_) => Side::Right,
+            None => side,
         };
         [
             beside(from, &from_rect, &to_rect, facing[0]),
@@ -386,15 +383,17 @@ fn nearest_side(outer: &Rect, inner: &Rect) -> Side {
 }
 
 /// Parts of a table touch each other and have no space of their own around.
-fn is_table_part(kind: ElementKind) -> bool {
-    matches!(
-        kind,
-        ElementKind::Thead
-            | ElementKind::Tbody
-            | ElementKind::Tr
-            | ElementKind::Th
-            | ElementKind::Td
-    )
+fn is_table_part(graph: &SceneGraph, id: NodeId) -> bool {
+    let Some(node) = graph.node(id) else {
+        return false;
+    };
+    if node.kind() == ElementKind::Tr {
+        return true;
+    }
+    graph
+        .parent(id)
+        .and_then(|parent| graph.node(parent))
+        .is_some_and(|parent| parent.kind() == ElementKind::Tr)
 }
 
 fn is_vertical_side(side: Side) -> bool {
@@ -700,7 +699,7 @@ fn obstacles(
         }
         let is_end = ends.iter().any(|end| end.node == Some(id));
         // Cells touch each other, so an arrow to a cell has to cross some.
-        if node.kind() == ElementKind::TextNode || (is_table_part(node.kind()) && !is_end) {
+        if node.kind() == ElementKind::TextNode || (is_table_part(graph, id) && !is_end) {
             continue;
         }
         if let Some(layout) = layout

@@ -194,14 +194,10 @@ are DOM-free: accessing `window` or `document` throws the DOM-free error.
 | `<frame>` | Titled artboard / exportable section, optionally fixed size | `title`, `w`, `h`, `pad`, `gap`, `align`, `justify`, `wrap`, `fill`, `stroke` |
 | `<canvas>` | The only free-positioning container | direct children use `x`/`y` in canvas coordinates; `pad`, `fill`, `stroke` |
 | `<box>` | Styled surface / shape / card | `shape` (`rect`, `pill`, `diamond`, `ellipse`, `cylinder`), `fill`, `stroke`, `radius`, `pad`, `gap`, `align`, `justify`, `wrap`, `w`, `h`, and children only (no `label`) |
-| `<text>` | Text block | text children, `size` (`s`/`m`/`l`/`xl`), `weight` (`normal`/`medium`/`bold`), `font` (`sans`/`mono`), `color`, `align` (table cells only), `w`, `h` |
+| `<text>` | Text block | text children, `size` (`s`/`m`/`l`/`xl`), `weight` (`normal`/`medium`/`bold`), `font` (`sans`/`mono`), `color`, `align` (inside its box or table cell), `w`, `h` |
 | `<arrow>` | Connector | `from`/`to` (public id or `[x,y]`), `fromPort`/`toPort`, `route` (`straight`, `elbow`, `curve`), `startHead`/`endHead` (`none`, `arrow`, `triangle`, `circle`, `diamond`, `bar`), `label`, `bend`, `waypoints` (`[x,y]` tuples); no children; `elbow` has crisp corners |
-| `<table>` | Auto-height table with `w` or content width | `title`, `w`, `pad`, text/style props inherited by cells; cells wrap and rows grow to the tallest cell |
-| `<thead>` | Table header section | children are `<tr>` rows |
-| `<tbody>` | Table body section | children are `<tr>` rows |
-| `<tr>` | Table row | children are `<th>`/`<td>` cells |
-| `<th>` | Bold header cell | text children, `colSpan`, `align`, `color`, `fill`, `stroke`, `size`, `weight`, `font` |
-| `<td>` | Body cell | same props as `<th>` |
+| `<table>` | Auto-height Taffy Grid table | required `columns` (`ColumnDef[]`: `label`, `w`, `align`, `font`, `weight`, `color`), `title`, `w`, `striped`, `borders` (`rows`/`grid`/`none`), `fill`, `stroke`; labels auto-synthesize a header row |
+| `<tr>` | Table row | direct children are any SoliDraw primitive cells (optionally `colSpan`/`rowSpan`); `footer`, `section`, `fill`, `id`, `ref`, pointer events |
 | `<note>` | Callout anchored beside an element | `anchor` (required public id), `title`, `side` (`top`, `right`, `bottom`, `left`; auto-chosen if omitted), `gap`, `pad`, `align`, `justify`, `wrap`, text children; missing or invalid anchors are errors |
 | `<svg>` | Inline SVG asset | inline SVG markup via children only; `w`, `h` (default 160×120 aspect) |
 | `<image>` | Local image asset | `src` project-relative path (including `.svg`) or safe data URI; `w`, `h`; remote URLs are not fetched during export and draw a placeholder |
@@ -213,14 +209,14 @@ are DOM-free: accessing `window` or `document` throws the DOM-free error.
 | `id` | Public, page-local string used by `--element` and by arrow/note references. Must be unique on a page when references matter; duplicates are errors. |
 | `x`, `y` | Free-positioning coordinates honored only for direct children of `<canvas>`. |
 | `w`, `h` | Length: number (pixels), `"fill"`, `"hug"`, or `"<n>%"`. |
-| `pad` | Padding: number, `[vertical, horizontal]`, or `[top, right, bottom, left]`. Defaults: `12` for frame/note, `8` for box, `0` for canvas/table. Layout-only row/col/grid ignore pad. |
+| `pad` | Padding: number, `[vertical, horizontal]`, or `[top, right, bottom, left]`. Defaults: `12` for frame/note, `8` for box, `0` for canvas and table cells. Layout-only row/col/grid ignore pad. |
 | `gap`, `align`, `justify`, `wrap`, `cols` | Container layout controls; align values are `start`, `center`, `end`, `stretch`, `baseline`; justify values are `start`, `center`, `end`, `between`, `around`, `evenly`. `cols` is for `<grid>`. |
 | `fill`, `stroke`, `color` | Palette names (`gray`, `red`, `orange`, `yellow`, `green`, `teal`, `blue`, `violet`, `pink`), `black`, `white`, `transparent`, or `#rgb`/`#rrggbb`/`#rrggbbaa` hex. `stroke` uses the solid swatch, `fill` the soft swatch, and `color` the text swatch. |
 | `radius`, `size`, `weight`, `font` | Box corner radius, typography tokens. `size`: `s`, `m`, `l`, `xl`; `weight`: `normal`, `medium`, `bold`; `font`: `sans` (Liberation Sans) or `mono` (Liberation Mono). |
 | `opacity`, `rotation` | `opacity` clamps to `0..=1`; `rotation` is degrees around the element center. |
 | `title`, `shape`, `label` | Frame/table/note heading, box silhouette, and `<arrow>` label only. |
 | `fromPort`, `toPort`, `route`, `startHead`, `endHead`, `bend`, `waypoints` | Arrow routing and caps. Ports: `top`, `right`, `bottom`, `left`, `center`. `route`: `straight`, `elbow`, `curve` (`elbow` keeps crisp corners). |
-| `anchor`, `side`, `colSpan` | Note attachment (required for `<note>`) and table cell span (`>= 1`). |
+| `anchor`, `side`, `colSpan`, `rowSpan` | Note attachment (required for `<note>`) and table cell spans on direct `<tr>` children (`>= 1`). |
 | `src` | Image asset source for `<image>`; local paths (including `.svg`) are embedded in SVG and PNG output. |
 | `data-overlay` | Boolean or `"false"`/string marker that suppresses overlap warnings for an intentional overlay on that element (or all of a `<canvas>`'s content). |
 | `ref`, `data-*` | Opaque Solid refs and extra attributes; non-semantic props are preserved on scene nodes. |
@@ -237,12 +233,17 @@ CLI renders the initial state only.
 
 ### Tables
 
-Tables are one element. Cells accept literal text children or an explicit
-`<text>` child for independent style/alignment. `th` cells and cells in
-`<thead>` are bold by default. There is no row height or `rowSpan` prop: height is
-automatic, columns share an explicit `w` proportionally (clamped to a minimum),
-and natural columns are softly capped and wrapped. `colSpan` merges cells in a
-row. A cell produced by code is rendered normally.
+Tables are authored as `<table columns={[...]}>` with `<tr>` children only. Each
+`ColumnDef` sets `label`, track width `w` (pixels, `"auto"`, or `"<n>fr"`), and
+default `align`/`font`/`weight`/`color` inherited by cells in that column. Any
+`ColumnDef` with a `label` synthesizes a bold header row; omitting all labels
+gives a headerless table. Direct children of `<tr>` are arbitrary SoliDraw
+primitives (`<text>`, `<box>`, `<row>`, `<col>`, `<image>`, `<svg>`, …) and may
+set `colSpan`/`rowSpan`. `<tr section>` spans the full table width as a tinted
+group row, and `<tr footer>` adds a stronger top rule and bold default text.
+`striped` alternates body row backgrounds, `borders` selects `rows` (default),
+`grid`, or `none`, and `fill` colors individual rows. Column tracks are solved
+with Taffy Grid; cells keep their own `SourceLoc` for pick/reference.
 
 ### Arrows and notes
 
@@ -380,7 +381,7 @@ The desktop canvas behind `solidraw open` is built on Rune inside `solidraw-app`
 | Scene | Demonstrates |
 |-------|--------------|
 | `examples/architecture.tsx` | `<frame>`/`<row>`/`<col>` layout, styled `<box>` nodes with children, labelled `<arrow>` routing, cylinder `<box>` |
-| `examples/plans.tsx` | `<frame>`/`<row>` layout, `<table>` with `thead`/`tbody`/`th`/`td`/`colSpan` and reactive `<For>` rows |
+| `examples/plans.tsx` | `<frame>`/`<row>` layout, `<table columns>` with `<tr>` text cells, `striped`, footer row, and reactive `<For>` rows |
 | `examples/counter.tsx` | `createSignal` state, `onClick` updates, `<Show>` with fallback and a conditional `<note>` |
 
 Typecheck and iterate on them:
