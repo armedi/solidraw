@@ -72,42 +72,37 @@ fn rich_scene(image_src: &str) -> SceneGraph {
                 ["box", {
                     "id": "rect",
                     "shape": "rect",
-                    "label": "Rect",
                     "w": 84,
                     "h": 44,
                     "fill": "blue",
                     "opacity": 0.85,
                     "rotation": 8
-                }],
+                }, "Rect"],
                 ["box", {
                     "id": "pill",
                     "shape": "pill",
-                    "label": "Pill",
                     "w": 84,
                     "h": 40,
                     "fill": "green"
-                }],
+                }, "Pill"],
                 ["box", {
                     "id": "diamond",
                     "shape": "diamond",
-                    "label": "Diamond",
                     "w": 84,
                     "h": 84
-                }],
+                }, "Diamond"],
                 ["box", {
                     "id": "ellipse",
                     "shape": "ellipse",
-                    "label": "Ellipse",
                     "w": 84,
                     "h": 60
-                }],
+                }, "Ellipse"],
                 ["box", {
                     "id": "cylinder",
                     "shape": "cylinder",
-                    "label": "DB",
                     "w": 84,
                     "h": 60
-                }]
+                }, "DB"]
             ],
             ["col", {
                 "id": "details",
@@ -117,22 +112,21 @@ fn rich_scene(image_src: &str) -> SceneGraph {
                 ["text", {
                     "id": "wrapped",
                     "w": 220,
-                    "size": 14
+                    "size": "m"
                 }, "A wrapped paragraph that spans multiple visual lines neatly."],
-                ["flow", {
-                    "id": "flow",
-                    "direction": "LR",
+                ["row", {
+                    "id": "diagram",
                     "gap": 24,
-                    "rankGap": 56
+                    "align": "center"
                 },
-                    ["box", {"id": "start", "label": "Start", "w": 90, "h": 44, "fill": "violet"}],
-                    ["box", {"id": "end", "label": "End", "w": 90, "h": 44, "fill": "teal"}],
+                    ["box", {"id": "start", "w": 90, "h": 44, "fill": "violet"}, "Start"],
+                    ["box", {"id": "end", "w": 90, "h": 44, "fill": "teal"}, "End"],
                     ["arrow", {
-                        "id": "ortho",
+                        "id": "elbow",
                         "from": "start",
                         "to": "end",
-                        "route": "ortho",
-                        "label": "ortho label",
+                        "route": "elbow",
+                        "label": "elbow label",
                         "startHead": "circle",
                         "endHead": "arrow"
                     }]
@@ -170,9 +164,8 @@ fn rich_scene(image_src: &str) -> SceneGraph {
         ["svg", {
             "id": "icon",
             "w": 64,
-            "h": 64,
-            "code": "<svg viewBox=\"0 0 32 32\"><defs><linearGradient id=\"g\"><stop offset=\"0\" stop-color=\"#2563eb\"/></linearGradient></defs><circle cx=\"16\" cy=\"16\" r=\"12\" fill=\"url(#g)\"/></svg>"
-        }],
+            "h": 64
+        }, "<svg viewBox=\"0 0 32 32\"><defs><linearGradient id=\"g\"><stop offset=\"0\" stop-color=\"#2563eb\"/></linearGradient></defs><circle cx=\"16\" cy=\"16\" r=\"12\" fill=\"url(#g)\"/></svg>"],
         ["image", {
             "id": "pixel",
             "w": 40,
@@ -280,7 +273,7 @@ fn rich_scene_exports_svg_and_png_in_light_and_dark_themes() {
     assert!(light_svg.contains("transform=\"rotate(8 "));
     assert!(light_svg.contains("Export Board"));
     assert!(light_svg.contains("Spanning footer"));
-    assert!(light_svg.contains("Ortho") || light_svg.contains("ortho label"));
+    assert!(light_svg.contains("elbow label"));
     assert!(light_svg.contains("curve"));
     assert!(light_svg.contains("clipPath"));
 
@@ -452,7 +445,7 @@ fn text_escaping_and_exact_wrapped_lines_are_preserved() {
     let roots = json!([
         ["text", {
             "w": 90,
-            "size": 14,
+            "size": "m",
             "color": "red"
         }, "A & B <tag>  double spaced text that wraps"]
     ]);
@@ -537,8 +530,8 @@ fn selected_table_cell_keeps_header_tint_and_table_text_color() {
 #[test]
 fn invalid_options_and_duplicate_ids_are_rejected() {
     let roots = json!([
-        ["box", {"id": "same", "label": "A"}],
-        ["box", {"id": "same", "label": "B"}]
+        ["box", {"id": "same"}, "A"],
+        ["box", {"id": "same"}, "B"]
     ]);
     let graph = build(&roots);
     let solved = layout(&graph);
@@ -570,12 +563,12 @@ fn invalid_options_and_duplicate_ids_are_rejected() {
 fn all_arrowhead_kinds_render_without_nan() {
     let roots = json!([
         ["row", {"id": "r", "gap": 20},
-            ["box", {"id": "a", "label": "A", "w": 60, "h": 32}],
-            ["box", {"id": "b", "label": "B", "w": 60, "h": 32}],
-            ["box", {"id": "c", "label": "C", "w": 60, "h": 32}],
-            ["box", {"id": "d", "label": "D", "w": 60, "h": 32}],
-            ["box", {"id": "e", "label": "E", "w": 60, "h": 32}],
-            ["box", {"id": "f", "label": "F", "w": 60, "h": 32}]
+            ["box", {"id": "a", "w": 60, "h": 32}, "A"],
+            ["box", {"id": "b", "w": 60, "h": 32}, "B"],
+            ["box", {"id": "c", "w": 60, "h": 32}, "C"],
+            ["box", {"id": "d", "w": 60, "h": 32}, "D"],
+            ["box", {"id": "e", "w": 60, "h": 32}, "E"],
+            ["box", {"id": "f", "w": 60, "h": 32}, "F"]
         ],
         ["arrow", {"from": "a", "to": "b", "startHead": "arrow", "endHead": "triangle"}],
         ["arrow", {"from": "b", "to": "c", "startHead": "circle", "endHead": "diamond"}],
@@ -638,15 +631,13 @@ fn svg_fragments_are_embedded_with_scoped_ids_and_malformed_input_stays_valid() 
         ["svg", {
             "id": "one",
             "w": 40,
-            "h": 40,
-            "code": "<defs><linearGradient id=\"g\"><stop offset=\"0\" stop-color=\"#ff0000\"/></linearGradient></defs><rect width=\"40\" height=\"40\" fill=\"url(#g)\"/>"
-        }],
+            "h": 40
+        }, "<defs><linearGradient id=\"g\"><stop offset=\"0\" stop-color=\"#ff0000\"/></linearGradient></defs><rect width=\"40\" height=\"40\" fill=\"url(#g)\"/>"],
         ["svg", {
             "id": "two",
             "w": 40,
-            "h": 40,
-            "code": "<circle cx=\"20\" cy=\"20\" r=\"10\" fill=\"#00ff00\"/>"
-        }]
+            "h": 40
+        }, "<circle cx=\"20\" cy=\"20\" r=\"10\" fill=\"#00ff00\"/>"]
     ]);
     let graph = build(&roots);
     let solved = layout(&graph);
@@ -657,7 +648,7 @@ fn svg_fragments_are_embedded_with_scoped_ids_and_malformed_input_stays_valid() 
     assert!(svg.contains("<circle"));
 
     let bad_roots = json!([
-        ["svg", {"w": 40, "h": 40, "code": "<circle cx=\"1\""}]
+        ["svg", {"w": 40, "h": 40}, "<circle cx=\"1\""]
     ]);
     let bad_graph = build(&bad_roots);
     let bad_solved = layout(&bad_graph);
@@ -671,21 +662,18 @@ fn nested_svg_preserves_root_attributes_and_sanitizes_unsafe_content() {
         ["svg", {
             "id": "nested",
             "w": 40,
-            "h": 40,
-            "code": "<svg viewBox='0 0 40 40'><svg><rect width='30' height='30'/></svg></svg>"
-        }],
+            "h": 40
+        }, "<svg viewBox='0 0 40 40'><svg><rect width='30' height='30'/></svg></svg>"],
         ["svg", {
             "id": "stroke",
             "w": 40,
-            "h": 40,
-            "code": "<svg viewBox='0 0 40 40' fill='none' stroke='blue'><path d='M0 0L40 40'/></svg>"
-        }],
+            "h": 40
+        }, "<svg viewBox='0 0 40 40' fill='none' stroke='blue'><path d='M0 0L40 40'/></svg>"],
         ["svg", {
             "id": "unsafe",
             "w": 20,
-            "h": 20,
-            "code": "<svg viewBox='0 0 20 20'><script>alert(1)</script><style>rect{fill:red}</style><rect width='10' height='10' onclick='alert(1)' fill='url(https://evil.test/x)'/><a href='https://evil.test'><circle r='5'/></a></svg>"
-        }]
+            "h": 20
+        }, "<svg viewBox='0 0 20 20'><script>alert(1)</script><style>rect{fill:red}</style><rect width='10' height='10' onclick='alert(1)' fill='url(https://evil.test/x)'/><a href='https://evil.test'><circle r='5'/></a></svg>"]
     ]);
     let graph = build(&roots);
     let solved = layout(&graph);
@@ -749,7 +737,7 @@ fn nested_svg_preserves_root_attributes_and_sanitizes_unsafe_content() {
 
 #[test]
 fn node_without_public_id_stays_renderable() {
-    let roots = json!([["box", {"label": "Anonymous", "w": 80, "h": 40}]]);
+    let roots = json!([["box", {"w": 80, "h": 40}, "Anonymous"]]);
     let graph = build(&roots);
     let solved = layout(&graph);
     let svg = export_svg(&graph, &solved, ExportOptions::default()).unwrap();
@@ -776,9 +764,8 @@ fn embedded_image_and_svg_fragment_rasterize_their_content() {
         ["svg", {
             "id": "blue",
             "w": 16,
-            "h": 16,
-            "code": "<circle cx=\"8\" cy=\"8\" r=\"7\" fill=\"#2563eb\"/>"
-        }]
+            "h": 16
+        }, "<circle cx=\"8\" cy=\"8\" r=\"7\" fill=\"#2563eb\"/>"]
     ]);
     let graph = build(&roots);
     let solved = layout(&graph);
@@ -869,7 +856,7 @@ fn a_selected_slanted_frame_shows_nothing_outside_its_border() {
             json!({"id": "f", "x": 200, "y": 200, "w": 300, "h": 40, "rotation": 45}),
         ];
         frame.extend(arrow_y.map(|y| {
-            json!(["arrow", {"from": {"x": 120, "y": y}, "to": {"x": 180, "y": y},
+            json!(["arrow", {"from": [120, y], "to": [180, y],
                 "route": "straight"}])
         }));
         let graph = build(&json!([["canvas", {}, frame]]));
@@ -884,4 +871,109 @@ fn a_selected_slanted_frame_shows_nothing_outside_its_border() {
     let empty = export(None);
     assert!(export(Some(20)) != empty, "an arrow inside is drawn");
     assert!(export(Some(-60)) == empty, "an arrow outside is not");
+}
+
+#[test]
+fn image_accepts_svg_file_sources() {
+    let path = std::env::temp_dir().join(format!(
+        "solidraw-export-test-{}-vector.svg",
+        std::process::id()
+    ));
+    std::fs::write(
+        &path,
+        r##"<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20"><circle cx="10" cy="10" r="8" fill="#2563eb"/></svg>"##,
+    )
+    .unwrap();
+    let path_text = path.to_string_lossy().to_string();
+    let graph = build(&json!([
+        ["image", {"id": "pic", "w": 40, "h": 40, "src": path_text}]
+    ]));
+    let solved = layout(&graph);
+    let svg = export_svg(
+        &graph,
+        &solved,
+        ExportOptions::default().with_element_id("pic"),
+    )
+    .unwrap();
+    parse_svg(&svg);
+    assert!(svg.contains("<circle"), "{svg}");
+    assert!(svg.contains("#2563eb"), "{svg}");
+    let png = export_png(
+        &graph,
+        &solved,
+        ExportOptions::default()
+            .with_element_id("pic")
+            .with_padding(0.0),
+    )
+    .unwrap();
+    let (_, _, pixels) = decode_png(&png.bytes);
+    let blue_pixels = pixels
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .filter(|pixel| pixel[2] > 180 && pixel[0] < 120)
+        .count();
+    assert!(blue_pixels > 20, "expected visible blue SVG image pixels");
+    let _ = std::fs::remove_file(path);
+}
+
+#[test]
+fn svg_uses_inline_children_only() {
+    let graph = build(&json!([[
+        "svg",
+        {
+            "id": "inline",
+            "w": 40,
+            "h": 40,
+            "src": "/definitely/not/here.png",
+            "code": "<circle cx=\"20\" cy=\"20\" r=\"10\" fill=\"#ff0000\"/>"
+        },
+        "<circle cx=\"20\" cy=\"20\" r=\"10\" fill=\"#00ff00\"/>"
+    ]]));
+    let solved = layout(&graph);
+    let svg = export_svg(
+        &graph,
+        &solved,
+        ExportOptions::default().with_element_id("inline"),
+    )
+    .unwrap();
+    parse_svg(&svg);
+    assert!(svg.contains("#00ff00"), "{svg}");
+    assert!(!svg.contains("#ff0000"), "{svg}");
+}
+
+#[test]
+fn box_ignores_label_and_renders_children() {
+    let graph = build(&json!([[
+        "box",
+        {"id": "b", "label": "IGNORED", "w": 80, "h": 40},
+        "SHOWN"
+    ]]));
+    let solved = layout(&graph);
+    let svg = export_svg(
+        &graph,
+        &solved,
+        ExportOptions::default().with_element_id("b"),
+    )
+    .unwrap();
+    parse_svg(&svg);
+    assert!(svg.contains("SHOWN"), "{svg}");
+    assert!(!svg.contains("IGNORED"), "{svg}");
+}
+
+#[test]
+fn layout_only_containers_draw_no_fill_stroke_or_padding() {
+    let graph = build(&json!([
+        ["row", {"id": "r", "fill": "red", "stroke": "blue", "pad": 20}, "row text"],
+        ["col", {"id": "c", "fill": "red", "stroke": "blue", "pad": 20}, "col text"],
+        ["grid", {"id": "g", "fill": "red", "stroke": "blue", "pad": 20}, "grid text"]
+    ]));
+    let solved = layout(&graph);
+    let svg = export_svg(&graph, &solved, ExportOptions::default()).unwrap();
+    parse_svg(&svg);
+    // Only the page background is a rectangle; no container chrome is drawn.
+    assert_eq!(svg.matches("<rect").count(), 1, "{svg}");
+    for text in ["row text", "col text", "grid text"] {
+        assert!(svg.contains(text), "missing {text}: {svg}");
+    }
 }

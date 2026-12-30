@@ -34,7 +34,7 @@ fn entry(
 #[test]
 fn a_sound_scene_has_no_diagnostics() {
     let scene = scene(json!([["frame", {"title": "System", "w": 900, "h": 400},
-        ["flow", {"direction": "LR"},
+        ["row", {"gap": 24, "align": "center"},
             ["box", {"id": "a"}, "Client"],
             ["col", {"id": "b", "gap": 4}, ["box", {}, "API"], ["box", {}, "Worker"]],
             ["table", {"id": "t"}, ["tr", {}, ["td", {}, "id"], ["td", {}, "uuid"]]],
@@ -50,17 +50,17 @@ fn a_sound_scene_has_no_diagnostics() {
 fn overlaps_are_reported_once_for_the_outermost_pair() {
     use DiagnosticCode::OverlappingNodes;
     // Nested content overlaps as well, but only the two boxes are at fault.
-    let pair = |dx: i32| {
-        json!([["row", {},
-            ["box", {"id": "a", "w": 100, "h": 60}, ["text", {}, "first"]],
-            ["box", {"id": "b", "w": 100, "h": 60, "dx": dx}, ["text", {}, "second"]]]])
+    let pair = |x: i32| {
+        json!([["canvas", {},
+            ["box", {"id": "a", "x": 0, "y": 0, "w": 100, "h": 60}, ["text", {}, "first"]],
+            ["box", {"id": "b", "x": x, "y": 0, "w": 100, "h": 60}, ["text", {}, "second"]]]])
     };
-    assert_eq!(found(pair(-60)), [entry(OverlappingNodes, "b", Some("a"))]);
-    assert_eq!(found(pair(0)), [], "touching is fine");
+    assert_eq!(found(pair(40)), [entry(OverlappingNodes, "b", Some("a"))]);
+    assert_eq!(found(pair(100)), [], "touching is fine");
     // Bare containers draw nothing, so cousins are compared directly.
-    let cousins = json!([["row", {},
-        ["col", {}, ["box", {"id": "a", "w": 50, "h": 50}]],
-        ["col", {}, ["box", {"id": "b", "w": 50, "h": 50, "dx": -20}]]]]);
+    let cousins = json!([["canvas", {},
+        ["col", {"x": 0, "y": 0}, ["box", {"id": "a", "w": 50, "h": 50}]],
+        ["col", {"x": 30, "y": 0}, ["box", {"id": "b", "w": 50, "h": 50}]]]]);
     assert_eq!(found(cousins), [entry(OverlappingNodes, "b", Some("a"))]);
 }
 
@@ -101,15 +101,14 @@ fn clipped_text_is_reported_for_the_node_that_owns_it() {
 
 #[test]
 fn unresolved_references_name_the_prop() {
-    let scene = scene(json!([
+    let scene = scene(json!([["canvas", {},
         ["box", {"id": "a"}, "a"],
         ["arrow", {"id": "ok", "from": "a", "to": [300, 0]}],
         ["arrow", {"id": "both", "from": "ghost", "to": "ok"}],
         ["arrow", {"id": "missing", "from": "a"}],
         ["arrow", {"id": "bad", "from": {"x": 1}, "to": "a"}],
         ["note", {"id": "lost", "anchor": "ghost", "y": 100}, "n"],
-        ["note", {"id": "self", "anchor": "self", "y": 200}, "n"]
-    ]));
+        ["note", {"id": "self", "anchor": "self", "y": 200}, "n"]]]));
     let diagnostics = check(&scene);
     assert!(diagnostics.has_errors());
     let reported: Vec<(&str, &str)> = diagnostics
@@ -175,8 +174,9 @@ fn duplicate_ids_point_at_the_first_use() {
 #[test]
 fn json_is_complete_ordered_and_deterministic() {
     let source = json!([
-        ["row", {}, ["box", {"id": "a", "w": 40, "h": 40}],
-            ["box", {"id": "a", "w": 40, "h": 40, "dx": -10}]],
+        ["canvas", {},
+            ["box", {"id": "a", "x": 0, "y": 0, "w": 40, "h": 40}],
+            ["box", {"id": "a", "x": 30, "y": 0, "w": 40, "h": 40}]],
         ["arrow", {"from": "a", "to": "gone"}]
     ]);
     let run = || serde_json::to_string(&check(&scene(source.clone()))).unwrap();
@@ -245,14 +245,14 @@ fn rotated_elements_are_checked_as_drawn() {
 
 #[test]
 fn siblings_in_a_rotated_parent_are_compared_with_each_other() {
-    let row = |dx: i32| {
-        json!([["row", {"rotation": 30, "gap": 0},
-            ["box", {"id": "a", "w": 100, "h": 60}],
-            ["box", {"id": "b", "w": 100, "h": 60, "dx": dx}]]])
+    let canvas = |x: i32| {
+        json!([["canvas", {"rotation": 30},
+            ["box", {"id": "a", "x": 0, "y": 0, "w": 100, "h": 60}],
+            ["box", {"id": "b", "x": x, "y": 0, "w": 100, "h": 60}]]])
     };
-    assert_eq!(found(row(0)), [], "touching is fine");
+    assert_eq!(found(canvas(100)), [], "touching is fine");
     assert_eq!(
-        found(row(-20)),
+        found(canvas(80)),
         [entry(DiagnosticCode::OverlappingNodes, "b", Some("a"))]
     );
 }
@@ -277,4 +277,70 @@ fn a_rotated_circle_is_as_large_as_it_is_drawn() {
     };
     assert_eq!(found(beside(105)), []);
     assert_eq!(found(beside(90)), [entry(OverlappingNodes, "b", Some("c"))]);
+}
+
+#[test]
+fn notes_require_a_valid_anchor() {
+    for roots in [
+        json!([["note", {"id": "n"}, "n"]]),
+        json!([["note", {"id": "n", "anchor": null}, "n"]]),
+        json!([["note", {"id": "n", "anchor": 3}, "n"]]),
+        json!([["note", {"id": "n", "anchor": "ghost"}, "n"]]),
+        json!([["note", {"id": "n", "anchor": "n"}, "n"]]),
+    ] {
+        let diagnostics = check(&scene(roots));
+        let unresolved: Vec<_> = diagnostics
+            .iter()
+            .filter(|diagnostic| diagnostic.code == DiagnosticCode::UnresolvedReference)
+            .collect();
+        assert_eq!(unresolved.len(), 1, "{diagnostics:?}");
+        assert_eq!(unresolved[0].severity, Severity::Error);
+        assert_eq!(unresolved[0].fields, vec![solidraw_core::PropName::Anchor]);
+    }
+
+    let cyclic = scene(json!([["canvas", {},
+        ["note", {"id": "a", "anchor": "b", "x": 0, "y": 0}, "a"],
+        ["note", {"id": "b", "anchor": "a", "x": 300, "y": 0}, "b"]]]));
+    let diagnostics = check(&cyclic);
+    let errors: Vec<_> = diagnostics
+        .iter()
+        .filter(|diagnostic| diagnostic.code == DiagnosticCode::UnresolvedReference)
+        .collect();
+    assert_eq!(errors.len(), 2, "{errors:?}");
+    assert!(errors.iter().all(|diagnostic| {
+        diagnostic.severity == Severity::Error
+            && diagnostic.fields == vec![solidraw_core::PropName::Anchor]
+    }));
+}
+
+#[test]
+fn arrow_points_must_be_tuple_syntax() {
+    let scene = scene(json!([["canvas", {},
+        ["box", {"id": "a", "x": 0, "y": 0, "w": 40, "h": 20}],
+        ["arrow", {"id": "good", "from": [0, 0], "to": [80, 0],
+            "waypoints": [[20, 10], [40, 10]]}],
+        ["arrow", {"id": "bad_from", "from": {"x": 0, "y": 0}, "to": "a"}],
+        ["arrow", {"id": "bad_to", "from": "a", "to": {"x": 80, "y": 0}}],
+        ["arrow", {"id": "bad_waypoints", "from": "a", "to": [80, 0],
+            "waypoints": [[10, 10], {"x": 20, "y": 20}]}]]]));
+    let diagnostics = check(&scene);
+    let reported: Vec<(&str, String)> = diagnostics
+        .iter()
+        .filter(|diagnostic| diagnostic.code == DiagnosticCode::UnresolvedReference)
+        .map(|diagnostic| {
+            let node = scene.graph.node(diagnostic.node_id).unwrap();
+            (
+                node.public_id().unwrap(),
+                diagnostic.fields[0].as_str().to_owned(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        reported,
+        [
+            ("bad_from", "from".to_owned()),
+            ("bad_to", "to".to_owned()),
+            ("bad_waypoints", "waypoints".to_owned()),
+        ]
+    );
 }

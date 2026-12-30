@@ -81,17 +81,17 @@ export default function Scene() {
     setLabel("After");
   };
   return (
-    <col id="page" gap={24} pad={24}>
+    <col id="page" gap={24}>
       <row id="top" gap={12}>
         <text id="status">Status: {label()} {count()}</text>
       </row>
-      <flow id="diagram" direction="LR" gap={40} rankGap={70} pad={16}>
-        <box id="a" w={120} h={64} label="Alpha" onClick={bump} />
-        <box id="b" w={120} h={64} label="Beta" />
-        <box id="c" w={120} h={64} label="Gamma" fill="blue" />
+      <row id="diagram" gap={40} align="center">
+        <box id="a" w={120} h={64} onClick={bump}>Alpha</box>
+        <box id="b" w={120} h={64}>Beta</box>
+        <box id="c" w={120} h={64} fill="blue">Gamma</box>
         <arrow id="edge-a-b" from="a" to="b" route="curve" />
         <arrow id="edge-b-c" from="b" to="c" route="curve" endHead="triangle" />
-      </flow>
+      </row>
       <frame id="frame" title="Details" pad={12}>
         <text id="frame-body">Frame body</text>
       </frame>
@@ -99,7 +99,7 @@ export default function Scene() {
         <tr><th>Name</th><th>Value</th></tr>
         <tr><td>Alpha</td><td>1</td></tr>
       </table>
-      <note id="note" title="Hint">Remember to save</note>
+      <note id="note" title="Hint" anchor="a" side="right">Remember to save</note>
     </col>
   );
 }
@@ -216,7 +216,7 @@ fn png_dimensions(bytes: &[u8]) -> (u32, u32) {
 }
 
 #[test]
-fn renders_real_solidjs_flow_and_row_at_three_zooms_with_cpu_painter() {
+fn renders_real_solidjs_layout_and_row_at_three_zooms_with_cpu_painter() {
     let fixture = Fixture::new("zoom-render");
     let mut rt = setup_runtime(&fixture);
     let mut painter = CpuPainter::new(2);
@@ -506,25 +506,25 @@ fn _drag_type_hint(_: &Drag) {}
 const ALL_PRIMITIVES_SCENE: &str = r##"
 export default function Scene() {
   return (
-    <col id="all" gap={12} pad={16}>
+    <frame id="all" pad={16} gap={12}>
       <row gap={8}>
-        <box id="rect" w={80} h={40} label="rect" />
-        <box id="pill" w={80} h={40} shape="pill" label="pill" />
-        <box id="ellipse" w={80} h={40} shape="ellipse" label="ellipse" />
-        <box id="diamond" w={80} h={40} shape="diamond" label="diamond" />
-        <box id="cylinder" w={80} h={40} shape="cylinder" label="cylinder" />
+        <box id="rect" w={80} h={40}>rect</box>
+        <box id="pill" w={80} h={40} shape="pill">pill</box>
+        <box id="ellipse" w={80} h={40} shape="ellipse">ellipse</box>
+        <box id="diamond" w={80} h={40} shape="diamond">diamond</box>
+        <box id="cylinder" w={80} h={40} shape="cylinder">cylinder</box>
       </row>
       <text id="text">Plain text</text>
       <frame id="frame" title="Frame"><text>body</text></frame>
-      <note id="note" title="Note">note body</note>
+      <note id="note" title="Note" anchor="text" side="right">note body</note>
       <table id="table" title="Table">
         <tr><th>H</th><th>V</th></tr>
         <tr><td>D</td><td>2</td></tr>
       </table>
-      <svg id="svg" w={80} h={60} code={'<circle cx="40" cy="30" r="20" fill="#2563eb" />'} />
+      <svg id="svg" w={80} h={60}>{'<circle cx="40" cy="30" r="20" fill="#2563eb" />'}</svg>
       <image id="image" w={64} h={48} src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=" />
       <arrow id="arrow" from="rect" to="pill" route="curve" />
-    </col>
+    </frame>
   );
 }
 "##;
@@ -716,17 +716,18 @@ export default function Scene() {
   const [events, setEvents] = createSignal("");
   const push = (name) => setEvents((value) => value + name);
   return (
-    <col id="root" gap={12} pad={20}>
+    <col id="root" gap={12}>
       <text id="log">Events: {events()}</text>
       <box
         id="pad"
         w={160}
         h={72}
-        label="Pointer target"
         onPointerDown={() => push("D")}
         onPointerUp={() => push("U")}
         onPointerMove={() => push("M")}
-      />
+      >
+        Pointer target
+      </box>
     </col>
   );
 }
@@ -768,12 +769,12 @@ fn dispatches_solidjs_pointer_down_up_move_events() {
 const FRAME_ARROW_SCENE: &str = r#"
 export default function Scene() {
   return (
-    <frame id="frame" title="Framed flow" pad={16}>
-      <flow id="flow" direction="LR" gap={40} rankGap={60} pad={12}>
-        <box id="a" w={100} h={56} label="A" />
-        <box id="b" w={100} h={56} label="B" />
+    <frame id="frame" title="Framed diagram" pad={16}>
+      <row id="diagram" gap={40} align="center">
+        <box id="a" w={100} h={56}>A</box>
+        <box id="b" w={100} h={56}>B</box>
         <arrow id="edge" from="a" to="b" route="curve" />
-      </flow>
+      </row>
     </frame>
   );
 }
@@ -808,7 +809,7 @@ fn hit_tests_bezier_arrow_nested_inside_a_frame() {
         assert_eq!(
             state.hit_test_screen(screen),
             Some(edge),
-            "frame/flow container must not hide its arrow at zoom {zoom}"
+            "frame container must not hide its arrow at zoom {zoom}"
         );
     }
 }
@@ -849,7 +850,7 @@ export default function Scene() {
   const [log, setLog] = createSignal("");
   const add = (name) => () => setLog((value) => value + name + " ");
   return (
-    <col pad={24} gap={24}>
+    <col gap={24}>
       <text id="log">{log()}</text>
       <row id="outer" gap={0} onPointerEnter={add("enter-outer")} onPointerLeave={add("leave-outer")}>
         <box id="a" w={100} h={60} onPointerEnter={add("enter-a")} onPointerLeave={add("leave-a")} />
@@ -898,7 +899,7 @@ export default function Scene() {
   const [log, setLog] = createSignal("");
   const add = (name) => () => setLog((value) => value + name + " ");
   return (
-    <col pad={24} gap={24}>
+    <col gap={24}>
       <text id="log">{log()}</text>
       <box id="a" w={100} h={60} onPointerEnter={add("enter")} onPointerOut={add("out")} onPointerLeave={add("leave")} />
     </col>
@@ -999,7 +1000,7 @@ fn project_relative_assets_load_whatever_the_working_directory() {
         &fixture,
         r#"
 export default function Scene() {
-  return <row><svg id="found" src="public/picture.svg" w={80} h={60} /></row>;
+  return <row><image id="found" src="public/picture.svg" w={80} h={60} /></row>;
 }
 "#,
     );
@@ -1246,7 +1247,7 @@ fn selection_follows_a_node_moved_by_an_external_edit() {
     let fixture = Fixture::new("reload-selection");
     let scene = r#"export default function Scene() {
   return (
-    <row id="row" gap={12} pad={12}>
+    <row id="row" gap={12}>
       <box id="a" w={80} h={40} />
       <box id="b" w={80} h={40} />
     </row>
@@ -1274,7 +1275,7 @@ fn viewer_gestures_and_shortcuts_never_write_source() {
     let fixture = Fixture::new("read-only");
     let scene = r#"export default function Scene() {
   return (
-    <row id="row" gap={24} pad={12}>
+    <row id="row" gap={24}>
       <box id="a" w={80} h={40} />
       <box id="b" w={80} h={40} />
       <text id="label">Alpha</text>

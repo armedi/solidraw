@@ -174,7 +174,7 @@ fn end_to_end_init_check_export_scratch_isolated() {
         solidraw_core::jsx_dts()
     );
     let starter = fs::read_to_string(scratch.join("pages/index.tsx")).unwrap();
-    for tag in ["<flow", "<row", "<box", "<arrow"] {
+    for tag in ["<frame", "<row", "<col", "<box", "<arrow"] {
         assert!(starter.contains(tag), "starter missing {tag}:\n{starter}");
     }
 
@@ -297,7 +297,7 @@ fn check_reports_errors_and_warnings_with_exit_codes() {
         root.join("pages/index.tsx"),
         r#"
 export default function Page() {
-  return <box id="ok" label="OK" />;
+  return <box id="ok">OK</box>;
 }
 "#,
     )
@@ -307,11 +307,11 @@ export default function Page() {
         r#"
 export default function Bad() {
   return (
-    <row gap={4}>
-      <box id="a" w={100} h={60}><text>first</text></box>
-      <box id="b" w={100} h={60} dx={-60}><text>second</text></box>
+    <canvas>
+      <box id="a" x={0} y={0} w={100} h={60}><text>first</text></box>
+      <box id="b" x={40} y={0} w={100} h={60}><text>second</text></box>
       <arrow from="a" to="ghost" />
-    </row>
+    </canvas>
   );
 }
 "#,
@@ -322,10 +322,10 @@ export default function Bad() {
         r#"
 export default function Warn() {
   return (
-    <row gap={4}>
-      <box id="a" w={100} h={60}><text>first</text></box>
-      <box id="b" w={100} h={60} dx={-60}><text>second</text></box>
-    </row>
+    <canvas>
+      <box id="a" x={0} y={0} w={100} h={60}><text>first</text></box>
+      <box id="b" x={40} y={0} w={100} h={60}><text>second</text></box>
+    </canvas>
   );
 }
 "#,
@@ -381,7 +381,7 @@ fn check_surfaces_load_and_runtime_failures_per_page() {
     create_project(&root);
     fs::write(
         root.join("pages/index.tsx"),
-        r#"export default function Page() { return <box id="ok" label="OK" />; }"#,
+        r#"export default function Page() { return <box id="ok">OK</box>; }"#,
     )
     .unwrap();
     fs::write(
@@ -394,7 +394,7 @@ fn check_surfaces_load_and_runtime_failures_per_page() {
         r#"
 export default function Page() {
   Promise.reject(new Error("reject boom"));
-  return <box id="ok" label="OK" />;
+  return <box id="ok">OK</box>;
 }
 "#,
     )
@@ -432,18 +432,18 @@ fn page_discovery_order_meta_and_element_selection() {
     create_project(&root);
     fs::write(
         root.join("pages/alpha.tsx"),
-        r#"export const name = "Alpha"; export default function Page() { return <box id="a" label="ALPHA" w={140} h={40} />; }"#,
+        r#"export const name = "Alpha"; export default function Page() { return <box id="a" w={140} h={40}>ALPHA</box>; }"#,
     )
     .unwrap();
     fs::write(
         root.join("pages/zeta.tsx"),
-        r#"export const name = "Zeta"; export default function Page() { return <box id="z" label="ZETA" w={180} h={70} />; }"#,
+        r#"export const name = "Zeta"; export default function Page() { return <box id="z" w={180} h={70}>ZETA</box>; }"#,
     )
     .unwrap();
     fs::create_dir_all(root.join("pages/folder")).unwrap();
     fs::write(
         root.join("pages/folder/index.tsx"),
-        r#"export const name = "Folder"; export default function Page() { return <box id="f" label="FOLDER" w={140} h={40} />; }"#,
+        r#"export const name = "Folder"; export default function Page() { return <box id="f" w={140} h={40}>FOLDER</box>; }"#,
     )
     .unwrap();
     fs::write(
@@ -540,13 +540,13 @@ fn duplicate_page_slug_is_reported() {
     create_project(&root);
     fs::write(
         root.join("pages/dup.tsx"),
-        r#"export default function Page() { return <box id="a" label="A" />; }"#,
+        r#"export default function Page() { return <box id="a">A</box>; }"#,
     )
     .unwrap();
     fs::create_dir_all(root.join("pages/dup")).unwrap();
     fs::write(
         root.join("pages/dup/index.tsx"),
-        r#"export default function Page() { return <box id="b" label="B" />; }"#,
+        r#"export default function Page() { return <box id="b">B</box>; }"#,
     )
     .unwrap();
     let output = env_run_project(&temp, &root, &["check"]);

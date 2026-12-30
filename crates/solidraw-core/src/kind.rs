@@ -40,7 +40,6 @@ pub enum ElementKind {
     Row,
     Col,
     Grid,
-    Flow,
     Frame,
     Canvas,
     Box,
@@ -63,7 +62,6 @@ impl ElementKind {
         ElementKind::Row,
         ElementKind::Col,
         ElementKind::Grid,
-        ElementKind::Flow,
         ElementKind::Frame,
         ElementKind::Canvas,
         ElementKind::Box,
@@ -80,12 +78,11 @@ impl ElementKind {
         ElementKind::Image,
     ];
 
-    /// All layout containers (`row`, `col`, `grid`, `flow`, `frame`, `canvas`).
+    /// All layout containers (`row`, `col`, `grid`, `frame`, `canvas`).
     pub const LAYOUT_CONTAINERS: &'static [ElementKind] = &[
         ElementKind::Row,
         ElementKind::Col,
         ElementKind::Grid,
-        ElementKind::Flow,
         ElementKind::Frame,
         ElementKind::Canvas,
     ];
@@ -97,7 +94,6 @@ impl ElementKind {
             "row" => Some(ElementKind::Row),
             "col" => Some(ElementKind::Col),
             "grid" => Some(ElementKind::Grid),
-            "flow" => Some(ElementKind::Flow),
             "frame" => Some(ElementKind::Frame),
             "canvas" => Some(ElementKind::Canvas),
             "box" => Some(ElementKind::Box),
@@ -124,7 +120,6 @@ impl ElementKind {
             ElementKind::Row => "row",
             ElementKind::Col => "col",
             ElementKind::Grid => "grid",
-            ElementKind::Flow => "flow",
             ElementKind::Frame => "frame",
             ElementKind::Canvas => "canvas",
             ElementKind::Box => "box",
@@ -142,6 +137,15 @@ impl ElementKind {
         }
     }
 
+    /// Whether this tag is a layout-only flex/grid container that draws no
+    /// surface, border, padding or title.
+    pub const fn is_layout_only(self) -> bool {
+        matches!(
+            self,
+            ElementKind::Row | ElementKind::Col | ElementKind::Grid
+        )
+    }
+
     /// Whether this tag is one of the layout containers.
     pub const fn is_layout_container(self) -> bool {
         matches!(
@@ -149,7 +153,6 @@ impl ElementKind {
             ElementKind::Row
                 | ElementKind::Col
                 | ElementKind::Grid
-                | ElementKind::Flow
                 | ElementKind::Frame
                 | ElementKind::Canvas
         )

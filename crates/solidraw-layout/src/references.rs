@@ -23,7 +23,7 @@ impl fmt::Display for ReferenceIssue {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Missing => f.write_str("is missing"),
-            Self::Malformed => f.write_str("is neither an element id nor a point"),
+            Self::Malformed => f.write_str("is neither an element id nor an [x, y] point"),
             Self::UnknownId(id) => write!(f, "refers to unknown id \"{id}\""),
             Self::ArrowTarget(id) => write!(f, "refers to \"{id}\", which is an arrow"),
             Self::SelfAnchor(id) => write!(f, "refers to \"{id}\", which is part of the note"),
@@ -68,7 +68,7 @@ impl References {
         for note in notes {
             let anchor = graph.node(note).and_then(|n| n.prop(&PropName::Anchor));
             let resolved = match anchor {
-                None | Some(PropValue::Null) => continue,
+                None | Some(PropValue::Null) => Err(ReferenceIssue::Missing),
                 Some(PropValue::String(id)) => references.anchor_target(graph, note, id),
                 Some(_) => Err(ReferenceIssue::Malformed),
             };
@@ -167,6 +167,24 @@ impl References {
             || graph.node(id).map(|n| n.kind()) == Some(ElementKind::Arrow)
     }
 
+    /// Whether an arrow's `waypoints` prop is absent or a list of `[x, y]`
+    /// points.
+    pub(crate) fn waypoints_valid(
+        &self,
+        graph: &SceneGraph,
+        arrow: NodeId,
+    ) -> Result<(), ReferenceIssue> {
+        match graph.node(arrow).and_then(|n| n.prop(&PropName::Waypoints)) {
+            None | Some(PropValue::Null) => Ok(()),
+            Some(PropValue::Array(values))
+                if values.iter().all(|value| parse_point(value).is_some()) =>
+            {
+                Ok(())
+            }
+            Some(_) => Err(ReferenceIssue::Malformed),
+        }
+    }
+
     /// Resolve the `from` or `to` prop of an arrow.
     pub(crate) fn endpoint(
         &self,
@@ -184,16 +202,15 @@ impl References {
     }
 }
 
-/// Parse `{x, y}` or `[x, y]`.
+/// Parse an `[x, y]` tuple point.
 pub(crate) fn parse_point(value: &PropValue) -> Option<Point> {
-    let (x, y) = match value {
-        PropValue::Object(fields) => (fields.get("x")?.as_f64()?, fields.get("y")?.as_f64()?),
-        PropValue::Array(values) => match values.as_slice() {
-            [x, y] => (x.as_f64()?, y.as_f64()?),
-            _ => return None,
-        },
-        _ => return None,
+    let PropValue::Array(values) = value else {
+        return None;
     };
+    let [x, y] = values.as_slice() else {
+        return None;
+    };
+    let (x, y) = (x.as_f64()?, y.as_f64()?);
     (x.is_finite() && y.is_finite()).then(|| Point::new(x, y))
 }
 
@@ -203,11 +220,6 @@ pub(crate) fn ancestors_or_self(
     id: NodeId,
 ) -> impl Iterator<Item = NodeId> + '_ {
     std::iter::successors(Some(id), |id| graph.parent(*id))
-}
-
-/// The child of `ancestor` whose subtree contains `id`.
-pub(crate) fn child_containing(graph: &SceneGraph, ancestor: NodeId, id: NodeId) -> Option<NodeId> {
-    ancestors_or_self(graph, id).find(|n| graph.parent(*n) == Some(ancestor))
 }
 
 /// The deepest node containing both `a` and `b`.

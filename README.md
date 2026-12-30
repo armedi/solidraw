@@ -105,7 +105,7 @@ my-app/
   tsconfig.json         # JSX import source solidraw mapped to solidraw-jsx.d.ts
   solidraw-jsx.d.ts     # bundled v2 lowercase JSX declarations
   pages/
-    index.tsx           # starter <flow> scene with row/box/arrow
+    index.tsx           # starter <frame> scene with row/col/box/arrow
 ```
 
 The starter page checks cleanly with zero diagnostics. `--scratch` targets
@@ -188,47 +188,47 @@ are DOM-free: accessing `window` or `document` throws the DOM-free error.
 
 | Tag | Role | Key props |
 |-----|------|-----------|
-| `<row>` | Horizontal flex container | `gap`, `pad`, `align`, `justify`, `wrap`, `w`, `h`, `fill`, `stroke`, common layout/styles |
-| `<col>` | Vertical flex container | same as `<row>` |
-| `<grid>` | Grid container | `cols` (column count or array of fixed pixels / `"auto"` / `"<n>fr"`), `gap`, `pad`, `align`, `justify`, `wrap` |
-| `<flow>` | Ranked graph layout | `direction` (`right`, `down`, `left`, `up`, `LR`, `TB`), `gap` within ranks, `rankGap` between ranks, `pad`; arrows between children define ranks, cycles and disconnected parts are laid out deterministically |
-| `<frame>` | Titled container, optionally fixed size | `title`, `w`, `h`, `pad`, `gap`, `align`, `justify`, `wrap` |
-| `<canvas>` | Free-positioning container | children use `x`/`y` in canvas coordinates; `pad`, `fill`, `stroke` |
-| `<box>` | Shapeable node | `shape` (`rect`, `pill`, `diamond`, `ellipse`, `cylinder`), `label` or text children, `fill`, `stroke`, `radius`, `size`, `weight`, `font`, `gap`, `pad`, `align`, `justify`, `w`, `h` |
-| `<text>` | Text block | text children, `size` (`s`/`m`/`l`/`xl` or pixels), `weight` (`normal`/`medium`/`bold` or number), `font` (`sans`/`serif`/`mono`/`hand`), `color`, `align` (table cells only), `w`, `h` |
-| `<arrow>` | Connector | `from`/`to` (public id, `{x,y}`, or `[x,y]`), `fromPort`/`toPort`, `route` (`straight`, `elbow`, `curve`, `ortho`), `startHead`/`endHead` (`none`, `arrow`, `triangle`, `circle`, `diamond`, `bar`), `label`, `bend`, `waypoints`; no children |
+| `<row>` | Layout-only horizontal flex container | `gap`, `align`, `justify`, `wrap`, `w`, `h`; draws no surface, border, padding, or title |
+| `<col>` | Layout-only vertical flex container | same as `<row>` |
+| `<grid>` | Layout-only grid container | `cols` (column count or array of fixed pixels / `"auto"` / `"<n>fr"`), `gap`, `align`, `justify`, `wrap`, `w`, `h` |
+| `<frame>` | Titled artboard / exportable section, optionally fixed size | `title`, `w`, `h`, `pad`, `gap`, `align`, `justify`, `wrap`, `fill`, `stroke` |
+| `<canvas>` | The only free-positioning container | direct children use `x`/`y` in canvas coordinates; `pad`, `fill`, `stroke` |
+| `<box>` | Styled surface / shape / card | `shape` (`rect`, `pill`, `diamond`, `ellipse`, `cylinder`), `fill`, `stroke`, `radius`, `pad`, `gap`, `align`, `justify`, `wrap`, `w`, `h`, and children only (no `label`) |
+| `<text>` | Text block | text children, `size` (`s`/`m`/`l`/`xl`), `weight` (`normal`/`medium`/`bold`), `font` (`sans`/`mono`), `color`, `align` (table cells only), `w`, `h` |
+| `<arrow>` | Connector | `from`/`to` (public id or `[x,y]`), `fromPort`/`toPort`, `route` (`straight`, `elbow`, `curve`), `startHead`/`endHead` (`none`, `arrow`, `triangle`, `circle`, `diamond`, `bar`), `label`, `bend`, `waypoints` (`[x,y]` tuples); no children; `elbow` has crisp corners |
 | `<table>` | Auto-height table with `w` or content width | `title`, `w`, `pad`, text/style props inherited by cells; cells wrap and rows grow to the tallest cell |
 | `<thead>` | Table header section | children are `<tr>` rows |
 | `<tbody>` | Table body section | children are `<tr>` rows |
 | `<tr>` | Table row | children are `<th>`/`<td>` cells |
 | `<th>` | Bold header cell | text children, `colSpan`, `align`, `color`, `fill`, `stroke`, `size`, `weight`, `font` |
 | `<td>` | Body cell | same props as `<th>` |
-| `<note>` | Callout attached beside an element or in normal flow | `title`, `anchor` (public id), `side` (`top`, `right`, `bottom`, `left`; auto-chosen if omitted), `gap`, `pad`, `align`, `justify`, `wrap`, text children |
-| `<svg>` | Inline SVG asset | `code` markup, `src` project-relative SVG/image path or safe data URI, or text children fallback; `w`, `h` (default 160×120 aspect) |
-| `<image>` | Local raster asset | `src` project-relative path or safe data URI; `w`, `h`; remote URLs are not fetched during export and draw a placeholder |
+| `<note>` | Callout anchored beside an element | `anchor` (required public id), `title`, `side` (`top`, `right`, `bottom`, `left`; auto-chosen if omitted), `gap`, `pad`, `align`, `justify`, `wrap`, text children; missing or invalid anchors are errors |
+| `<svg>` | Inline SVG asset | inline SVG markup via children only; `w`, `h` (default 160×120 aspect) |
+| `<image>` | Local image asset | `src` project-relative path (including `.svg`) or safe data URI; `w`, `h`; remote URLs are not fetched during export and draw a placeholder |
 
 ### Common props
 
 | Prop | Values / behavior |
 |------|-------------------|
 | `id` | Public, page-local string used by `--element` and by arrow/note references. Must be unique on a page when references matter; duplicates are errors. |
-| `x`, `y`, `dx`, `dy` | Scene/parent placement and relative delta in pixels. On `<canvas>` children, `x`/`y` are the canvas coordinate position. |
+| `x`, `y` | Free-positioning coordinates honored only for direct children of `<canvas>`. |
 | `w`, `h` | Length: number (pixels), `"fill"`, `"hug"`, or `"<n>%"`. |
-| `pad` | Padding: number, `[vertical, horizontal]`, or `[top, right, bottom, left]`. Defaults: `12` for frame/note, `8` for box, `0` for row/col/grid/canvas/table. |
-| `gap`, `align`, `justify`, `wrap`, `cols`, `direction`, `rankGap` | Container layout controls; align values are `start`, `center`, `end`, `stretch`, `baseline`; justify values are `start`, `center`, `end`, `between`, `around`, `evenly`. |
+| `pad` | Padding: number, `[vertical, horizontal]`, or `[top, right, bottom, left]`. Defaults: `12` for frame/note, `8` for box, `0` for canvas/table. Layout-only row/col/grid ignore pad. |
+| `gap`, `align`, `justify`, `wrap`, `cols` | Container layout controls; align values are `start`, `center`, `end`, `stretch`, `baseline`; justify values are `start`, `center`, `end`, `between`, `around`, `evenly`. `cols` is for `<grid>`. |
 | `fill`, `stroke`, `color` | Palette names (`gray`, `red`, `orange`, `yellow`, `green`, `teal`, `blue`, `violet`, `pink`), `black`, `white`, `transparent`, or `#rgb`/`#rrggbb`/`#rrggbbaa` hex. `stroke` uses the solid swatch, `fill` the soft swatch, and `color` the text swatch. |
-| `radius`, `size`, `weight`, `font` | Box corner radius, typography tokens/values. `sans`, `serif`, and `hand` use bundled Liberation Sans; `mono` uses Liberation Mono (regular and bold faces). |
+| `radius`, `size`, `weight`, `font` | Box corner radius, typography tokens. `size`: `s`, `m`, `l`, `xl`; `weight`: `normal`, `medium`, `bold`; `font`: `sans` (Liberation Sans) or `mono` (Liberation Mono). |
 | `opacity`, `rotation` | `opacity` clamps to `0..=1`; `rotation` is degrees around the element center. |
-| `title`, `label`, `shape` | Frame/table/note heading, box/arrow label, box silhouette. |
-| `fromPort`, `toPort`, `route`, `startHead`, `endHead`, `bend`, `waypoints` | Arrow routing and caps. Ports: `top`, `right`, `bottom`, `left`, `center`. `route`: `straight`, `elbow`, `curve`, `ortho` (`ortho` rounds corners, `elbow` keeps them sharp). |
-| `anchor`, `side`, `colSpan` | Note attachment and table cell span (`>= 1`). |
-| `src`, `code` | Media/asset source; local paths are embedded as data URIs in SVG and PNG output. |
+| `title`, `shape`, `label` | Frame/table/note heading, box silhouette, and `<arrow>` label only. |
+| `fromPort`, `toPort`, `route`, `startHead`, `endHead`, `bend`, `waypoints` | Arrow routing and caps. Ports: `top`, `right`, `bottom`, `left`, `center`. `route`: `straight`, `elbow`, `curve` (`elbow` keeps crisp corners). |
+| `anchor`, `side`, `colSpan` | Note attachment (required for `<note>`) and table cell span (`>= 1`). |
+| `src` | Image asset source for `<image>`; local paths (including `.svg`) are embedded in SVG and PNG output. |
 | `data-overlay` | Boolean or `"false"`/string marker that suppresses overlap warnings for an intentional overlay on that element (or all of a `<canvas>`'s content). |
 | `ref`, `data-*` | Opaque Solid refs and extra attributes; non-semantic props are preserved on scene nodes. |
 
-Pointer/event props accept Solid spellings (`onClick`, `onclick`, `on:click`),
-and the event map includes click, double-click, pointer enter/leave/over/out/
-down/up/move/cancel, context menu, and drag start/drag/drag end. Handlers accept
+Pointer/event props use canonical camelCase spellings (`onClick`, `onDblClick`,
+`onPointer*`, `onContextMenu`, `onDrag*`), and the event map includes click,
+double-click, pointer enter/leave/over/out/down/up/move/cancel, context menu,
+and drag start/drag/drag end. Handlers accept
 `fn` or `[fn, data]` (`fn(data, event)`). Event payloads expose target/current
 node ids, scene coordinates, button/modifier state, `preventDefault()` and
 `stopPropagation()`. Handlers are opaque to core and run when the viewer dispatches
@@ -246,12 +246,12 @@ row. A cell produced by code is rendered normally.
 
 ### Arrows and notes
 
-Arrow endpoints resolve public ids first, otherwise a point `{x, y}` or
-`[x, y]` in the arrow parent's coordinate space. Missing/malformed endpoints,
-unknown ids, arrows targeting arrows, and note self/cycle anchors are
-`unresolved_reference` errors. An anchored note is placed out of flow beside
-its target; multiple notes on one side stack outward. Notes move to normal flow
-if their anchor is unknown or cyclic.
+Arrow endpoints resolve public ids first, otherwise an `[x, y]` tuple point in
+the arrow parent's coordinate space; `{x, y}` objects are rejected. Missing or
+malformed endpoints, invalid `waypoints`, unknown ids, arrows targeting arrows,
+and missing/invalid/self/cyclic note anchors are `unresolved_reference` errors.
+An anchored note is placed out of flow beside its target; multiple notes on one
+side stack outward. Unanchored notes remain errors.
 
 ## Pages and projects
 
@@ -362,7 +362,7 @@ SoliDraw v2 is a Rust workspace with a deliberately layered, JS-free core:
 | Crate | Responsibility |
 |-------|----------------|
 | `solidraw-core` | Rune-free and JS-free scene graph, lowercase intrinsics, semantic props/values, structural source identity, scene ops and deterministic diffing, geometry/hit-test helpers, light/dark design tokens and palettes, page conventions (`pages/_meta.ts`, natural ordering), and the bundled `jsx.d.ts` (`include_str!`). |
-| `solidraw-layout` | Deterministic headless layout: Taffy flex/grid containers, layered Sugiyama flow layout, custom table planning/wrapping, arrow routing (`straight`/`elbow`/`curve`/`ortho`), anchored notes, cosmic-text shaping with bundled Liberation fonts, and `diagnose` for `check`. |
+| `solidraw-layout` | Deterministic headless layout: Taffy flex/grid containers, custom table planning/wrapping, arrow routing (`straight`/`elbow`/`curve`), anchored notes, cosmic-text shaping with bundled Liberation fonts, and `diagnose` for `check`. |
 | `solidraw-tsx` | Oxc-based TypeScript stripping, Solid-universal JSX lowering with exact original source spans, module graph/resolver over `node_modules` and tsconfig paths, and page metadata extraction. |
 | `solidraw-js` | Embedded QuickJS-NG runtime implementing the `@solidjs/universal` renderer directly against `SceneGraph`; DOM-free globals, deterministic timers/microtasks, event dispatch, structural reload diffing, handler lifecycle, and error/console capture. |
 | `solidraw-export` | Direct deterministic SVG emitter plus headless CPU rasterizer (`resvg`/tiny-skia) for PNG; theme colors, dashed/styled strokes, rounded shapes, arrowheads, text lines, embedded assets/fonts, and element crops. |
@@ -379,8 +379,8 @@ The desktop canvas behind `solidraw open` is built on Rune inside `solidraw-app`
 
 | Scene | Demonstrates |
 |-------|--------------|
-| `examples/architecture.tsx` | `<flow direction="right">`, `<col>` grouping of services, labelled `<arrow>` routing, cylinder `<box>` |
-| `examples/plans.tsx` | `<col>`/`<row>` layout, `<table>` with `thead`/`tbody`/`th`/`td`/`colSpan` and reactive `<For>` rows |
+| `examples/architecture.tsx` | `<frame>`/`<row>`/`<col>` layout, styled `<box>` nodes with children, labelled `<arrow>` routing, cylinder `<box>` |
+| `examples/plans.tsx` | `<frame>`/`<row>` layout, `<table>` with `thead`/`tbody`/`th`/`td`/`colSpan` and reactive `<For>` rows |
 | `examples/counter.tsx` | `createSignal` state, `onClick` updates, `<Show>` with fallback and a conditional `<note>` |
 
 Typecheck and iterate on them:
@@ -440,7 +440,7 @@ package from `optionalDependencies` (`solidraw-linux-x64`,
 | Path | What |
 |------|------|
 | `crates/solidraw-core/` | Core graph, schema, props, theme, geometry, page conventions, `types/jsx.d.ts` |
-| `crates/solidraw-layout/` | Layout, flow, tables, arrows, notes, diagnostics, bundled fonts |
+| `crates/solidraw-layout/` | Flex/grid/table layout, arrows, notes, diagnostics, bundled fonts |
 | `crates/solidraw-tsx/` | TSX transform, module graph/resolver, page metadata |
 | `crates/solidraw-js/` | Embedded QuickJS runtime and Solid universal renderer |
 | `crates/solidraw-export/` | SVG emitter and CPU PNG rasterizer |

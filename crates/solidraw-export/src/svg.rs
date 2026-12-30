@@ -446,19 +446,24 @@ impl<'a> Emitter<'a> {
         id: NodeId,
     ) {
         if let Some(entry) = entry {
-            let fill = self.prop_color(node, &PropName::Fill, ColorRole::Fill);
-            let stroke = self.prop_color(node, &PropName::Stroke, ColorRole::Stroke);
-            if fill.is_some() || stroke.is_some() {
-                let shape = entry
-                    .resolved_shape
-                    .clone()
-                    .unwrap_or(ResolvedShape::Rect { radius: 0.0 });
-                draw_shape(&mut self.out, &shape, entry.rect, fill, stroke, 1.5);
+            if node.kind().is_layout_only() {
+                let color = self.tokens().text;
+                draw_lines(&mut self.out, &entry.text_lines, color, color);
+            } else {
+                let fill = self.prop_color(node, &PropName::Fill, ColorRole::Fill);
+                let stroke = self.prop_color(node, &PropName::Stroke, ColorRole::Stroke);
+                if fill.is_some() || stroke.is_some() {
+                    let shape = entry
+                        .resolved_shape
+                        .clone()
+                        .unwrap_or(ResolvedShape::Rect { radius: 0.0 });
+                    draw_shape(&mut self.out, &shape, entry.rect, fill, stroke, 1.5);
+                }
+                let color = self
+                    .prop_color(node, &PropName::Color, ColorRole::Text)
+                    .unwrap_or(self.tokens().text);
+                draw_lines(&mut self.out, &entry.text_lines, color, color);
             }
-            let color = self
-                .prop_color(node, &PropName::Color, ColorRole::Text)
-                .unwrap_or(self.tokens().text);
-            draw_lines(&mut self.out, &entry.text_lines, color, color);
         }
         self.render_children(id, inside_table);
     }
@@ -714,43 +719,9 @@ impl<'a> Emitter<'a> {
     }
 
     fn render_svg_asset(&mut self, node: &Node, rect: Rect) {
-        let id = node.id();
-        if let Some(code) = node.prop(&PropName::Code).and_then(PropValue::as_str)
-            && !code.trim().is_empty()
-            && let Some(markup) = render_svg_fragment(id, code, rect)
-        {
-            self.out.push_str(&markup);
-            return;
-        }
-        if let Some(src) = node.prop(&PropName::Src).and_then(PropValue::as_str) {
-            let src = src.trim();
-            if src.starts_with("data:") {
-                if is_safe_data_image(src) {
-                    self.out.push_str(&image_element(src, rect));
-                } else {
-                    draw_placeholder(&mut self.out, rect, self.theme);
-                }
-                return;
-            }
-            if let Some(path) = resolve_asset_path(node, src) {
-                if let Some(text) = read_asset_text(&path)
-                    && let Some(markup) = render_svg_fragment(id, &text, rect)
-                {
-                    self.out.push_str(&markup);
-                    return;
-                }
-                if let Some((href, original)) = resolve_image_href(node, src) {
-                    self.out
-                        .push_str(&image_element_with_source(&href, original.as_deref(), rect));
-                    return;
-                }
-            }
-            draw_placeholder(&mut self.out, rect, self.theme);
-            return;
-        }
-        let text = self.graph.text_content(id);
+        let text = self.graph.text_content(node.id());
         if !text.trim().is_empty()
-            && let Some(markup) = render_svg_fragment(id, &text, rect)
+            && let Some(markup) = render_svg_fragment(node.id(), &text, rect)
         {
             self.out.push_str(&markup);
             return;
@@ -775,6 +746,15 @@ impl<'a> Emitter<'a> {
         if src.starts_with("http://") || src.starts_with("https://") {
             // Deterministic exports never fetch or reference remote assets.
             draw_placeholder(&mut self.out, rect, self.theme);
+            return;
+        }
+        if let Some(path) = resolve_asset_path(node, src)
+            && let Some(text) = read_asset_text(&path)
+            && (text.trim_start().starts_with('<')
+                || path.extension().is_some_and(|extension| extension == "svg"))
+            && let Some(markup) = render_svg_fragment(node.id(), &text, rect)
+        {
+            self.out.push_str(&markup);
             return;
         }
         if let Some((href, original)) = resolve_image_href(node, src) {
@@ -1108,9 +1088,7 @@ fn draw_lines(out: &mut String, lines: &[LaidOutLine], body_color: Rgba, title_c
 fn font_family_css(family: FontFamily) -> &'static str {
     match family {
         FontFamily::Mono => "'Liberation Mono', 'Courier New', monospace",
-        FontFamily::Sans | FontFamily::Serif | FontFamily::Hand => {
-            "'Liberation Sans', Arial, Helvetica, sans-serif"
-        }
+        FontFamily::Sans => "'Liberation Sans', Arial, Helvetica, sans-serif",
     }
 }
 

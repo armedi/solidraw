@@ -4,13 +4,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::f64::consts::{FRAC_PI_2, TAU};
 
 use solidraw_core::{
-    ArrowHead, Direction, ElementKind, NodeId, Path, Point, PropName, PropValue, Props, Rect,
-    Route, SceneGraph, Side,
+    ArrowHead, ElementKind, NodeId, Path, Point, PropName, PropValue, Props, Rect, Route,
+    SceneGraph, Side,
 };
 
-use crate::references::{
-    Endpoint, References, ancestors_or_self, child_containing, common_ancestor, parse_point,
-};
+use crate::references::{Endpoint, References, ancestors_or_self, parse_point};
 use crate::result::{ComputedLayout, LineRole, ResolvedShape, RoutedArrow};
 use crate::route::{
     self, Blockers, CLEARANCE, Dir, Terminal, bezier, flatten, length_inside, ortho_points,
@@ -21,8 +19,6 @@ use crate::table::to_output_lines;
 use crate::text::{ShapedText, TextSystem, WrapMode};
 use crate::turn::Turn;
 
-/// Corner radius of `route="ortho"`.
-const ORTHO_RADII: [f64; 3] = [8.0, 4.0, 2.0];
 /// Corner radii tried when a curve has to go around something.
 const CURVE_RADII: [f64; 5] = [64.0, 32.0, 16.0, 8.0, 4.0];
 /// Largest distance between two arrows sharing a side.
@@ -35,7 +31,7 @@ const LABEL_PADDING: (f64, f64) = (4.0, 2.0);
 type Nodes = BTreeMap<NodeId, ComputedLayout>;
 
 /// Shape an arrow's label. The size includes its padding.
-pub(crate) fn shape_label(
+fn shape_label(
     text: &mut TextSystem,
     props: &Props,
 ) -> Option<(ShapedText, TextStyle, (f64, f64))> {
@@ -50,22 +46,6 @@ pub(crate) fn shape_label(
         shaped.height + 2.0 * LABEL_PADDING.1,
     );
     Some((shaped, style, size))
-}
-
-/// Main axis of a flow: whether it is horizontal, and whether ranks advance
-/// toward smaller coordinates.
-pub(crate) fn flow_axis(props: &Props) -> (bool, bool) {
-    let direction = props
-        .get(&PropName::Direction)
-        .and_then(PropValue::as_str)
-        .and_then(Direction::parse)
-        .unwrap_or(Direction::Lr);
-    match direction {
-        Direction::Right | Direction::Lr => (true, false),
-        Direction::Left => (true, true),
-        Direction::Down | Direction::Tb => (false, false),
-        Direction::Up => (false, true),
-    }
 }
 
 /// One end of an arrow, in scene coordinates.
@@ -161,7 +141,7 @@ pub(crate) fn route_arrows(
             .map(|(_, channel)| *channel)
             .collect();
         let (path, points) = draw(arrow, node.props(), &terminals, around, in_line, &near);
-        if matches!(arrow.route, Route::Ortho | Route::Elbow) {
+        if matches!(arrow.route, Route::Elbow) {
             channels.extend(
                 points
                     .windows(2)
@@ -286,28 +266,11 @@ fn prepare(
         .map(to_scene)
         .collect();
 
-    // The flow whose ranks separate the two ends, if any.
-    let flow = match (from, to) {
-        (Some(from), Some(to)) => common_ancestor(graph, from, to).filter(|flow| {
-            graph.node(*flow).map(|n| n.kind()) == Some(ElementKind::Flow)
-                && child_containing(graph, *flow, from) != child_containing(graph, *flow, to)
-        }),
-        _ => None,
-    };
-    let horizontal = flow
-        .and_then(|flow| graph.node(flow))
-        .map(|flow| flow_axis(flow.props()).0);
-    let in_flow = ancestors_or_self(graph, id)
-        .any(|n| graph.node(n).map(|n| n.kind()) == Some(ElementKind::Flow));
     let route = node
         .prop(&PropName::Route)
         .and_then(PropValue::as_str)
         .and_then(Route::parse)
-        .unwrap_or(if in_flow || flow.is_some() {
-            Route::Ortho
-        } else {
-            Route::Straight
-        });
+        .unwrap_or(Route::Straight);
 
     let is_ancestor = |outer: Option<NodeId>, inner: Option<NodeId>| match (outer, inner) {
         (Some(outer), Some(inner)) => {
@@ -328,16 +291,8 @@ fn prepare(
         [nearest_side(&outer, &inner); 2]
     } else {
         let facing = [
-            facing_side(
-                &from_rect,
-                &waypoints.first().map_or(to_rect, as_rect),
-                horizontal,
-            ),
-            facing_side(
-                &to_rect,
-                &waypoints.last().map_or(from_rect, as_rect),
-                horizontal,
-            ),
+            facing_side(&from_rect, &waypoints.first().map_or(to_rect, as_rect)),
+            facing_side(&to_rect, &waypoints.last().map_or(from_rect, as_rect)),
         ];
         // Above and below a row is the rest of its table; use the open sides.
         let beside = |id: Option<NodeId>, rect: &Rect, other: &Rect, side: Side| {
@@ -399,17 +354,16 @@ pub(crate) fn solved_layout<'a>(
 }
 
 /// Side of `rect` that faces `other`: along the axis on which the boxes are
-/// further apart, unless a flow's rank axis already separates them.
-fn facing_side(rect: &Rect, other: &Rect, flow_horizontal: Option<bool>) -> Side {
+/// further apart.
+fn facing_side(rect: &Rect, other: &Rect) -> Side {
     let gap_x = (other.x - rect.right()).max(rect.x - other.right());
     let gap_y = (other.y - rect.bottom()).max(rect.y - other.bottom());
     let (a, b) = (rect.center(), other.center());
     let (dx, dy) = (b.x - a.x, b.y - a.y);
-    let horizontal = match flow_horizontal {
-        Some(true) if gap_x >= 0.0 => true,
-        Some(false) if gap_y >= 0.0 => false,
-        _ if gap_x == gap_y => dx.abs() >= dy.abs(),
-        _ => gap_x > gap_y,
+    let horizontal = if gap_x == gap_y {
+        dx.abs() >= dy.abs()
+    } else {
+        gap_x > gap_y
     };
     match (horizontal, dx >= 0.0, dy >= 0.0) {
         (true, true, _) => Side::Right,
@@ -786,10 +740,6 @@ fn draw(
         pull_taut(&ortho(&[]), blockers)
     };
     match arrow.route {
-        Route::Ortho => {
-            let points = ortho(channels);
-            (rounded_clear(&points, &ORTHO_RADII, around), points)
-        }
         Route::Elbow => {
             let points = ortho(channels);
             (polyline(&points), points)

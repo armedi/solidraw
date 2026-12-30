@@ -277,8 +277,8 @@ impl<'a> Builder<'a> {
                 | ElementKind::Svg
                 | ElementKind::Image
                 | ElementKind::Canvas
-        ) || node.prop(&PropName::Fill).is_some()
-            || node.prop(&PropName::Stroke).is_some()
+        ) || (matches!(kind, ElementKind::Canvas)
+            && (node.prop(&PropName::Fill).is_some() || node.prop(&PropName::Stroke).is_some()))
             || has_handlers
             || node
                 .prop(&PropName::Opacity)
@@ -479,6 +479,12 @@ impl<'a> Builder<'a> {
                 stroke_width = 0.0;
                 container = container.child(self.render_asset(&node, &entry, id));
             }
+            ElementKind::Row | ElementKind::Col | ElementKind::Grid => {
+                body_color = self.tokens().text;
+                title_color = body_color;
+                stroke = Rgba::rgba(0, 0, 0, 0);
+                stroke_width = 0.0;
+            }
             _ => {
                 let tokens = self.tokens();
                 let fill = prop_color(self.theme, &node, &PropName::Fill, ColorRole::Fill);
@@ -578,7 +584,7 @@ impl<'a> Builder<'a> {
             };
             let family = match line.family {
                 FontFamily::Mono => Family::Mono,
-                FontFamily::Sans | FontFamily::Serif | FontFamily::Hand => Family::Sans,
+                FontFamily::Sans => Family::Sans,
             };
             let font = TextStyle::new(line.font_size as f32, line.weight as f32)
                 .family(family)
@@ -604,23 +610,19 @@ impl<'a> Builder<'a> {
         let rect = entry.rect;
         let w = rect.w.max(1.0);
         let h = rect.h.max(1.0);
-        let content = node
-            .prop(&PropName::Code)
-            .and_then(PropValue::as_str)
-            .unwrap_or("")
-            .to_owned();
-        let src = node
-            .prop(&PropName::Src)
-            .and_then(PropValue::as_str)
-            .unwrap_or("")
-            .to_owned();
-        let text_content = if matches!(node.kind(), ElementKind::Svg) {
-            self.graph.text_content(id)
+        let (src, text_content) = if matches!(node.kind(), ElementKind::Svg) {
+            (String::new(), self.graph.text_content(id))
         } else {
-            String::new()
+            (
+                node.prop(&PropName::Src)
+                    .and_then(PropValue::as_str)
+                    .unwrap_or("")
+                    .to_owned(),
+                String::new(),
+            )
         };
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
-        (id.raw(), self.theme, &content, &src, &text_content).hash(&mut hasher);
+        (id.raw(), self.theme, &src, &text_content).hash(&mut hasher);
         let key = format!(
             "asset-{:x}-{}x{}",
             hasher.finish(),
@@ -631,14 +633,7 @@ impl<'a> Builder<'a> {
         let pixels = match cached {
             Some(value) => value,
             None => {
-                let built = build_asset_pixels(
-                    node,
-                    rect,
-                    &content,
-                    &src,
-                    &text_content,
-                    self.project_root,
-                );
+                let built = build_asset_pixels(node, rect, &src, &text_content, self.project_root);
                 self.assets.borrow_mut().insert(key, built.clone());
                 built
             }
@@ -1212,7 +1207,6 @@ fn read_image_asset(path: &FsPath) -> Option<(&'static str, Vec<u8>)> {
 fn build_asset_pixels(
     node: &Node,
     rect: Rect,
-    code: &str,
     src: &str,
     text_content: &str,
     project_root: Option<&FsPath>,
@@ -1222,33 +1216,7 @@ fn build_asset_pixels(
     let mut document: Option<String> = None;
 
     if matches!(node.kind(), ElementKind::Svg) {
-        if !code.trim().is_empty() {
-            document = svg_document(code, w, h);
-        } else if !src.trim().is_empty() {
-            let src = src.trim();
-            if src.starts_with("data:") {
-                if is_safe_data_image(src) {
-                    document = Some(image_wrapper_svg(src, w, h));
-                }
-            } else if !src.starts_with("http://")
-                && !src.starts_with("https://")
-                && let Some(path) = resolve_asset_path(node, src, project_root)
-            {
-                if let Some(text) = read_asset_text(&path)
-                    && (text.trim_start().starts_with('<')
-                        || path.extension().is_some_and(|e| e == "svg"))
-                {
-                    document = svg_document(&text, w, h);
-                } else if let Some((mime, bytes)) = read_image_asset(&path) {
-                    let encoded = base64::engine::general_purpose::STANDARD.encode(bytes);
-                    document = Some(image_wrapper_svg(
-                        &format!("data:{mime};base64,{encoded}"),
-                        w,
-                        h,
-                    ));
-                }
-            }
-        } else if !text_content.trim().is_empty() {
+        if !text_content.trim().is_empty() {
             document = svg_document(text_content, w, h);
         }
     } else {

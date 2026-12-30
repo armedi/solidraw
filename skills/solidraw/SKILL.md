@@ -1,6 +1,6 @@
 ---
 name: solidraw
-description: Use when the request mentions solidraw, or when creating, editing, checking, previewing, or exporting SoliDraw v2 scenes (`.tsx` pages using the lowercase `row`/`col`/`flow`/`box`/`text` primitives or `solidraw-jsx.d.ts`).
+description: Use when the request mentions solidraw, or when creating, editing, checking, previewing, or exporting SoliDraw v2 scenes (`.tsx` pages using the lowercase `row`/`col`/`grid`/`frame`/`canvas`/`box`/`text` primitives or `solidraw-jsx.d.ts`).
 ---
 
 # SoliDraw v2 agent manual
@@ -15,8 +15,9 @@ Your `.tsx` files on disk are the single source of truth.
 1. Scaffold once with `solidraw init <dir>` (or `solidraw init --scratch` for
    the persistent scratchpad at `~/.solidraw/scratchpad`), then install the
    project's JavaScript packages (`solid-js` and `@solidjs/universal`).
-2. Write layout-first TSX: compose with `<row>`, `<col>`, `<grid>` and `<flow>`
-   instead of absolute coordinates. Give referenced elements stable public `id`s.
+2. Write layout-first TSX: compose with `<row>`, `<col>`, `<grid>`, `<frame>` and
+   `<box>` instead of absolute coordinates (`<canvas>` is the only free-positioning
+   container). Give referenced elements stable public `id`s.
 3. Run `solidraw check <path> --json` first. Fix every error and inspect warnings
    before exporting; checks take milliseconds.
 4. Run `solidraw export <path> --format svg|png --out <file>` and inspect the
@@ -61,16 +62,26 @@ export const name = "Overview";
 
 export default function Overview() {
   return (
-    <flow id="system" direction="right" pad={32}>
-      <box id="client" label="Client" />
-      <row id="services" gap={24}>
-        <box id="api" label="API" />
-        <box id="worker" label="Worker" />
+    <frame id="system" title="Overview" pad={32} gap={24}>
+      <row id="layers" gap={96} align="center">
+        <box id="client" fill="blue">
+          <text>Client</text>
+        </box>
+        <col id="services" gap={12}>
+          <box id="api">
+            <text>API</text>
+          </box>
+          <box id="worker">
+            <text>Worker</text>
+          </box>
+        </col>
+        <box id="db" shape="cylinder">
+          <text>Database</text>
+        </box>
       </row>
-      <box id="db" shape="cylinder" label="Database" />
-      <arrow from="client" to="services" label="request" />
-      <arrow from="services" to="db" label="query" />
-    </flow>
+      <arrow from="client" to="api" label="request" />
+      <arrow from="worker" to="db" label="query" />
+    </frame>
   );
 }
 ```
@@ -85,27 +96,26 @@ All intrinsic tags are lowercase and DOM-free. Never access `window` or
 
 | Tag | Purpose / key props |
 |-----|---------------------|
-| `row`, `col` | Horizontal/vertical flex containers: `gap`, `pad`, `align`, `justify`, `wrap`, `w`, `h`, styles. |
-| `grid` | Grid container: `cols` (count, `"auto"`, `"1fr"` tokens), `gap`, `pad`, `align`, `justify`. |
-| `flow` | Ranked graph layout: `direction` (`right`/`down`/`left`/`up`, or `LR`/`TB`), `gap`, `rankGap`, `pad`. Arrows between children define ranks. |
-| `frame` | Sized titled container (`title`, `w`, `h`, `pad`, `gap`); content overflowing an explicit size warns. |
-| `canvas` | Free-positioning container; children use `x`/`y` in canvas coordinates. |
-| `box` | Shapeable node: `shape` (`rect`, `pill`, `diamond`, `ellipse`, `cylinder`), `label` or text children, `fill`, `stroke`, `radius`, `size`, `weight`, `font`, `gap`, `pad`, `align`, `justify`. |
-| `text` | Text block: children, `size` (`s`/`m`/`l`/`xl` or px), `weight` (`normal`/`medium`/`bold` or number), `font` (`sans`/`serif`/`mono`/`hand`), `color`, `align` (table cells only), `w`, `h`. |
-| `arrow` | Connector: `from`/`to` (public id, `{x,y}`, or `[x,y]`), `fromPort`/`toPort`, `route` (`straight`/`elbow`/`curve`/`ortho`), `startHead`/`endHead`, `label`, `bend`, `waypoints`. No children. |
+| `row`, `col` | Layout-only horizontal/vertical flex containers: `gap`, `align`, `justify`, `wrap`, `w`, `h`. They draw no surface, border, padding, or title. |
+| `grid` | Layout-only grid container: `cols` (count, `"auto"`, `"1fr"` tokens), `gap`, `align`, `justify`, `wrap`, `w`, `h`. |
+| `frame` | Titled artboard / exportable section: `title`, `w`, `h`, `pad`, `gap`, `align`, `justify`, `wrap`, `fill`, `stroke`. Content overflowing an explicit size warns. |
+| `canvas` | The only free-positioning container; direct children use `x`/`y` in canvas coordinates. |
+| `box` | Styled surface / shape / card: `shape` (`rect`, `pill`, `diamond`, `ellipse`, `cylinder`), `fill`, `stroke`, `radius`, `pad`, `gap`, `align`, `justify`, `wrap`, `w`, `h`, and children only. It accepts no `label`; put text in children. |
+| `text` | Text block: children, `size` (`s`/`m`/`l`/`xl`), `weight` (`normal`/`medium`/`bold`), `font` (`sans`/`mono`), `color`, `align` (table cells only), `w`, `h`. |
+| `arrow` | Connector: `from`/`to` (public id or `[x,y]`), `fromPort`/`toPort`, `route` (`straight`/`elbow`/`curve`), `startHead`/`endHead`, `label`, `bend`, `waypoints` (`[x,y]` tuples). `elbow` has crisp corners. No children. |
 | `table` | Auto-height table with `thead`/`tbody`/`tr`/`th`/`td`; `title`, `w`, `pad`, text styles inherited by cells. Cells accept `colSpan`, `align`, `color`, `fill`, `stroke`, `size`, `weight`, `font`. |
-| `note` | Callout anchored beside an element (`anchor` id, `side` top/right/bottom/left), or free in layout; `title`, text children, layout props. |
-| `svg` | Inline SVG or image: `code` markup, `src` project-relative path/data URI, or text children fallback; `w`, `h`. |
-| `image` | Local image: `src` project-relative path or data URI; `w`, `h`. Remote URLs are not fetched during export. |
+| `note` | Callout anchored beside an element: `anchor` (required public id), `side` (top/right/bottom/left), `title`, text children, layout props. Missing or invalid anchors are errors. |
+| `svg` | Inline SVG markup via children only, e.g. `<svg w={64} h={64}>{'<circle cx="32" cy="32" r="16" />'}</svg>`; `w`, `h`. |
+| `image` | External project-relative image path (including `.svg`) or safe data URI via `src`; `w`, `h`. Remote URLs are not fetched during export. |
 
-Common layout props: `id`, `x`, `y`, `dx`, `dy`, `w`, `h`, `opacity`,
-`rotation`, `ref`. Lengths are numbers, `"fill"`, `"hug"` or `"<n>%"`.
-`pad` is a number, `[vertical, horizontal]` or `[top, right, bottom, left]`.
-Palette colors: `gray`, `red`, `orange`, `yellow`, `green`, `teal`, `blue`,
-`violet`, `pink`, plus `black`, `white`, `transparent` and hex colors.
-Events use Solid handler props (`onClick`, `onclick`, `on:click`, array form
-`[fn, data]`, pointer and drag handlers). Handlers run during the initial scene
-render only when triggered by the viewer.
+Common layout props: `id`, `w`, `h`, `opacity`, `rotation`, `ref`. `x` and `y`
+are honored only for direct children of `<canvas>`. Lengths are numbers,
+`"fill"`, `"hug"` or `"<n>%"`. `pad` is a number, `[vertical, horizontal]` or
+`[top, right, bottom, left]`. Palette colors: `gray`, `red`, `orange`, `yellow`,
+`green`, `teal`, `blue`, `violet`, `pink`, plus `black`, `white`, `transparent`
+and hex colors. Events use canonical camelCase Solid handler props (`onClick`,
+`onDblClick`, `onPointer*`, `onContextMenu`, `onDrag*`, array form `[fn, data]`).
+Handlers run during the initial scene render only when triggered by the viewer.
 
 ## Pages and projects
 
@@ -126,8 +136,9 @@ after `solidraw init`). `solidraw init` also writes `solidraw-jsx.d.ts` and a
 ## Diagnostics
 
 - `duplicate_id` (error): an `id` was reused; references resolve to the first.
-- `unresolved_reference` (error): arrow `from`/`to` or note `anchor` is missing,
-  malformed, points at an arrow, or forms a note anchor cycle.
+- `unresolved_reference` (error): arrow `from`/`to`/`waypoints` or note `anchor`
+  is missing, malformed, points at an arrow, or forms a note anchor cycle. Notes
+  require a valid `anchor`.
 - `overlapping_nodes` (warning): unrelated drawn elements cover each other.
 - `clipped_text` (warning): text extends past its box.
 - `frame_overflow` (warning): content escapes a `<frame>` with an explicit size.

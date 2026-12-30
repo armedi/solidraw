@@ -124,7 +124,7 @@ impl TextSystem {
     fn attrs(style: &TextStyle) -> Attrs<'static> {
         let family = match style.family {
             FontFamily::Mono => "Liberation Mono",
-            FontFamily::Sans | FontFamily::Serif | FontFamily::Hand => "Liberation Sans",
+            FontFamily::Sans => "Liberation Sans",
         };
         Attrs::new()
             .family(Family::Name(family))
