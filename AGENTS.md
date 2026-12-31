@@ -1,0 +1,2 @@
+- Use `igl` (Igel) in place of `cargo` for everything; same commands and flags. `cargo` rewrites `Cargo.lock` incompatibly.
+- `igl test` stops at the first failing crate; run the remaining crates with `-p`.

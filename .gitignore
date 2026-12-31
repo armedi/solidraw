@@ -1,4 +1,6 @@
 /target/
+/.igel/
+/Igel.lock.bin
 node_modules/
 solidraw-artifacts/
 dist/

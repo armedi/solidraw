@@ -36,14 +36,10 @@ oxc_span = "0.165"
 oxc_str = "0.165"
 oxc_syntax = "0.165"
 oxc_transformer = "0.165"
-oxc_traverse = "0.165"
 oxc_resolver = "11.25"
 rquickjs = "0.15"
 # Only solidraw-app may inherit this.
 rune = { git = "https://github.com/anomalyco/rune.git", rev = "414ae349da9c9dc2af54e01f66a865dc01b41440" }
-
-[workspace.lints.cargo]
-unused_workspace_dependencies = "allow"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

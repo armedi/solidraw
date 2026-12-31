@@ -1,0 +1,42 @@
+name: Set up Igel
+description: Install a pinned Igel release and restore its build store
+
+inputs:
+  version:
+    description: Igel release to install
+    default: 2027.1.0-rc.4
+  cache-key:
+    description: Distinguishes jobs that build different artifacts
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: Install Igel
+      if: runner.os != 'Windows'
+      shell: bash
+      env:
+        IGEL_VERSION: ${{ inputs.version }}
+      run: |
+        set -euo pipefail
+        curl -fsSL "https://raw.githubusercontent.com/iglsh/igel/v${IGEL_VERSION}/installers/install.sh" | sh
+        echo "$HOME/.igel/bin" >> "$GITHUB_PATH"
+    - name: Install Igel (Windows)
+      if: runner.os == 'Windows'
+      shell: pwsh
+      env:
+        IGEL_VERSION: ${{ inputs.version }}
+      run: |
+        irm "https://raw.githubusercontent.com/iglsh/igel/v$env:IGEL_VERSION/installers/install.ps1" | iex
+        "$env:USERPROFILE\.igel\bin" >> $env:GITHUB_PATH
+    - name: Cache Igel store
+      uses: actions/cache@v4
+      with:
+        path: |
+          ~/.igel/cas
+          ~/.igel/registry
+          ~/.igel/cache
+          ~/.igel/git
+        key: igel-${{ inputs.version }}-${{ runner.os }}-${{ runner.arch }}-${{ inputs.cache-key }}-${{ hashFiles('Cargo.lock') }}
+        restore-keys: |
+          igel-${{ inputs.version }}-${{ runner.os }}-${{ runner.arch }}-${{ inputs.cache-key }}-

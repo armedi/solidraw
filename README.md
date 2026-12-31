@@ -43,17 +43,24 @@ source to change a scene.
 
 Use a prebuilt binary from the release archives for Linux (x86_64 and arm64
 glibc), macOS (Intel and Apple silicon), or Windows x86_64. The release matrix
-builds stripped binaries with `cargo build --release --target …` using
+builds stripped binaries with `igl build --release --target …` using
 `[profile.release] strip = "symbols"` (see [Release and CI](#release-and-ci)).
 
-Or build from this repository:
+Or build from this repository with [Igel](https://igl.sh) (`igl`), the project's
+build tool. It needs a Rust 1.101 or newer toolchain:
 
 ```bash
-cargo install --path crates/solidraw-app
+curl -fsSL https://igl.sh/install.sh | sh -s -- --version 2027.1.0-rc.4
+
+igl install --locked --path crates/solidraw-app
 # or
-cargo build --release -p solidraw-app
-./target/release/solidraw --version
+igl build --locked --release -p solidraw-app
+./.igel/target/release/solidraw --version
 ```
+
+Use `igl` rather than `cargo` here: Igel resolves `Cargo.lock` slightly
+differently, so `cargo --locked` rejects the committed lockfile and plain `cargo`
+commands rewrite it. `Igel.toml` holds the project's Igel settings.
 
 An npm binary wrapper manifest and launcher live under `npm/solidraw` for
 distributing the same prebuilt binaries through `npx solidraw` once the platform
@@ -475,10 +482,11 @@ matches `jsx_dts()`, and that `solidraw skill` output equals
 
 ## Release and CI
 
-`.github/workflows/ci.yml` runs on pushes/PRs:
+Both workflows install a pinned Igel release and cache its store through
+`.github/actions/setup-igel`. `.github/workflows/ci.yml` runs on pushes/PRs:
 
-- Rust job on Rust 1.101.0: `cargo test --workspace --locked` and
-  `cargo clippy --workspace --all-targets --locked -- -D warnings`.
+- Rust job on Rust 1.101.0: `igl test --workspace --locked` and
+  `igl clippy --workspace --all-targets --locked -- -D warnings`.
 - Examples job: builds `solidraw-app`, installs `examples/` with `npm ci`,
   runs `npx tsc --noEmit`, then runs `solidraw check --json` and SVG/PNG exports
   for every `examples/*.tsx`, asserting zero errors and zero warnings.
@@ -495,7 +503,7 @@ binary on native runners/toolchains for:
 | `x86_64-apple-darwin` | `macos-15-intel` |
 | `x86_64-pc-windows-msvc` | `windows-2022` |
 
-Each build runs `cargo build --locked --release --target <target>` with
+Each build runs `igl build --locked --release --target <target>` with
 `[profile.release] strip = "symbols"` (and `CARGO_PROFILE_RELEASE_STRIP=symbols`
 explicitly in the workflow), archives the binary with `LICENSE` and SHA-256
 checksums, and uploads artifacts. Tagged runs also attach the archives to the
