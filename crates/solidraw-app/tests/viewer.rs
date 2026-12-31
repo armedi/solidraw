@@ -583,93 +583,943 @@ fn renders_all_v2_primitives_including_svg_and_image() {
 }
 
 #[test]
-fn wheel_zoom_anchors_cursor_and_shortcuts_pan_and_fit() {
-    use rune::{Key, KeyEvent, Mods, PointerButton};
-    let fixture = Fixture::new("camera");
+fn wheel_pans_and_modified_wheel_pans_or_zooms_anchored_at_cursor() {
+    use rune::{Key, KeyEvent, MagnifyEvent, Mods, PointerButton, WheelEvent};
+    let fixture = Fixture::new("camera-wheel");
     let mut rt = setup_runtime(&fixture);
     center_view_camera(&mut rt, 1.0);
-    let before = rt.state.camera().pan();
 
     // Click background to focus the canvas viewport.
     rt.pointer_down(1000.0, 740.0);
     rt.pointer_up(1000.0, 740.0);
     settle(&mut rt, 2);
 
-    // Plain wheel zoom anchored under the cursor: the world point under the pointer stays put.
+    let close = |a: f32, b: f32| (a - b).abs() < 0.5;
+    let close_scale = |a: f32, b: f32| (a - b).abs() < 0.01;
+    let close2 = |a: [f32; 2], b: [f32; 2]| close(a[0], b[0]) && close(a[1], b[1]);
     let anchor = [420.0_f32, 300.0_f32];
-    let world_before = rt.state.camera().screen_to_world(anchor);
+
+    // Plain two-finger trackpad scroll (precise, including momentum) pans in 2D.
+    let scale_before = rt.state.camera().scale();
+    let pan_before = rt.state.camera().pan();
     rt.wheel_event(
-        rune::WheelEvent::new(0.0, 20.0)
+        WheelEvent::new(12.0, -8.0)
             .at(anchor[0], anchor[1])
+            .precise(true)
+            .momentum(true),
+    );
+    settle(&mut rt, 2);
+    assert!(
+        close_scale(rt.state.camera().scale(), scale_before),
+        "plain precise wheel must not zoom"
+    );
+    assert!(
+        close2(
+            rt.state.camera().pan(),
+            [pan_before[0] + 12.0, pan_before[1] - 8.0]
+        ),
+        "plain precise wheel should pan by its delta: {:?}",
+        rt.state.camera().pan()
+    );
+
+    // Plain notched mouse wheel also pans without changing scale.
+    let scale_before = rt.state.camera().scale();
+    let pan_before = rt.state.camera().pan();
+    rt.wheel_event(
+        WheelEvent::new(0.0, 20.0)
+            .at(anchor[0], anchor[1])
+            .ticks(Some(1.0)),
+    );
+    settle(&mut rt, 2);
+    assert!(
+        close_scale(rt.state.camera().scale(), scale_before),
+        "plain notched wheel must not zoom"
+    );
+    assert!(
+        rt.state.camera().pan()[1] > pan_before[1]
+            && close(rt.state.camera().pan()[0], pan_before[0]),
+        "plain notched wheel should pan vertically: {:?}",
+        rt.state.camera().pan()
+    );
+
+    // Touch pan pans even without a wheel, without changing scale.
+    let scale_before = rt.state.camera().scale();
+    let pan_before = rt.state.camera().pan();
+    rt.wheel_event(
+        WheelEvent::new(-6.0, 4.0)
+            .at(anchor[0], anchor[1])
+            .touch(true),
+    );
+    settle(&mut rt, 2);
+    assert!(close_scale(rt.state.camera().scale(), scale_before));
+    assert!(close2(
+        rt.state.camera().pan(),
+        [pan_before[0] - 6.0, pan_before[1] + 4.0]
+    ));
+
+    // Unmodified Alt+wheel still pans.
+    let scale_before = rt.state.camera().scale();
+    let pan_before = rt.state.camera().pan();
+    rt.wheel_event(
+        WheelEvent::new(5.0, -7.0)
+            .at(anchor[0], anchor[1])
+            .mods(Mods {
+                alt: true,
+                ..Mods::default()
+            })
             .precise(true),
     );
-    settle(&mut rt, 3);
-    let zoomed = rt.state.camera().scale();
-    assert!(
-        zoomed > 1.0,
-        "positive wheel delta should zoom in, got {zoomed}"
+    settle(&mut rt, 2);
+    assert!(close_scale(rt.state.camera().scale(), scale_before));
+    assert!(close2(
+        rt.state.camera().pan(),
+        [pan_before[0] + 5.0, pan_before[1] - 7.0]
+    ));
+
+    // Shift+wheel routes vertical delta into horizontal pan, or preserves OS-routed dx.
+    let shift = Mods {
+        shift: true,
+        ..Mods::default()
+    };
+    let scale_before = rt.state.camera().scale();
+    let pan_before = rt.state.camera().pan();
+    rt.wheel_event(
+        WheelEvent::new(0.0, 24.0)
+            .at(anchor[0], anchor[1])
+            .mods(shift)
+            .precise(true),
     );
-    let world_after = rt.state.camera().screen_to_world(anchor);
+    settle(&mut rt, 2);
+    assert!(close_scale(rt.state.camera().scale(), scale_before));
     assert!(
-        (world_before[0] - world_after[0]).abs() < 0.5
-            && (world_before[1] - world_after[1]).abs() < 0.5,
-        "cursor-anchored zoom moved {world_before:?} -> {world_after:?}"
+        close2(
+            rt.state.camera().pan(),
+            [pan_before[0] + 24.0, pan_before[1]]
+        ),
+        "shift+vertical wheel should pan horizontally: {:?}",
+        rt.state.camera().pan()
     );
 
-    // Fit shortcut 0 resets to the fitted view.
-    rt.key(KeyEvent {
-        key: Key::Text("0".into()),
-        mods: Mods::default(),
-    });
-    settle(&mut rt, 3);
+    let scale_before = rt.state.camera().scale();
+    let pan_before = rt.state.camera().pan();
+    rt.wheel_event(
+        WheelEvent::new(18.0, 24.0)
+            .at(anchor[0], anchor[1])
+            .mods(shift)
+            .unrouted_dy(Some(24.0))
+            .precise(true),
+    );
+    settle(&mut rt, 2);
+    assert!(close_scale(rt.state.camera().scale(), scale_before));
     assert!(
-        (rt.state.camera().scale() - zoomed).abs() > 0.001,
-        "0 key should fit the scene"
+        close2(
+            rt.state.camera().pan(),
+            [pan_before[0] + 18.0, pan_before[1]]
+        ),
+        "OS-routed shift+wheel should preserve dx: {:?}",
+        rt.state.camera().pan()
     );
 
-    // Middle-mouse drag pans the infinite canvas.
-    let pan_before_middle = rt.state.camera().pan();
+    // Ctrl/Cmd+wheel zooms smoothly anchored at the cursor.
+    for mods in [
+        Mods {
+            ctrl: true,
+            ..Mods::default()
+        },
+        Mods {
+            cmd: true,
+            ..Mods::default()
+        },
+    ] {
+        rt.state.set_camera(1.0, [0.0, 0.0]);
+        settle(&mut rt, 2);
+        let world_before = rt.state.camera().screen_to_world(anchor);
+        rt.wheel_event(
+            WheelEvent::new(0.0, 20.0)
+                .at(anchor[0], anchor[1])
+                .mods(mods)
+                .precise(true),
+        );
+        settle(&mut rt, 2);
+        let expected = (20.0_f32 / 100.0).exp();
+        assert!(
+            close_scale(rt.state.camera().scale(), expected),
+            "smooth modified wheel zoom scale was {}",
+            rt.state.camera().scale()
+        );
+        let world_after = rt.state.camera().screen_to_world(anchor);
+        assert!(
+            close2(world_before, world_after),
+            "cursor-anchored wheel zoom moved {world_before:?} -> {world_after:?}"
+        );
+    }
+
+    // Notched Ctrl+wheel uses discrete 1.2^ticks stepping instead of smooth dy, still anchored.
+    rt.state.set_camera(1.0, [0.0, 0.0]);
+    settle(&mut rt, 2);
+    let world_before = rt.state.camera().screen_to_world(anchor);
+    rt.wheel_event(
+        WheelEvent::new(0.0, 999.0)
+            .at(anchor[0], anchor[1])
+            .mods(Mods {
+                ctrl: true,
+                ..Mods::default()
+            })
+            .ticks(Some(1.0)),
+    );
+    settle(&mut rt, 2);
+    assert!(
+        close_scale(rt.state.camera().scale(), 1.2),
+        "discrete wheel zoom scale was {}",
+        rt.state.camera().scale()
+    );
+    assert!(close2(
+        world_before,
+        rt.state.camera().screen_to_world(anchor)
+    ));
+    rt.wheel_event(
+        WheelEvent::new(0.0, -20.0)
+            .at(anchor[0], anchor[1])
+            .mods(Mods {
+                ctrl: true,
+                ..Mods::default()
+            })
+            .ticks(Some(-1.0)),
+    );
+    settle(&mut rt, 2);
+    assert!(
+        close_scale(rt.state.camera().scale(), 1.0),
+        "reciprocal notch should return to 1.0, got {}",
+        rt.state.camera().scale()
+    );
+
+    // Ctrl+Alt+wheel is not zoom: it pans.
+    rt.state.set_camera(1.0, [0.0, 0.0]);
+    settle(&mut rt, 2);
+    rt.wheel_event(
+        WheelEvent::new(5.0, -7.0)
+            .at(anchor[0], anchor[1])
+            .mods(Mods {
+                ctrl: true,
+                alt: true,
+                ..Mods::default()
+            })
+            .precise(true),
+    );
+    settle(&mut rt, 2);
+    assert!(close_scale(rt.state.camera().scale(), 1.0));
+    assert!(close2(rt.state.camera().pan(), [5.0, -7.0]));
+
+    // Synthetic Ctrl+wheel magnify and native trackpad pinch both zoom anchored at cursor.
+    for (event, expected) in [
+        (
+            MagnifyEvent::new(0.2).at(anchor[0], anchor[1]).wheel(true),
+            1.2,
+        ),
+        (
+            MagnifyEvent::new(-0.5)
+                .at(anchor[0], anchor[1])
+                .wheel(true)
+                .ticks(Some(1.0)),
+            1.2,
+        ),
+        (
+            MagnifyEvent::new(0.25)
+                .at(anchor[0], anchor[1])
+                .wheel(false),
+            1.25,
+        ),
+    ] {
+        rt.state.set_camera(1.0, [0.0, 0.0]);
+        settle(&mut rt, 2);
+        let world_before = rt.state.camera().screen_to_world(anchor);
+        rt.magnify_event(event);
+        settle(&mut rt, 2);
+        assert!(
+            close_scale(rt.state.camera().scale(), expected),
+            "magnify scale was {} expected {expected}",
+            rt.state.camera().scale()
+        );
+        assert!(
+            close2(world_before, rt.state.camera().screen_to_world(anchor)),
+            "magnify moved cursor anchor"
+        );
+    }
+
+    // Middle drag still pans the infinite canvas.
+    let pan_before = rt.state.camera().pan();
     rt.button_down(900.0, 700.0, PointerButton::Middle);
     rt.pointer_move(950.0, 730.0);
     rt.button_up(950.0, 730.0, PointerButton::Middle);
     settle(&mut rt, 2);
-    let pan_after_middle = rt.state.camera().pan();
+    let pan_after = rt.state.camera().pan();
     assert!(
-        (pan_after_middle[0] - pan_before_middle[0] - 50.0).abs() < 2.0
-            && (pan_after_middle[1] - pan_before_middle[1] - 30.0).abs() < 2.0,
-        "middle drag should pan: {pan_before_middle:?} -> {pan_after_middle:?}"
+        close(pan_after[0] - pan_before[0], 50.0) && close(pan_after[1] - pan_before[1], 30.0),
+        "middle drag should pan: {pan_before:?} -> {pan_after:?}"
     );
 
-    // Space + primary drag also pans.
-    let pan_before_space = pan_after_middle;
+    // Bare 0/1 are no-ops; Shift+1 fits the scene.
+    let before = (rt.state.camera().scale(), rt.state.camera().pan());
+    for key in ["0", "1"] {
+        rt.key(KeyEvent {
+            key: Key::Text(key.into()),
+            mods: Mods::default(),
+        });
+        settle(&mut rt, 2);
+        assert_eq!(
+            (rt.state.camera().scale(), rt.state.camera().pan()),
+            before,
+            "bare {key} must not move the camera"
+        );
+    }
+}
+
+#[test]
+fn space_and_middle_drag_show_grab_cursors_and_focus_loss_clears_space() {
+    use rune::{Cursor, Key, KeyEvent, Mods, PointerButton};
+    let fixture = Fixture::new("camera-cursor");
+    let mut rt = setup_runtime(&fixture);
+    center_view_camera(&mut rt, 1.0);
+
+    let close = |a: f32, b: f32| (a - b).abs() < 2.0;
+    let empty = [900.0_f32, 700.0_f32];
+    rt.pointer_move(empty[0], empty[1]);
+    settle(&mut rt, 2);
+    assert_eq!(rt.cursor(), Cursor::Default);
+
+    // Holding Space shows the grab hand.
     rt.key(KeyEvent {
         key: Key::Text(" ".into()),
         mods: Mods::default(),
     });
+    settle(&mut rt, 2);
+    assert_eq!(rt.cursor(), Cursor::Grab, "Space should show Cursor::Grab");
+
+    // Space+primary drag pans and switches to grabbing until release.
+    let pan_before_space = rt.state.camera().pan();
+    rt.pointer_down(empty[0], empty[1]);
     settle(&mut rt, 1);
-    rt.pointer_down(900.0, 700.0);
-    rt.pointer_move(920.0, 715.0);
-    rt.pointer_up(920.0, 715.0);
+    assert_eq!(
+        rt.cursor(),
+        Cursor::Grabbing,
+        "active pan should show Cursor::Grabbing"
+    );
+    rt.pointer_move(empty[0] + 20.0, empty[1] + 15.0);
+    rt.pointer_up(empty[0] + 20.0, empty[1] + 15.0);
+    settle(&mut rt, 2);
+    let pan_after_space = rt.state.camera().pan();
+    assert!(
+        close(pan_after_space[0] - pan_before_space[0], 20.0)
+            && close(pan_after_space[1] - pan_before_space[1], 15.0),
+        "space drag should pan: {pan_before_space:?} -> {pan_after_space:?}"
+    );
+    assert_eq!(
+        rt.cursor(),
+        Cursor::Grab,
+        "after releasing the drag with Space held, Grab returns"
+    );
+
+    // Releasing Space restores the normal cursor.
     rt.key_up(KeyEvent {
         key: Key::Text(" ".into()),
         mods: Mods::default(),
     });
     settle(&mut rt, 2);
-    let pan_after_space = rt.state.camera().pan();
-    assert!(
-        (pan_after_space[0] - pan_before_space[0] - 20.0).abs() < 2.0
-            && (pan_after_space[1] - pan_before_space[1] - 15.0).abs() < 2.0,
-        "space drag should pan: {pan_before_space:?} -> {pan_after_space:?}"
-    );
-    assert_ne!(rt.state.camera().pan(), before);
+    assert_eq!(rt.cursor(), Cursor::Default);
 
-    // After releasing Space, a background drag does not pan (it starts a marquee instead).
-    let pan_after_release = pan_after_space;
-    rt.pointer_down(900.0, 700.0);
-    rt.pointer_move(930.0, 720.0);
-    rt.pointer_up(930.0, 720.0);
+    // Plain left-drag on empty canvas remains a marquee, not a pan.
+    let pan_after_release = rt.state.camera().pan();
+    rt.pointer_move(empty[0], empty[1]);
+    rt.pointer_down(empty[0], empty[1]);
+    rt.pointer_move(empty[0] + 30.0, empty[1] + 20.0);
     settle(&mut rt, 2);
-    assert_eq!(rt.state.camera().pan(), pan_after_release);
+    assert!(
+        has_element_key(&rt, "marquee"),
+        "plain empty-canvas drag should draw a marquee"
+    );
+    rt.pointer_up(empty[0] + 30.0, empty[1] + 20.0);
+    settle(&mut rt, 2);
+    assert_eq!(
+        rt.state.camera().pan(),
+        pan_after_release,
+        "marquee drag must not pan"
+    );
+
+    // Middle-mouse drag shows grabbing and pans without Space held.
+    rt.pointer_move(empty[0], empty[1]);
+    settle(&mut rt, 1);
+    let pan_before_middle = rt.state.camera().pan();
+    rt.button_down(empty[0], empty[1], PointerButton::Middle);
+    settle(&mut rt, 1);
+    assert_eq!(rt.cursor(), Cursor::Grabbing);
+    rt.pointer_move(empty[0] + 50.0, empty[1] + 30.0);
+    rt.button_up(empty[0] + 50.0, empty[1] + 30.0, PointerButton::Middle);
+    settle(&mut rt, 2);
+    let pan_after_middle = rt.state.camera().pan();
+    assert!(
+        close(pan_after_middle[0] - pan_before_middle[0], 50.0)
+            && close(pan_after_middle[1] - pan_before_middle[1], 30.0),
+        "middle drag should pan: {pan_before_middle:?} -> {pan_after_middle:?}"
+    );
+    assert_eq!(rt.cursor(), Cursor::Default);
+
+    // Releasing Space mid-drag keeps panning with grabbing until mouse up.
+    rt.pointer_move(empty[0], empty[1]);
+    rt.key(KeyEvent {
+        key: Key::Text(" ".into()),
+        mods: Mods::default(),
+    });
+    settle(&mut rt, 1);
+    rt.pointer_down(empty[0], empty[1]);
+    settle(&mut rt, 1);
+    assert_eq!(rt.cursor(), Cursor::Grabbing);
+    rt.key_up(KeyEvent {
+        key: Key::Text(" ".into()),
+        mods: Mods::default(),
+    });
+    settle(&mut rt, 1);
+    assert_eq!(
+        rt.cursor(),
+        Cursor::Grabbing,
+        "an active pan keeps grabbing after Space releases"
+    );
+    rt.pointer_move(empty[0] + 5.0, empty[1] + 5.0);
+    rt.pointer_up(empty[0] + 5.0, empty[1] + 5.0);
+    settle(&mut rt, 2);
+    assert_eq!(rt.cursor(), Cursor::Default);
+
+    // Window focus loss clears Space so it cannot stick.
+    rt.pointer_move(empty[0], empty[1]);
+    settle(&mut rt, 1);
+    rt.key(KeyEvent {
+        key: Key::Text(" ".into()),
+        mods: Mods::default(),
+    });
+    settle(&mut rt, 1);
+    assert_eq!(rt.cursor(), Cursor::Grab);
+    rt.window_focus(true);
+    settle(&mut rt, 1);
+    rt.window_focus(false);
+    settle(&mut rt, 2);
+    assert_eq!(
+        rt.cursor(),
+        Cursor::Default,
+        "window focus loss must clear Space cursor"
+    );
+    rt.window_focus(true);
+    settle(&mut rt, 1);
+    rt.pointer_move(empty[0], empty[1]);
+    settle(&mut rt, 1);
+    let pan_before_blur_drag = rt.state.camera().pan();
+    rt.pointer_down(empty[0], empty[1]);
+    rt.pointer_move(empty[0] + 25.0, empty[1] + 25.0);
+    settle(&mut rt, 1);
+    assert!(
+        has_element_key(&rt, "marquee"),
+        "after focus loss, primary drag should be a marquee"
+    );
+    rt.pointer_up(empty[0] + 25.0, empty[1] + 25.0);
+    settle(&mut rt, 2);
+    assert_eq!(
+        rt.state.camera().pan(),
+        pan_before_blur_drag,
+        "cleared Space must not pan after focus loss"
+    );
+
+    // Canvas focus loss also clears Space.
+    rt.pointer_down(empty[0], empty[1]);
+    rt.pointer_up(empty[0], empty[1]);
+    settle(&mut rt, 1);
+    rt.key(KeyEvent {
+        key: Key::Text(" ".into()),
+        mods: Mods::default(),
+    });
+    settle(&mut rt, 1);
+    assert_eq!(rt.cursor(), Cursor::Grab);
+    rt.update(|_, tx| tx.focus("zoom-in", false));
+    settle(&mut rt, 2);
+    rt.pointer_move(empty[0], empty[1]);
+    settle(&mut rt, 1);
+    assert_eq!(
+        rt.cursor(),
+        Cursor::Default,
+        "canvas focus loss must clear Space cursor"
+    );
+    let pan_before_canvas_blur = rt.state.camera().pan();
+    rt.pointer_down(empty[0], empty[1]);
+    rt.pointer_move(empty[0] + 15.0, empty[1] + 15.0);
+    settle(&mut rt, 1);
+    assert!(
+        has_element_key(&rt, "marquee"),
+        "after canvas focus loss, primary drag should be a marquee"
+    );
+    rt.pointer_up(empty[0] + 15.0, empty[1] + 15.0);
+    settle(&mut rt, 2);
+    assert_eq!(rt.state.camera().pan(), pan_before_canvas_blur);
+}
+
+#[test]
+fn wheel_pan_refreshes_hover_under_a_stationary_pointer() {
+    use rune::WheelEvent;
+    let fixture = Fixture::new("camera-wheel-hover");
+    let mut rt = open_scene(
+        &fixture,
+        r#"
+import { createSignal } from "solid-js";
+export default function Scene() {
+  const [log, setLog] = createSignal("");
+  const add = (name) => () => setLog((value) => value + name + " ");
+  return (
+    <col gap={12}>
+      <text id="log">{log()}</text>
+      <box id="box" w={160} h={80} onPointerOut={add("out")} onPointerLeave={add("leave")} />
+    </col>
+  );
+}
+"#,
+    );
+    let at = center_on_screen(&rt, "box");
+    rt.pointer_move(at[0], at[1]);
+    settle(&mut rt, 2);
+    assert_eq!(text_of(&rt, "log").trim(), "");
+    rt.wheel_event(WheelEvent::new(500.0, 0.0).at(at[0], at[1]).precise(true));
+    settle(&mut rt, 3);
+    let log = text_of(&rt, "log");
+    assert!(
+        log.contains("out") && log.contains("leave"),
+        "wheel pan should refresh hover under the stationary pointer, got {log:?}"
+    );
+}
+
+#[test]
+fn keyboard_camera_actions_refresh_an_active_marquee() {
+    use rune::{Key, KeyEvent, Mods};
+    let fixture = Fixture::new("camera-marquee-key");
+    let mut rt = open_scene(
+        &fixture,
+        r#"export default function Scene() {
+  return (
+    <row gap={80}>
+      <box id="a" w={80} h={40} />
+      <box id="b" w={80} h={40} />
+    </row>
+  );
+}
+"#,
+    );
+    rt.state.set_camera(2.0, [50.0, 50.0]);
+    settle(&mut rt, 2);
+    let start = [300.0_f32, 250.0_f32];
+    let end = [500.0_f32, 450.0_f32];
+    assert!(rt.state.hit_test_screen(start).is_none());
+    let start_world = rt.state.camera().point_at_screen(start);
+    rt.pointer_move(start[0], start[1]);
+    rt.pointer_down(start[0], start[1]);
+    rt.pointer_move(end[0], end[1]);
+    settle(&mut rt, 2);
+    rt.key(KeyEvent {
+        key: Key::Text("0".into()),
+        mods: Mods {
+            shift: true,
+            ..Mods::default()
+        },
+    });
+    settle(&mut rt, 3);
+    let end_world = rt.state.camera().point_at_screen(end);
+    let expected = rt
+        .state
+        .camera()
+        .world_rect_to_screen(solidraw_core::Rect::from_corners(start_world, end_world));
+    let marquee = rt
+        .elements()
+        .into_iter()
+        .find(|element| element.key.as_deref() == Some("marquee"))
+        .expect("marquee overlay should remain visible");
+    for index in 0..4 {
+        assert!(
+            (marquee.rect[index] - expected[index]).abs() < 1.0,
+            "marquee rect {:?} should match {:?} after a zoom shortcut",
+            marquee.rect,
+            expected
+        );
+    }
+    rt.pointer_up(end[0], end[1]);
+    settle(&mut rt, 2);
+}
+
+#[test]
+fn figma_zoom_shortcuts_fit_actual_size_selection_and_steps() {
+    use rune::{Key, KeyEvent, Mods, PhysicalKeyCode};
+    let fixture = Fixture::new("camera-shortcuts");
+    let mut rt = open_scene(
+        &fixture,
+        r#"export default function Scene() {
+  return (
+    <row id="row" gap={24}>
+      <box id="a" w={80} h={40} />
+      <box id="b" w={80} h={40} />
+      <text id="label">Alpha</text>
+    </row>
+  );
+}
+"#,
+    );
+    let shift = Mods {
+        shift: true,
+        ..Mods::default()
+    };
+    let cmd = Mods {
+        cmd: true,
+        ..Mods::default()
+    };
+    let ctrl = Mods {
+        ctrl: true,
+        ..Mods::default()
+    };
+    let close = |a: f32, b: f32| (a - b).abs() < 0.01;
+
+    // Shift+1 fits all content; both the digit and its US shifted character work.
+    rt.state.set_camera(2.0, [100.0, -50.0]);
+    settle(&mut rt, 2);
+    rt.key(KeyEvent {
+        key: Key::Text("1".into()),
+        mods: shift,
+    });
+    settle(&mut rt, 3);
+    let fitted = (rt.state.camera().scale(), rt.state.camera().pan());
+    assert_ne!(fitted, (2.0, [100.0, -50.0]));
+    rt.state.set_camera(1.7, [40.0, 30.0]);
+    settle(&mut rt, 2);
+    rt.key(KeyEvent {
+        key: Key::Text("!".into()),
+        mods: shift,
+    });
+    settle(&mut rt, 3);
+    assert!(
+        close(rt.state.camera().scale(), fitted.0)
+            && close(rt.state.camera().pan()[0], fitted.1[0])
+            && close(rt.state.camera().pan()[1], fitted.1[1]),
+        "Shift+1 and Shift+! should fit the same view"
+    );
+
+    // Shift+0, Cmd+0 and Ctrl+0 all zoom to 100% around the viewport centre.
+    let center = [512.0_f32, 384.0_f32];
+    for (key, mods) in [
+        (Key::Text("0".into()), shift),
+        (Key::Text(")".into()), shift),
+        (Key::Command('0'), cmd),
+        (Key::Text("0".into()), ctrl),
+    ] {
+        rt.state.set_camera(2.0, [120.0, -80.0]);
+        settle(&mut rt, 2);
+        let world_before = rt.state.camera().screen_to_world(center);
+        rt.key(KeyEvent { key, mods });
+        settle(&mut rt, 3);
+        assert_eq!(
+            rt.state.camera().scale(),
+            1.0,
+            "shortcut should set scale to 100%"
+        );
+        let world_after = rt.state.camera().screen_to_world(center);
+        assert!(
+            close(world_before[0], world_after[0]) && close(world_before[1], world_after[1]),
+            "100% zoom moved viewport centre {world_before:?} -> {world_after:?}"
+        );
+    }
+
+    // Layout base wins over US punctuation: German Shift+9 is ")", not 100%.
+    rt.state.set_camera(1.5, [20.0, 30.0]);
+    settle(&mut rt, 2);
+    let before_wrong_layout = (rt.state.camera().scale(), rt.state.camera().pan());
+    rt.key_with(
+        KeyEvent {
+            key: Key::Text(")".into()),
+            mods: shift,
+        },
+        PhysicalKeyCode::Digit9,
+        Some('9'),
+    );
+    settle(&mut rt, 2);
+    assert_eq!(
+        (rt.state.camera().scale(), rt.state.camera().pan()),
+        before_wrong_layout,
+        "German Shift+9 must not trigger the Shift+0 shortcut"
+    );
+    // German Shift+0 types "=" but has base '0', so it is still 100%.
+    rt.state.set_camera(2.0, [20.0, 30.0]);
+    settle(&mut rt, 2);
+    rt.key_with(
+        KeyEvent {
+            key: Key::Text("=".into()),
+            mods: shift,
+        },
+        PhysicalKeyCode::Digit0,
+        Some('0'),
+    );
+    settle(&mut rt, 3);
+    assert_eq!(rt.state.camera().scale(), 1.0);
+
+    // Shift+2 is a no-op when the selection is empty.
+    let before_empty = (rt.state.camera().scale(), rt.state.camera().pan());
+    rt.key(KeyEvent {
+        key: Key::Text("2".into()),
+        mods: shift,
+    });
+    settle(&mut rt, 3);
+    assert_eq!(
+        (rt.state.camera().scale(), rt.state.camera().pan()),
+        before_empty,
+        "Shift+2 with no selection must not move the camera"
+    );
+
+    // Shift+2 zooms to a selected node (scale and centering).
+    let b_node = rt.state.node_by_public_id("b").unwrap();
+    let b_rect = rt.state.layout().get(b_node).unwrap().rect;
+    let expected_selection_scale =
+        ((960.0_f32 / b_rect.w as f32).min(704.0_f32 / b_rect.h as f32)).clamp(0.25, 8.0);
+    let b = center_on_screen(&rt, "b");
+    rt.pointer_move(b[0], b[1]);
+    rt.pointer_down(b[0], b[1]);
+    rt.pointer_up(b[0], b[1]);
+    settle(&mut rt, 3);
+    assert!(!rt.state.selected().is_empty());
+    rt.state.set_camera(0.5, [-300.0, 200.0]);
+    settle(&mut rt, 2);
+    rt.key(KeyEvent {
+        key: Key::Text("@".into()),
+        mods: shift,
+    });
+    settle(&mut rt, 3);
+    assert!(
+        close(rt.state.camera().scale(), expected_selection_scale),
+        "Shift+2 scale was {}, expected {expected_selection_scale}",
+        rt.state.camera().scale()
+    );
+    let b_center = center_on_screen(&rt, "b");
+    assert!(
+        (b_center[0] - center[0]).abs() < 3.0 && (b_center[1] - center[1]).abs() < 3.0,
+        "Shift+2 should center the selected node, got {b_center:?}"
+    );
+
+    // +/= zoom in and -/_ zoom out, bare or with Cmd/Ctrl.
+    rt.state.set_camera(1.0, [0.0, 0.0]);
+    settle(&mut rt, 2);
+    for (key, mods) in [
+        (Key::Text("+".into()), Mods::default()),
+        (Key::Text("=".into()), Mods::default()),
+        (Key::Command('='), cmd),
+        (Key::Text("+".into()), ctrl),
+    ] {
+        let before = rt.state.camera().scale();
+        rt.key(KeyEvent { key, mods });
+        settle(&mut rt, 2);
+        assert!(
+            rt.state.camera().scale() > before,
+            "zoom-in shortcut should increase scale"
+        );
+    }
+    for (key, mods) in [
+        (Key::Text("-".into()), Mods::default()),
+        (Key::Text("_".into()), shift),
+        (Key::Command('-'), cmd),
+        (Key::Text("_".into()), ctrl),
+    ] {
+        let before = rt.state.camera().scale();
+        rt.key(KeyEvent { key, mods });
+        settle(&mut rt, 2);
+        assert!(
+            rt.state.camera().scale() < before,
+            "zoom-out shortcut should decrease scale"
+        );
+    }
+
+    // Fit button advertises the new Shift+1 shortcut.
+    let fit = rt
+        .elements()
+        .into_iter()
+        .find(|element| element.key.as_deref() == Some("fit-view"))
+        .expect("fit button");
+    assert!(
+        fit.label
+            .as_deref()
+            .is_some_and(|label| label.contains("⇧1")),
+        "fit view label should mention ⇧1: {:?}",
+        fit.label
+    );
+}
+
+#[test]
+fn shift_2_zooms_to_a_selected_mermaid_part() {
+    use rune::{Key, KeyEvent, Mods};
+    let fixture = Fixture::new("camera-selection-mermaid");
+    let mut rt = open_scene(&fixture, MERMAID_SCENE);
+    let node = rt.state.node_by_public_id("diagram").expect("mermaid node");
+    let (data, rect, parts) = {
+        let state = &rt.state;
+        let data = state.scene().node(node).unwrap().mermaid().unwrap().clone();
+        let rect = state.layout().get(node).unwrap().rect;
+        let parts = state.mermaid_parts(node).expect("mermaid parts");
+        (data, rect, parts)
+    };
+    let api = parts
+        .iter()
+        .find(|part| part.kind == solidraw_export::MermaidPartKind::Node && part.id == "api")
+        .expect("api part");
+    let scale = (rect.w / data.width).min(rect.h / data.height);
+    let offset_x = rect.x + (rect.w - data.width * scale) * 0.5;
+    let offset_y = rect.y + (rect.h - data.height * scale) * 0.5;
+    let part_rect = solidraw_core::Rect::new(
+        offset_x + api.rect.x * scale,
+        offset_y + api.rect.y * scale,
+        api.rect.w * scale,
+        api.rect.h * scale,
+    );
+    let world_center = [
+        (offset_x + (api.rect.x + api.rect.w * 0.5) * scale) as f32,
+        (offset_y + (api.rect.y + api.rect.h * 0.5) * scale) as f32,
+    ];
+    let expected_scale =
+        ((960.0_f32 / part_rect.w as f32).min(704.0_f32 / part_rect.h as f32)).clamp(0.25, 8.0);
+    let at = rt.state.camera().world_to_screen(world_center);
+    let (hit_node, hit_part) = rt
+        .state
+        .mermaid_part_at_screen(at)
+        .expect("api part under pointer");
+    assert_eq!(hit_node, node);
+    assert_eq!(hit_part.id, "api");
+
+    rt.pointer_move(at[0], at[1]);
+    rt.pointer_down(at[0], at[1]);
+    rt.pointer_up(at[0], at[1]);
+    settle(&mut rt, 3);
+    rt.state.set_camera(0.5, [100.0, -100.0]);
+    settle(&mut rt, 2);
+    rt.key(KeyEvent {
+        key: Key::Text("2".into()),
+        mods: Mods {
+            shift: true,
+            ..Mods::default()
+        },
+    });
+    settle(&mut rt, 3);
+    assert!(
+        (rt.state.camera().scale() - expected_scale).abs() < 0.01,
+        "Shift+2 part scale was {}, expected {expected_scale}",
+        rt.state.camera().scale()
+    );
+    let after = rt.state.camera().world_to_screen(world_center);
+    assert!(
+        (after[0] - 512.0).abs() < 4.0 && (after[1] - 384.0).abs() < 4.0,
+        "Shift+2 should center the selected mermaid part, got {after:?}"
+    );
+}
+
+#[test]
+fn shift_2_zooms_to_a_combined_node_and_mermaid_part_selection() {
+    use rune::{Key, KeyEvent, Mods, PhysicalInput};
+    let fixture = Fixture::new("camera-selection-combined");
+    let mut rt = open_scene(
+        &fixture,
+        r##"export default function Scene() {
+  return (
+    <row id="row" gap={120} align="center">
+      <box id="box" w={120} h={60}>Box</box>
+      <mermaid id="diagram" w={320}>{`flowchart LR
+  api[API] --> db[(DB)]`}</mermaid>
+    </row>
+  );
+}
+"##,
+    );
+    let box_node = rt.state.node_by_public_id("box").unwrap();
+    let box_rect = rt.state.layout().get(box_node).unwrap().rect;
+    let diagram = rt.state.node_by_public_id("diagram").unwrap();
+    let (data, rect, parts) = {
+        let state = &rt.state;
+        let data = state
+            .scene()
+            .node(diagram)
+            .unwrap()
+            .mermaid()
+            .unwrap()
+            .clone();
+        let rect = state.layout().get(diagram).unwrap().rect;
+        let parts = state.mermaid_parts(diagram).expect("mermaid parts");
+        (data, rect, parts)
+    };
+    let api = parts
+        .iter()
+        .find(|part| part.kind == solidraw_export::MermaidPartKind::Node && part.id == "api")
+        .expect("api part");
+    let scale = (rect.w / data.width).min(rect.h / data.height);
+    let offset_x = rect.x + (rect.w - data.width * scale) * 0.5;
+    let offset_y = rect.y + (rect.h - data.height * scale) * 0.5;
+    let part_rect = solidraw_core::Rect::new(
+        offset_x + api.rect.x * scale,
+        offset_y + api.rect.y * scale,
+        api.rect.w * scale,
+        api.rect.h * scale,
+    );
+
+    let box_at = rt.state.camera().world_to_screen([
+        (box_rect.x + box_rect.w * 0.5) as f32,
+        (box_rect.y + box_rect.h * 0.5) as f32,
+    ]);
+    rt.pointer_move(box_at[0], box_at[1]);
+    rt.pointer_down(box_at[0], box_at[1]);
+    rt.pointer_up(box_at[0], box_at[1]);
+    settle(&mut rt, 2);
+
+    let part_center = part_rect.center();
+    let part_at = rt
+        .state
+        .camera()
+        .world_to_screen([part_center.x as f32, part_center.y as f32]);
+    let (hit_node, hit_part) = rt
+        .state
+        .mermaid_part_at_screen(part_at)
+        .expect("api part under pointer");
+    assert_eq!(hit_node, diagram);
+    assert_eq!(hit_part.id, "api");
+    rt.physical_input(PhysicalInput::Modifiers(Mods {
+        shift: true,
+        ..Mods::default()
+    }));
+    rt.pointer_move(part_at[0], part_at[1]);
+    rt.pointer_down(part_at[0], part_at[1]);
+    rt.pointer_up(part_at[0], part_at[1]);
+    rt.physical_input(PhysicalInput::Modifiers(Mods::default()));
+    settle(&mut rt, 3);
+
+    rt.state.set_camera(0.5, [100.0, -100.0]);
+    settle(&mut rt, 2);
+    rt.key(KeyEvent {
+        key: Key::Text("2".into()),
+        mods: Mods {
+            shift: true,
+            ..Mods::default()
+        },
+    });
+    settle(&mut rt, 3);
+
+    let union = box_rect.union(&part_rect);
+    let expected_scale =
+        ((960.0_f32 / union.w as f32).min(704.0_f32 / union.h as f32)).clamp(0.25, 8.0);
+    let center = union.center();
+    let expected_pan = [
+        512.0 - center.x as f32 * expected_scale,
+        384.0 - center.y as f32 * expected_scale,
+    ];
+    assert!(
+        (rt.state.camera().scale() - expected_scale).abs() < 0.01,
+        "combined selection scale was {}, expected {expected_scale}",
+        rt.state.camera().scale()
+    );
+    let pan = rt.state.camera().pan();
+    assert!(
+        (pan[0] - expected_pan[0]).abs() < 0.5 && (pan[1] - expected_pan[1]).abs() < 0.5,
+        "combined selection pan was {pan:?}, expected {expected_pan:?}"
+    );
 }
 
 #[test]
@@ -2231,8 +3081,9 @@ export default function Scene() {
     assert!(has_element_key(&rt_no_id, "context-menu"));
     assert!(!has_element_key(&rt_no_id, "context-copy-selector"));
 
-    // Dismissal on Escape, outside click, wheel zoom and middle-drag pan.
+    // Dismissal on Escape, outside click, wheel pan and middle-drag pan.
     right_click(&mut rt, a);
+    assert!(has_element_key(&rt, "context-menu"));
     rt.key(KeyEvent {
         key: Key::Escape,
         mods: Mods::default(),
@@ -2247,6 +3098,7 @@ export default function Scene() {
     assert!(!has_element_key(&rt, "context-menu"));
 
     right_click(&mut rt, a);
+    assert!(has_element_key(&rt, "context-menu"));
     let (menu_x, menu_y) = rt
         .find("context-copy-reference")
         .expect("context menu item should be visible");
@@ -2261,7 +3113,10 @@ export default function Scene() {
         "wheel over a menu item dismisses and passes below"
     );
 
+    // The wheel panned the canvas, so locate the element again before right-clicking.
+    let a = center_on_screen(&rt, "a");
     right_click(&mut rt, a);
+    assert!(has_element_key(&rt, "context-menu"));
     rt.button_down(900.0, 700.0, PointerButton::Middle);
     rt.pointer_move(950.0, 730.0);
     rt.button_up(950.0, 730.0, PointerButton::Middle);
@@ -2269,7 +3124,9 @@ export default function Scene() {
     assert!(!has_element_key(&rt, "context-menu"));
 
     // Keyboard zoom/fit shortcuts dismiss the menu and act on the camera.
+    let a = center_on_screen(&rt, "a");
     right_click(&mut rt, a);
+    assert!(has_element_key(&rt, "context-menu"));
     let scale_before = rt.state.camera().scale();
     rt.key(KeyEvent {
         key: Key::Text("+".into()),
@@ -2279,10 +3136,15 @@ export default function Scene() {
     assert!(!has_element_key(&rt, "context-menu"));
     assert!(rt.state.camera().scale() > scale_before);
 
+    let a = center_on_screen(&rt, "a");
     right_click(&mut rt, a);
+    assert!(has_element_key(&rt, "context-menu"));
     rt.key(KeyEvent {
-        key: Key::Text("0".into()),
-        mods: Mods::default(),
+        key: Key::Text("1".into()),
+        mods: Mods {
+            shift: true,
+            ..Mods::default()
+        },
     });
     settle(&mut rt, 2);
     assert!(!has_element_key(&rt, "context-menu"));

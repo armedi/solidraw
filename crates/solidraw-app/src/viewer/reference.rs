@@ -390,4 +390,39 @@ impl ViewerState {
         }
         rects
     }
+
+    /// World-space bounds of the current selection (selected nodes and Mermaid parts).
+    pub(super) fn selection_world_bounds(&self) -> Option<Rect> {
+        let mut bounds: Option<Rect> = None;
+        let mut merge = |rect: Rect| {
+            if !rect.x.is_finite()
+                || !rect.y.is_finite()
+                || !rect.w.is_finite()
+                || !rect.h.is_finite()
+            {
+                return;
+            }
+            bounds = Some(match bounds {
+                Some(current) => current.union(&rect),
+                None => rect,
+            });
+        };
+        for node in &self.selection_nodes {
+            if let Some(rect) = self.target_world_rect(&TargetRef {
+                node: *node,
+                part: None,
+            }) {
+                merge(rect);
+            }
+        }
+        for rect in self.selected_part_world_rects() {
+            merge(rect);
+        }
+        bounds.map(|rect| {
+            let w = rect.w.max(1.0);
+            let h = rect.h.max(1.0);
+            let center = rect.center();
+            Rect::new(center.x - w * 0.5, center.y - h * 0.5, w, h)
+        })
+    }
 }
