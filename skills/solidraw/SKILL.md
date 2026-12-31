@@ -72,9 +72,12 @@ Inspect, and page tabs when a project has multiple pages.
 | `I` | Toggles Inspect mode: hover shows an outline, source label and layout-warning outlines; clicks select elements without firing scene handlers. |
 | `Esc` | Closes the context menu, then exits Inspect mode. |
 | Click / `Shift`+click / drag | Selects, toggles multi-selection, or draws a marquee on empty canvas. Outside Inspect, elements with click/press/drag handlers run those handlers instead of being selected. |
-| Wheel or pinch | Zooms at the cursor; modifier+wheel pans. |
+| Wheel or trackpad scroll | Pans the canvas; `Shift`+wheel pans horizontally, and `⌘`/`Ctrl`+wheel zooms at the cursor. |
+| Pinch | Zooms at the cursor. |
 | `Space`+drag, middle-drag | Pans the canvas. |
-| `0` / `1`, double-click empty space | Fits the page. |
+| `Shift+1`, double-click empty space | Fits the page. |
+| `Shift+0`, `⌘0` / `Ctrl+0` | Zooms to 100%. |
+| `Shift+2` | Zooms to the selection. |
 | `+` / `-` | Zooms in or out. |
 
 `Cmd+C` is not intercepted, so normal copy behavior stays unchanged. Compact

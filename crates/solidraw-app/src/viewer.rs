@@ -590,6 +590,18 @@ impl ViewerState {
             .fit_rect(drawn_bounds(&self.scene, &self.layout), tx)
     }
 
+    fn zoom_to_selection(&mut self, tx: &mut Tx) -> bool {
+        let Some(bounds) = self.selection_world_bounds() else {
+            return false;
+        };
+        self.camera.fit_rect(bounds, tx);
+        true
+    }
+
+    fn zoom_to_actual_size(&mut self, tx: &mut Tx) -> bool {
+        self.camera.zoom_to(1.0, tx)
+    }
+
     fn toggle_theme(&mut self, tx: &mut Tx) {
         self.theme = match self.theme {
             Theme::Light => Theme::Dark,
@@ -1035,6 +1047,13 @@ pub fn view(s: &ViewerState, cx: &mut Cx<ViewerState>) -> El {
         .children(world_children);
 
     let grid = build_dot_grid(s, tokens, window_w, window_h);
+    let canvas_cursor = if matches!(s.interaction, Interaction::Pan { .. }) {
+        Cursor::Grabbing
+    } else if s.space_down {
+        Cursor::Grab
+    } else {
+        Cursor::Default
+    };
     let mut viewport = el()
         .key("canvas-viewport")
         .w_full()
@@ -1042,12 +1061,14 @@ pub fn view(s: &ViewerState, cx: &mut Cx<ViewerState>) -> El {
         .clip_soft(0.0)
         .fill(rune_color(tokens.canvas))
         .focusable(true)
+        .cursor(canvas_cursor)
         .pointer_buttons([PointerButton::Middle])
         .on_drag(canvas_drag)
         .on_wheel(canvas_wheel)
         .on_magnify(canvas_magnify)
         .on_key(canvas_key)
         .on_key_up(canvas_key_up)
+        .on_focus_lost(canvas_focus_lost)
         .on_pointer_move_local(canvas_pointer_move)
         .on_hover_change(canvas_hover_change)
         .on_secondary_press_local(canvas_context_menu)
@@ -1078,6 +1099,7 @@ pub fn view(s: &ViewerState, cx: &mut Cx<ViewerState>) -> El {
         .on_key_up(canvas_key_up)
         .key_layer(canvas_key)
         .key_layer_up(canvas_key_up)
+        .on_window_focus(canvas_window_focus)
         .child(viewport);
 
     if let Some(switcher) = build_page_switcher(s, tokens) {
@@ -1380,7 +1402,7 @@ fn build_controls(s: &ViewerState, tokens: &'static ThemeTokens, window_h: f32) 
             s.camera_action_done(tx);
         });
     let fit = hud_button("fit-view", "Fit", false, tokens)
-        .label("Fit view (0)")
+        .label("Fit view (⇧1)")
         .on_press(|s: &mut ViewerState, tx: &mut Tx| {
             s.fit_view(tx);
             s.camera_action_done(tx);
@@ -1576,10 +1598,25 @@ fn build_toast(
     )
 }
 
+fn sync_marquee_after_camera(s: &mut ViewerState) {
+    let world = s.camera.point_at_screen(s.hover_at);
+    if let Some(marquee) = &mut s.marquee {
+        marquee.current_world = world;
+    }
+    if let Interaction::Marquee { current_world, .. } = &mut s.interaction {
+        *current_world = world;
+    }
+}
+
 fn canvas_wheel(s: &mut ViewerState, event: WheelEvent, tx: &mut Tx) -> bool {
     let had_menu = s.context_menu.take().is_some();
-    let live = !s.inspect && !had_menu;
+    let marquee = s.marquee.is_some();
+    let live = !s.inspect && !had_menu && !marquee;
     let changed = s.camera.handle_wheel(event, tx, live);
+    if marquee {
+        sync_marquee_after_camera(s);
+        tx.instant();
+    }
     if had_menu || s.inspect {
         s.refresh_hover_after_camera(tx);
         tx.instant();
@@ -1589,8 +1626,13 @@ fn canvas_wheel(s: &mut ViewerState, event: WheelEvent, tx: &mut Tx) -> bool {
 
 fn canvas_magnify(s: &mut ViewerState, event: MagnifyEvent, tx: &mut Tx) -> bool {
     let had_menu = s.context_menu.take().is_some();
-    let live = !s.inspect && !had_menu;
+    let marquee = s.marquee.is_some();
+    let live = !s.inspect && !had_menu && !marquee;
     let changed = s.camera.handle_magnify(event, tx, live);
+    if marquee {
+        sync_marquee_after_camera(s);
+        tx.instant();
+    }
     if had_menu || s.inspect {
         s.refresh_hover_after_camera(tx);
         tx.instant();
@@ -1598,8 +1640,29 @@ fn canvas_magnify(s: &mut ViewerState, event: MagnifyEvent, tx: &mut Tx) -> bool
     changed || had_menu
 }
 
+fn clear_space_down(s: &mut ViewerState, tx: &mut Tx) {
+    if s.space_down {
+        s.space_down = false;
+        tx.instant();
+    }
+}
+
+fn canvas_focus_lost(s: &mut ViewerState, tx: &mut Tx) {
+    clear_space_down(s, tx);
+}
+
+fn canvas_window_focus(s: &mut ViewerState, focused: bool, tx: &mut Tx) {
+    if !focused {
+        clear_space_down(s, tx);
+    }
+}
+
 fn is_space(event: &KeyEvent) -> bool {
     matches!(&event.key, Key::Text(text) if text == " ")
+}
+
+fn is_unmodified(event: &KeyEvent) -> bool {
+    !event.mods.alt && !event.mods.ctrl && !event.mods.logo && !event.mods.cmd
 }
 
 fn is_reference_shortcut(event: &KeyEvent) -> bool {
@@ -1612,10 +1675,26 @@ fn is_reference_shortcut(event: &KeyEvent) -> bool {
     }
 }
 
+fn zoom_in(s: &mut ViewerState, tx: &mut Tx) {
+    s.camera.zoom_by(ZOOM_KEY_STEP, tx);
+    s.camera_action_done(tx);
+}
+
+fn zoom_out(s: &mut ViewerState, tx: &mut Tx) {
+    s.camera.zoom_by(1.0 / ZOOM_KEY_STEP, tx);
+    s.camera_action_done(tx);
+}
+
 fn canvas_key(s: &mut ViewerState, event: &KeyEvent, tx: &mut Tx) -> bool {
     if is_space(event) {
-        s.space_down = true;
-        return true;
+        if is_unmodified(event) {
+            if !s.space_down {
+                s.space_down = true;
+                tx.instant();
+            }
+            return true;
+        }
+        return false;
     }
     if is_reference_shortcut(event) {
         if !tx.key_repeat() {
@@ -1635,55 +1714,98 @@ fn canvas_key(s: &mut ViewerState, event: &KeyEvent, tx: &mut Tx) -> bool {
         }
         return false;
     }
-    let plain = !event.mods.alt && !event.mods.ctrl && !event.mods.logo && !event.mods.cmd;
-    if plain {
-        match &event.key {
-            Key::Text(value) if !event.mods.cmd => match value.as_str() {
-                "0" | "1" => {
-                    s.fit_view(tx);
-                    s.camera_action_done(tx);
-                    return true;
-                }
-                "+" | "=" => {
-                    s.camera.zoom_by(ZOOM_KEY_STEP, tx);
-                    s.camera_action_done(tx);
-                    return true;
-                }
-                "-" | "_" => {
-                    s.camera.zoom_by(1.0 / ZOOM_KEY_STEP, tx);
-                    s.camera_action_done(tx);
-                    return true;
-                }
-                "i" | "I" if !tx.key_repeat() => {
-                    s.toggle_inspect(tx);
-                    return true;
-                }
-                _ => {}
-            },
-            Key::Command('0') | Key::Command('1') => {
-                s.fit_view(tx);
+    if event.mods.alt {
+        return false;
+    }
+    let command = event.mods.cmd || event.mods.ctrl;
+    match &event.key {
+        Key::Command(c) => match *c {
+            '0' => {
+                s.zoom_to_actual_size(tx);
                 s.camera_action_done(tx);
                 return true;
             }
-            Key::Command('=') | Key::Command('+') => {
-                s.camera.zoom_by(ZOOM_KEY_STEP, tx);
-                s.camera_action_done(tx);
+            '+' | '=' => {
+                zoom_in(s, tx);
                 return true;
             }
-            Key::Command('-') => {
-                s.camera.zoom_by(1.0 / ZOOM_KEY_STEP, tx);
-                s.camera_action_done(tx);
+            '-' | '_' => {
+                zoom_out(s, tx);
                 return true;
             }
             _ => {}
+        },
+        Key::Text(text) => {
+            if command {
+                match text.as_str() {
+                    "0" | ")" => {
+                        s.zoom_to_actual_size(tx);
+                        s.camera_action_done(tx);
+                        return true;
+                    }
+                    "+" | "=" => {
+                        zoom_in(s, tx);
+                        return true;
+                    }
+                    "-" | "_" => {
+                        zoom_out(s, tx);
+                        return true;
+                    }
+                    _ => {}
+                }
+            } else if !event.mods.logo {
+                if event.mods.shift {
+                    let shifted_digit = match text.as_str() {
+                        "1" | "!" => Some('1'),
+                        "0" | ")" => Some('0'),
+                        "2" | "@" => Some('2'),
+                        _ => tx.key_base().filter(|base| matches!(base, '0' | '1' | '2')),
+                    };
+                    match shifted_digit {
+                        Some('1') => {
+                            s.fit_view(tx);
+                            s.camera_action_done(tx);
+                            return true;
+                        }
+                        Some('0') => {
+                            s.zoom_to_actual_size(tx);
+                            s.camera_action_done(tx);
+                            return true;
+                        }
+                        Some('2') => {
+                            if s.zoom_to_selection(tx) {
+                                s.camera_action_done(tx);
+                            }
+                            return true;
+                        }
+                        _ => {}
+                    }
+                }
+                match text.as_str() {
+                    "+" | "=" => {
+                        zoom_in(s, tx);
+                        return true;
+                    }
+                    "-" | "_" => {
+                        zoom_out(s, tx);
+                        return true;
+                    }
+                    "i" | "I" if !tx.key_repeat() => {
+                        s.toggle_inspect(tx);
+                        return true;
+                    }
+                    _ => {}
+                }
+            }
         }
+        _ => {}
     }
     false
 }
 
-fn canvas_key_up(s: &mut ViewerState, event: &KeyEvent, _tx: &mut Tx) -> bool {
+fn canvas_key_up(s: &mut ViewerState, event: &KeyEvent, tx: &mut Tx) -> bool {
     if is_space(event) {
-        s.space_down = false;
+        clear_space_down(s, tx);
         return true;
     }
     false
@@ -1782,6 +1904,7 @@ fn canvas_drag(s: &mut ViewerState, drag: &mut Drag, tx: &mut Tx) {
                     moved: false,
                     live_only: !s.inspect,
                 };
+                tx.instant();
                 return;
             }
             if button != PointerButton::Primary {
@@ -1904,9 +2027,8 @@ fn canvas_drag(s: &mut ViewerState, drag: &mut Drag, tx: &mut Tx) {
                         );
                     } else if !moved && drag.clicks == 2 {
                         s.fit_view(tx);
-                    } else if moved {
-                        tx.instant();
                     }
+                    tx.instant();
                 }
                 Interaction::Node {
                     target,

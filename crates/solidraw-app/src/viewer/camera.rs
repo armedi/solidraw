@@ -16,6 +16,15 @@ fn finite_or(value: f32, fallback: f32) -> f32 {
     if value.is_finite() { value } else { fallback }
 }
 
+fn notch_factor(ticks: Option<f32>) -> Option<f32> {
+    let ticks = ticks?;
+    if !ticks.is_finite() || ticks == 0.0 {
+        return None;
+    }
+    let factor = 1.2_f32.powf(ticks);
+    (factor.is_finite() && factor > 0.0).then_some(factor)
+}
+
 /// A world-to-screen transform:
 /// `screen = pan + world * scale`.
 ///
@@ -234,13 +243,11 @@ impl ViewerCamera {
         true
     }
 
-    /// Wheel handling: plain wheel zooms anchored at the cursor; Shift/Ctrl/Cmd/Alt or touch
-    /// wheel pans. Mirrors Rune's `WheelMode::Zoom`.
+    /// Wheel handling: plain wheel (including trackpad scroll and touch) pans; Shift+wheel pans
+    /// horizontally; Ctrl/Cmd+wheel zooms anchored at the cursor.
     pub fn handle_wheel(&mut self, event: WheelEvent, tx: &mut Tx, live: bool) -> bool {
-        let modified = !event.touch
-            && (event.mods.shift || event.mods.ctrl || event.mods.cmd || event.mods.alt);
-        if modified || event.touch {
-            if event.touch && event.dx == 0.0 && event.dy == 0.0 {
+        if event.touch {
+            if event.dx == 0.0 && event.dy == 0.0 {
                 if live {
                     tx.live_only();
                 } else {
@@ -251,30 +258,51 @@ impl ViewerCamera {
             self.pan_by([event.dx, event.dy], tx, live);
             return true;
         }
-        if event.dy.is_finite() && event.dy != 0.0 {
-            // Rune's Zoom-mode wheel zoom calls `wheel_zoom_factor(-e.dy)`, which is
-            // `exp(+e.dy / 100)` (a positive wheel delta zooms in).
-            let factor = (event.dy.clamp(-30.0, 30.0) / 100.0).exp();
+        let mods = event.mods;
+        if (mods.ctrl || mods.cmd) && !mods.alt {
+            let factor = notch_factor(event.ticks).unwrap_or_else(|| {
+                if event.dy.is_finite() {
+                    (event.dy.clamp(-30.0, 30.0) / 100.0).exp()
+                } else {
+                    1.0
+                }
+            });
             self.zoom_at(self.scale * factor, [event.x, event.y], tx);
-        } else if event.dx != 0.0 {
-            self.pan_by([event.dx, 0.0], tx, live);
+            return true;
         }
+        if mods.shift {
+            let dx = if event.dx != 0.0 {
+                event.dx
+            } else if let Some(unrouted) = event.unrouted_dy.filter(|dy| *dy != 0.0) {
+                unrouted
+            } else {
+                event.dy
+            };
+            self.pan_by([dx, 0.0], tx, live);
+            return true;
+        }
+        self.pan_by([event.dx, event.dy], tx, live);
         true
     }
 
-    /// Trackpad/touchscreen pinch zoom anchored at the pointer; synthetic Ctrl+wheel
-    /// (`wheel == true`) pans vertically as in Rune's `WheelMode::Zoom`.
-    pub fn handle_magnify(&mut self, event: MagnifyEvent, tx: &mut Tx, live: bool) -> bool {
-        if event.wheel {
-            let dy = event.delta * 200.0;
-            if dy.is_finite() && dy != 0.0 {
-                self.pan_by([0.0, dy], tx, live);
+    /// Trackpad/touchscreen pinch and synthetic Ctrl+wheel magnification zoom anchored at the
+    /// pointer.
+    pub fn handle_magnify(&mut self, event: MagnifyEvent, tx: &mut Tx, _live: bool) -> bool {
+        let factor = notch_factor(event.ticks).unwrap_or_else(|| {
+            if event.delta.is_finite() {
+                (1.0 + event.delta).max(0.01)
+            } else {
+                1.0
             }
-            return true;
-        }
-        let factor = (1.0 + event.delta).max(0.01);
+        });
         self.zoom_at(self.scale * factor, [event.x, event.y], tx);
         true
+    }
+
+    /// Zooms to `target_scale` (clamped) anchored on the viewport centre.
+    pub fn zoom_to(&mut self, target_scale: f32, tx: &mut Tx) -> bool {
+        let viewport = self.viewport();
+        self.zoom_at(target_scale, [viewport[0] * 0.5, viewport[1] * 0.5], tx)
     }
 
     /// Converts a screen point to a world point as `solidraw_core::Point`.
