@@ -1,0 +1,4 @@
+# hyprlnk (Igel's default linker) cannot link solidraw-app on macOS: its
+# __eh_frame exceeds 16 MiB. Use the platform linker rustc selects.
+[build]
+linker = "default"

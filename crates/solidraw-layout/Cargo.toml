@@ -1,0 +1,23 @@
+[package]
+name = "solidraw-layout"
+description = "Deterministic headless layout engine for SoliDraw v2 scene graphs"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+solidraw-core.workspace = true
+taffy.workspace = true
+cosmic-text.workspace = true
+fontdb.workspace = true
+unicode-script.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true

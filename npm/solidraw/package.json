@@ -1,0 +1,23 @@
+{
+  "name": "solidraw",
+  "version": "0.1.0",
+  "description": "Validate, export and scaffold SoliDraw v2 scenes without a browser",
+  "license": "MIT",
+  "repository": "https://github.com/armedi/solidraw",
+  "bin": {
+    "solidraw": "bin/solidraw.js"
+  },
+  "files": [
+    "bin/solidraw.js"
+  ],
+  "optionalDependencies": {
+    "solidraw-linux-x64": "0.1.0",
+    "solidraw-linux-arm64": "0.1.0",
+    "solidraw-darwin-x64": "0.1.0",
+    "solidraw-darwin-arm64": "0.1.0",
+    "solidraw-win32-x64": "0.1.0"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}

@@ -1,0 +1,69 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.101"
+license = "MIT"
+repository = "https://github.com/armedi/solidraw"
+
+[workspace.dependencies]
+solidraw-core = { path = "crates/solidraw-core" }
+solidraw-layout = { path = "crates/solidraw-layout" }
+solidraw-tsx = { path = "crates/solidraw-tsx" }
+solidraw-js = { path = "crates/solidraw-js" }
+solidraw-export = { path = "crates/solidraw-export" }
+
+# Core remains Rune-free and JS-free; these pins are consumed by downstream crates.
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["float_roundtrip"] }
+thiserror = "2"
+anyhow = "1"
+taffy = "0.17"
+cosmic-text = { version = "0.19", default-features = false, features = ["std"] }
+fontdb = { version = "0.23", default-features = false, features = ["std"] }
+unicode-script = "0.5"
+oxc_allocator = "0.165"
+oxc_ast = "0.165"
+oxc_ast_visit = "0.165"
+oxc_codegen = "0.165"
+oxc_diagnostics = "0.165"
+oxc_parser = "0.165"
+oxc_semantic = "0.165"
+oxc_span = "0.165"
+oxc_str = "0.165"
+oxc_syntax = "0.165"
+oxc_transformer = "0.165"
+oxc_resolver = "11.25"
+rquickjs = "0.15"
+# Only solidraw-app may inherit this.
+rune = { git = "https://github.com/anomalyco/rune.git", rev = "414ae349da9c9dc2af54e01f66a865dc01b41440" }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[profile.release]
+strip = "symbols"
+
+[profile.dev.package."*"]
+opt-level = 2
+
+[profile.dev.package.resvg]
+opt-level = 3
+
+[profile.dev.package.usvg]
+opt-level = 3
+
+[profile.dev.package.tiny-skia]
+opt-level = 3
+
+[profile.dev.package.png]
+opt-level = 3
+
+[profile.dev.package.fdeflate]
+opt-level = 3
+
+[profile.dev.package.flate2]
+opt-level = 3
