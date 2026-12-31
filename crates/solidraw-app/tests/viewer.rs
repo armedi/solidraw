@@ -3643,3 +3643,410 @@ fn hover_reference_recomputes_after_camera_moves_without_pointer_motion() {
         Some("pages/architecture.tsx:4 (<box id=\"api\">)".to_owned())
     );
 }
+
+#[test]
+fn live_only_zoom_ticks_skip_rebuilds_update_hud_and_settle_on_timer() {
+    use rune::{GesturePhase, MagnifyEvent, Mods, WheelEvent};
+
+    let fixture = Fixture::new("live-zoom-timer");
+    let mut rt = open_scene(&fixture, MERMAID_SCENE);
+    rt.poll = Some(solidraw_app::viewer::poll);
+    rt.state.set_camera(1.0, [0.0, 0.0]);
+    rt.invalidate();
+    rt.frame(0.0);
+    settle(&mut rt, 2);
+    rt.check_live_only(false);
+
+    let rebuilds = rt.stats.rebuilds;
+    let live_events = rt.live_only_events();
+    let anchor = [420.0_f32, 300.0_f32];
+    let ctrl = Mods {
+        ctrl: true,
+        ..Mods::default()
+    };
+
+    // A zero-delta gesture start still stays live-only rather than committing a no-op frame.
+    rt.wheel_event(
+        WheelEvent::new(0.0, 0.0)
+            .at(anchor[0], anchor[1])
+            .mods(ctrl)
+            .phase(GesturePhase::Began)
+            .precise(true),
+    );
+    rt.frame(1.0 / 60.0);
+    assert_eq!(
+        rt.stats.rebuilds, rebuilds,
+        "zero-delta gesture start must not rebuild the view"
+    );
+
+    for _ in 0..8 {
+        rt.wheel_event(
+            WheelEvent::new(0.0, 20.0)
+                .at(anchor[0], anchor[1])
+                .mods(ctrl)
+                .phase(GesturePhase::Moved)
+                .precise(true),
+        );
+        rt.frame(1.0 / 60.0);
+    }
+    let live_scale = rt.state.camera().scale();
+    assert!(live_scale > 2.0, "expected live zoom > 2x, got {live_scale}");
+    assert_eq!(
+        rt.stats.rebuilds, rebuilds,
+        "active live zoom ticks must not rebuild the view"
+    );
+    assert!(
+        rt.live_only_events() >= live_events + 9,
+        "every zoom tick should be live-only"
+    );
+    let live_label = format!("{:.0}%", live_scale * 100.0);
+    assert!(
+        element_text_contains(&rt, "zoom-indicator", &live_label),
+        "HUD should show live zoom {live_label}"
+    );
+    assert!(
+        (rt.state.camera().settled_scale() - 1.0).abs() < 0.001,
+        "settled scale must stay at the committed view scale until settle"
+    );
+
+    // The settle timer waits for its quiet period before committing.
+    rt.frame(0.10);
+    assert_eq!(
+        rt.stats.rebuilds, rebuilds,
+        "settle timer must not fire before 150ms"
+    );
+    assert!((rt.state.camera().settled_scale() - 1.0).abs() < 0.001);
+
+    rt.frame(0.25);
+    assert_eq!(
+        rt.stats.rebuilds,
+        rebuilds + 1,
+        "settle timer should commit exactly one crisp frame"
+    );
+    assert!(
+        (rt.state.camera().settled_scale() - live_scale).abs() < 0.001,
+        "settled scale should catch up to live scale"
+    );
+    assert!(element_text_contains(&rt, "zoom-indicator", &live_label));
+    settle(&mut rt, 5);
+    assert_eq!(
+        rt.stats.rebuilds,
+        rebuilds + 1,
+        "no additional rebuilds after the zoom settles"
+    );
+
+    // Native phased pinch magnification follows the same live-only and Ended settle path.
+    rt.state.set_camera(1.0, [0.0, 0.0]);
+    rt.invalidate();
+    rt.frame(0.0);
+    settle(&mut rt, 2);
+    let rebuilds = rt.stats.rebuilds;
+    rt.magnify_event(
+        MagnifyEvent::new(0.25)
+            .at(anchor[0], anchor[1])
+            .phase(GesturePhase::Moved),
+    );
+    rt.frame(1.0 / 60.0);
+    let magnify_scale = rt.state.camera().scale();
+    assert!((magnify_scale - 1.25).abs() < 0.01);
+    assert_eq!(
+        rt.stats.rebuilds, rebuilds,
+        "active pinch ticks must not rebuild the view"
+    );
+    assert!(element_text_contains(
+        &rt,
+        "zoom-indicator",
+        &format!("{:.0}%", magnify_scale * 100.0)
+    ));
+    assert!((rt.state.camera().settled_scale() - 1.0).abs() < 0.001);
+    rt.magnify_event(
+        MagnifyEvent::new(0.0)
+            .at(anchor[0], anchor[1])
+            .phase(GesturePhase::Ended),
+    );
+    rt.frame(1.0 / 60.0);
+    assert_eq!(
+        rt.stats.rebuilds,
+        rebuilds + 1,
+        "Ended pinch should commit exactly one frame"
+    );
+    assert!((rt.state.camera().settled_scale() - magnify_scale).abs() < 0.001);
+    settle(&mut rt, 15);
+    assert_eq!(
+        rt.stats.rebuilds,
+        rebuilds + 1,
+        "settled pinch should not commit its timer again"
+    );
+}
+
+#[test]
+fn live_only_zoom_is_stale_free_and_ended_commits_crisply() {
+    use rune::{GesturePhase, Key, KeyEvent, Mods, WheelEvent};
+
+    let fixture = Fixture::new("live-zoom-check");
+    let mut rt = open_scene(&fixture, MERMAID_SCENE);
+    rt.poll = Some(solidraw_app::viewer::poll);
+    rt.state.set_camera(1.0, [0.0, 0.0]);
+    rt.invalidate();
+    rt.frame(0.0);
+    settle(&mut rt, 2);
+
+    let diagram = rt.state.node_by_public_id("diagram").expect("diagram");
+    let diagram_rect = rt.state.layout().get(diagram).unwrap().rect;
+    let diagram_data = rt
+        .state
+        .scene()
+        .node(diagram)
+        .unwrap()
+        .mermaid()
+        .unwrap()
+        .clone();
+    let parts = rt.state.mermaid_parts(diagram).expect("mermaid parts");
+    let api_part = parts
+        .iter()
+        .find(|part| {
+            part.kind == solidraw_export::MermaidPartKind::Node && part.id == "api"
+        })
+        .expect("api part");
+    let fit_scale = (diagram_rect.w / diagram_data.width)
+        .min(diagram_rect.h / diagram_data.height);
+    let offset_x = diagram_rect.x + (diagram_rect.w - diagram_data.width * fit_scale) * 0.5;
+    let offset_y = diagram_rect.y + (diagram_rect.h - diagram_data.height * fit_scale) * 0.5;
+    let api_world = solidraw_core::Rect::new(
+        offset_x + api_part.rect.x * fit_scale,
+        offset_y + api_part.rect.y * fit_scale,
+        api_part.rect.w * fit_scale,
+        api_part.rect.h * fit_scale,
+    );
+    let diagram_center = diagram_rect.center();
+    let anchor = [diagram_center.x as f32, diagram_center.y as f32];
+    let ctrl = Mods {
+        ctrl: true,
+        ..Mods::default()
+    };
+
+    // Debug builds check a live-only event once its last commit is 0.25s old. The view must
+    // build identically when that check forces a commit (no stale-view warnings).
+    rt.frame(0.3);
+    let rebuilds = rt.stats.rebuilds;
+    rt.wheel_event(
+        WheelEvent::new(0.0, 20.0)
+            .at(anchor[0], anchor[1])
+            .mods(ctrl)
+            .phase(GesturePhase::Moved)
+            .precise(true),
+    );
+    rt.frame(1.0 / 60.0);
+    if cfg!(debug_assertions) {
+        assert!(
+            rt.stats.rebuilds > rebuilds,
+            "debug live-only check should have rebuilt the view"
+        );
+    }
+    assert!(
+        rt.live_only_warnings().is_empty(),
+        "live-only zoom left a stale view: {:#?}",
+        rt.live_only_warnings()
+    );
+    let live_scale = rt.state.camera().scale();
+    assert!(element_text_contains(
+        &rt,
+        "zoom-indicator",
+        &format!("{:.0}%", live_scale * 100.0)
+    ));
+    assert!((rt.state.camera().settled_scale() - 1.0).abs() < 0.001);
+
+    // With the debug check off, more ticks still avoid rebuilding the view.
+    rt.check_live_only(false);
+    let rebuilds = rt.stats.rebuilds;
+    for _ in 0..4 {
+        rt.wheel_event(
+            WheelEvent::new(0.0, 20.0)
+                .at(anchor[0], anchor[1])
+                .mods(ctrl)
+                .phase(GesturePhase::Moved)
+                .precise(true),
+        );
+        rt.frame(1.0 / 60.0);
+    }
+    assert_eq!(
+        rt.stats.rebuilds, rebuilds,
+        "active live ticks must not rebuild even across a Mermaid zoom bucket"
+    );
+    let live_scale = rt.state.camera().scale();
+    let live_pan = rt.state.camera().pan();
+    assert!(live_scale > 2.0, "expected >2x live zoom, got {live_scale}");
+    let api_screen = rt.state.camera().world_rect_to_screen(api_world);
+    let mut painter = CpuPainter::new(2);
+    let live = capture_png(&mut rt, &mut painter, 1024, 768);
+
+    // GesturePhase::Ended with zero delta settles the target scale in one commit.
+    rt.wheel_event(
+        WheelEvent::new(0.0, 0.0)
+            .at(anchor[0], anchor[1])
+            .mods(ctrl)
+            .phase(GesturePhase::Ended),
+    );
+    rt.frame(1.0 / 60.0);
+    assert_eq!(
+        rt.stats.rebuilds,
+        rebuilds + 1,
+        "Ended should commit exactly one frame"
+    );
+    assert!((rt.state.camera().settled_scale() - live_scale).abs() < 0.001);
+    let settled = capture_png(&mut rt, &mut painter, 1024, 768);
+    assert!(settled.non_background > 500);
+    assert_ne!(
+        live.png, settled.png,
+        "settling should re-rasterize the Mermaid diagram and grid crisply"
+    );
+    settle(&mut rt, 15);
+    assert_eq!(
+        rt.stats.rebuilds,
+        rebuilds + 1,
+        "Ended should cancel the settle timer"
+    );
+
+    // The settled diagram region must match a fresh direct render at that final scale
+    // (a permanently upscaled stale raster would differ).
+    let mut reference = open_scene(&fixture, MERMAID_SCENE);
+    reference.poll = Some(solidraw_app::viewer::poll);
+    reference.state.set_camera(live_scale, live_pan);
+    reference.invalidate();
+    reference.frame(0.0);
+    settle(&mut reference, 15);
+    let mut reference_painter = CpuPainter::new(2);
+    let fresh = capture_png(&mut reference, &mut reference_painter, 1024, 768);
+    // Crop the opaque interior of the api node (inset from its border/grid behind it).
+    let inset_x = api_screen[2] * 0.15;
+    let inset_y = api_screen[3] * 0.15;
+    let x0 = (api_screen[0] + inset_x).ceil().clamp(0.0, 1023.0) as usize;
+    let y0 = (api_screen[1] + inset_y).ceil().clamp(0.0, 767.0) as usize;
+    let x1 = (api_screen[0] + api_screen[2] - inset_x)
+        .floor()
+        .clamp((x0 + 1) as f32, 1024.0) as usize;
+    let y1 = (api_screen[1] + api_screen[3] - inset_y)
+        .floor()
+        .clamp((y0 + 1) as f32, 768.0) as usize;
+    let crop = |captured: &Captured| -> Vec<u8> {
+        let rgba = decode_captured(captured);
+        let mut out = Vec::with_capacity((x1 - x0) * (y1 - y0) * 4);
+        for y in y0..y1 {
+            let start = (y * 1024 + x0) * 4;
+            let end = (y * 1024 + x1) * 4;
+            out.extend_from_slice(&rgba[start..end]);
+        }
+        out
+    };
+    let settled_diagram = crop(&settled);
+    let fresh_diagram = crop(&fresh);
+    let live_diagram = crop(&live);
+    let diff_bytes = |a: &[u8], b: &[u8]| {
+        a.chunks_exact(4)
+            .zip(b.chunks_exact(4))
+            .filter(|(p, q)| p != q)
+            .count()
+    };
+    let live_diff = diff_bytes(&live_diagram, &settled_diagram);
+    let fresh_diff = diff_bytes(&settled_diagram, &fresh_diagram);
+    assert!(
+        live_diff > 0,
+        "live gesture raster should not yet match the crisp settled diagram ({live_diff} differing pixels)"
+    );
+    let total_pixels = settled_diagram.len() / 4;
+    assert!(
+        fresh_diff * 20 <= total_pixels,
+        "settled Mermaid pixels differ too much from a fresh render at the final scale ({fresh_diff}/{total_pixels})"
+    );
+
+    // An Ended with no gesture in progress and no delta is a live-only no-op.
+    rt.wheel_event(
+        WheelEvent::new(0.0, 0.0)
+            .at(anchor[0], anchor[1])
+            .mods(ctrl)
+            .phase(GesturePhase::Ended),
+    );
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.stats.rebuilds, rebuilds + 1);
+
+    // Reaching the 800% clamp then continuing the gesture still extends the settle timer,
+    // so the view does not rebuild while the gesture is active.
+    rt.state.set_camera(7.0, [0.0, 0.0]);
+    rt.invalidate();
+    rt.frame(0.0);
+    settle(&mut rt, 2);
+    let rebuilds = rt.stats.rebuilds;
+    rt.wheel_event(
+        WheelEvent::new(0.0, 20.0)
+            .at(anchor[0], anchor[1])
+            .mods(ctrl)
+            .phase(GesturePhase::Moved)
+            .precise(true),
+    );
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.camera().scale(), 8.0);
+    assert_eq!(rt.stats.rebuilds, rebuilds);
+    for _ in 0..2 {
+        rt.wheel_event(
+            WheelEvent::new(0.0, 20.0)
+                .at(anchor[0], anchor[1])
+                .mods(ctrl)
+                .phase(GesturePhase::Moved)
+                .precise(true),
+        );
+        rt.frame(0.06);
+    }
+    assert_eq!(
+        rt.stats.rebuilds, rebuilds,
+        "clamped live zoom ticks must not rebuild"
+    );
+    rt.frame(0.10);
+    assert_eq!(
+        rt.stats.rebuilds, rebuilds,
+        "continuing clamped gesture ticks should extend the settle timer"
+    );
+    rt.frame(0.08);
+    assert_eq!(
+        rt.stats.rebuilds,
+        rebuilds + 1,
+        "settle timer should commit once after the clamped gesture goes quiet"
+    );
+    assert_eq!(rt.state.camera().settled_scale(), 8.0);
+
+    // A discrete shortcut during a pending gesture settles immediately and cancels the timer.
+    let rebuilds = rt.stats.rebuilds;
+    rt.wheel_event(
+        WheelEvent::new(0.0, -20.0)
+            .at(anchor[0], anchor[1])
+            .mods(ctrl)
+            .phase(GesturePhase::Moved)
+            .precise(true),
+    );
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.stats.rebuilds, rebuilds);
+    assert!(
+        (rt.state.camera().settled_scale() - rt.state.camera().scale()).abs() > 0.001,
+        "the live tick should leave a pending settle"
+    );
+    rt.key(KeyEvent {
+        key: Key::Text("0".into()),
+        mods: Mods {
+            shift: true,
+            ..Mods::default()
+        },
+    });
+    rt.frame(1.0 / 60.0);
+    assert_eq!(
+        rt.stats.rebuilds,
+        rebuilds + 1,
+        "discrete Shift+0 during a pending zoom commits once"
+    );
+    assert_eq!(rt.state.camera().scale(), 1.0);
+    assert_eq!(rt.state.camera().settled_scale(), 1.0);
+    settle(&mut rt, 15);
+    assert_eq!(
+        rt.stats.rebuilds,
+        rebuilds + 1,
+        "discrete action should cancel the pending settle timer"
+    );
+}

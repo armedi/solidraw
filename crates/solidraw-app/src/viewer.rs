@@ -15,8 +15,9 @@ use std::{
 };
 
 use rune::{
-    AppSpec, Color, Cursor, Cx, Drag, El, ImageFilter, Key, KeyEvent, MagnifyEvent, Phase, Pixels,
-    PointerButton, PointerEvent, TextStyle, Tx, WakeKey, Waker, WheelEvent, col, el, row, text,
+    AppSpec, Color, Cursor, Cx, Drag, El, ImageFilter, Key, KeyEvent, MagnifyEvent,
+    Phase, Pixels, PointerButton, PointerEvent, TextStyle, Tx, WakeKey, Waker, WheelEvent, col, el,
+    row, text,
 };
 use solidraw_core::{
     ElementKind, Node, NodeId, Point, PropName, PropValue, Rect, SceneGraph, SourceLoc, Theme,
@@ -34,7 +35,7 @@ use crate::{
     project::{Page, Target, resolve_page, resolve_target},
 };
 
-use camera::FIT_PADDING;
+use camera::{CameraChange, FIT_PADDING};
 pub use camera::ViewerCamera;
 use hit::{ARROW_HIT_TOLERANCE_PX, hit_test_world, marquee_hit};
 use reference::{SelectedPart, TargetRef};
@@ -46,7 +47,9 @@ const DEFAULT_VIEWPORT: [f32; 2] = [1280.0, 800.0];
 const ZOOM_KEY_STEP: f32 = std::f32::consts::SQRT_2;
 const TIMER_WAKE: WakeKey = WakeKey::new(1);
 const TOAST_WAKE: WakeKey = WakeKey::new(2);
+const ZOOM_SETTLE_WAKE: WakeKey = WakeKey::new(3);
 const TOAST_DURATION: Duration = Duration::from_millis(2200);
+const ZOOM_SETTLE_DELAY: Duration = Duration::from_millis(150);
 const DRAG_SLOP_PX: f32 = 3.0;
 const GRID_TARGET_PX: f32 = 32.0;
 
@@ -87,6 +90,8 @@ pub struct ViewerState {
     reported_errors: Vec<String>,
     /// When the scene's timer clock was last brought up to real time.
     timers_synced: Instant,
+    /// Logical-clock deadline at which an active zoom gesture should settle.
+    zoom_settle_at: Option<f64>,
 }
 
 struct Marquee {
@@ -165,11 +170,33 @@ fn setup(s: &mut ViewerState, waker: Waker) {
     s.watch = Some(FileWatch::start(&files, waker));
 }
 
-fn poll(s: &mut ViewerState, _time: f64, tx: &mut Tx) -> bool {
+/// Poll hook driven by the Rune runtime (also used by headless tests).
+pub fn poll(s: &mut ViewerState, time: f64, tx: &mut Tx) -> bool {
     let reloaded = poll_files(s, tx);
     let ticked = poll_timers(s, tx);
     let toasted = poll_toast(s, tx);
-    reloaded || ticked || toasted
+    let settled = poll_zoom_settle(s, time, tx);
+    reloaded || ticked || toasted || settled
+}
+
+fn poll_zoom_settle(s: &mut ViewerState, time: f64, tx: &mut Tx) -> bool {
+    let Some(due) = s.zoom_settle_at else {
+        return false;
+    };
+    if time < due {
+        return false;
+    }
+    s.zoom_settle_at = None;
+    tx.cancel_wake(ZOOM_SETTLE_WAKE);
+    if s.camera.settle_scale() {
+        if s.pointer_inside && s.marquee.is_none() && !s.inspect {
+            s.refresh_hover_after_camera_changed();
+        }
+        tx.instant();
+        true
+    } else {
+        false
+    }
 }
 
 fn poll_toast(s: &mut ViewerState, tx: &mut Tx) -> bool {
@@ -269,6 +296,7 @@ impl ViewerState {
             console_logs: Vec::new(),
             reported_errors: Vec::new(),
             timers_synced: Instant::now(),
+            zoom_settle_at: None,
         };
         state.active_page = page_index.min(state.pages.len().saturating_sub(1));
         state.load_initial_page();
@@ -586,6 +614,7 @@ impl ViewerState {
     }
 
     fn fit_view(&mut self, tx: &mut Tx) -> bool {
+        self.cancel_zoom_settle(tx);
         self.camera
             .fit_rect(drawn_bounds(&self.scene, &self.layout), tx)
     }
@@ -594,12 +623,34 @@ impl ViewerState {
         let Some(bounds) = self.selection_world_bounds() else {
             return false;
         };
+        self.cancel_zoom_settle(tx);
         self.camera.fit_rect(bounds, tx);
         true
     }
 
     fn zoom_to_actual_size(&mut self, tx: &mut Tx) -> bool {
+        self.cancel_zoom_settle(tx);
         self.camera.zoom_to(1.0, tx)
+    }
+
+    fn arm_zoom_settle(&mut self, tx: &mut Tx) {
+        let pending = (self.camera.settled_scale() - self.camera.scale()).abs() > f32::EPSILON;
+        if !pending && self.zoom_settle_at.is_none() {
+            return;
+        }
+        self.zoom_settle_at = Some(tx.clock() + ZOOM_SETTLE_DELAY.as_secs_f64());
+        tx.wake_after_key(ZOOM_SETTLE_WAKE, ZOOM_SETTLE_DELAY);
+    }
+
+    fn finish_zoom_settle(&mut self, tx: &mut Tx) -> bool {
+        self.cancel_zoom_settle(tx);
+        self.camera.settle_scale()
+    }
+
+    fn cancel_zoom_settle(&mut self, tx: &mut Tx) {
+        if self.zoom_settle_at.take().is_some() {
+            tx.cancel_wake(ZOOM_SETTLE_WAKE);
+        }
     }
 
     fn toggle_theme(&mut self, tx: &mut Tx) {
@@ -749,6 +800,7 @@ impl ViewerState {
             viewport[1] * 0.5 - center.y as f32 * scale,
         ];
         if self.camera.scale() != scale || self.camera.pan() != pan {
+            self.cancel_zoom_settle(tx);
             self.camera.set_view(scale, pan);
             if self.inspect {
                 self.hover_target = self.target_at_screen(self.hover_at);
@@ -915,22 +967,27 @@ impl ViewerState {
         }
     }
 
-    fn refresh_hover_after_camera(&mut self, tx: &mut Tx) {
+    fn refresh_hover_after_camera_changed(&mut self) -> bool {
         let at = self.hover_at;
         let target = self.target_at_screen(at);
         let hit = self.hit_test_screen(at);
         let target_changed = self.hover_target != target;
         self.hover_target = target;
         if self.inspect {
-            if target_changed {
-                tx.instant();
-            }
-        } else if self.update_hover(hit, at) {
+            target_changed
+        } else {
+            self.update_hover(hit, at)
+        }
+    }
+
+    fn refresh_hover_after_camera(&mut self, tx: &mut Tx) {
+        if self.refresh_hover_after_camera_changed() {
             tx.instant();
         }
     }
 
     fn camera_action_done(&mut self, tx: &mut Tx) {
+        self.cancel_zoom_settle(tx);
         if self.marquee.is_some() {
             sync_marquee_after_camera(self);
             tx.instant();
@@ -992,7 +1049,7 @@ pub fn view(s: &ViewerState, cx: &mut Cx<ViewerState>) -> El {
     let tokens = s.theme.tokens();
 
     let mut world_children = render_world(s, &s.scene);
-    let zoom = s.camera.scale().max(0.01);
+    let zoom = s.camera.settled_scale().max(0.01);
     if s.inspect
         && let Some(target) = &s.hover_target
         && let Some(rect) = s.target_world_rect(target)
@@ -1003,7 +1060,8 @@ pub fn view(s: &ViewerState, cx: &mut Cx<ViewerState>) -> El {
                 .size(rect.w.max(1.0) as f32, rect.h.max(1.0) as f32)
                 .radius((4.0 / zoom).min(12.0))
                 .fill(rune_color(tokens.selection).alpha(0.05))
-                .border(1.5 / zoom, rune_color(tokens.selection)),
+                .border(1.5, rune_color(tokens.selection))
+                .non_scaling_strokes(true),
         );
     }
     if s.inspect {
@@ -1027,8 +1085,9 @@ pub fn view(s: &ViewerState, cx: &mut Cx<ViewerState>) -> El {
                     .absolute(rect.x as f32, rect.y as f32)
                     .size(rect.w.max(1.0) as f32, rect.h.max(1.0) as f32)
                     .radius((4.0 / zoom).min(12.0))
-                    .border(1.2 / zoom, warning)
-                    .border_dash(5.0 / zoom, 4.0 / zoom),
+                    .border(1.2, warning)
+                    .border_dash(5.0, 4.0)
+                    .non_scaling_strokes(true),
             );
         }
     }
@@ -1038,7 +1097,22 @@ pub fn view(s: &ViewerState, cx: &mut Cx<ViewerState>) -> El {
                 .absolute(rect.x as f32, rect.y as f32)
                 .size(rect.w.max(1.0) as f32, rect.h.max(1.0) as f32)
                 .radius((4.0 / zoom).min(12.0))
-                .border(2.0 / zoom, rune_color(tokens.selection)),
+                .border(2.0, rune_color(tokens.selection))
+                .non_scaling_strokes(true),
+        );
+    }
+
+    if let Some(marquee) = &s.marquee {
+        let rect = Rect::from_corners(marquee.start_world, marquee.current_world);
+        let selection = rune_color(tokens.selection);
+        world_children.push(
+            el().key("marquee")
+                .absolute(rect.x as f32, rect.y as f32)
+                .size(rect.w.max(0.0) as f32, rect.h.max(0.0) as f32)
+                .radius((2.0 / zoom).min(12.0))
+                .fill(selection.alpha(0.16))
+                .border(1.0, selection)
+                .non_scaling_strokes(true),
         );
     }
 
@@ -1060,7 +1134,7 @@ pub fn view(s: &ViewerState, cx: &mut Cx<ViewerState>) -> El {
     } else {
         Cursor::Default
     };
-    let mut viewport = el()
+    let viewport = el()
         .key("canvas-viewport")
         .w_full()
         .h_full()
@@ -1080,21 +1154,6 @@ pub fn view(s: &ViewerState, cx: &mut Cx<ViewerState>) -> El {
         .on_secondary_press_local(canvas_context_menu)
         .child(grid)
         .child(world);
-
-    if let Some(marquee) = &s.marquee {
-        let rect = Rect::from_corners(marquee.start_world, marquee.current_world);
-        let screen = s.camera.world_rect_to_screen(rect);
-        let selection = rune_color(tokens.selection);
-        // The marquee is in viewport (screen) space: keep it outside the scaled world layer.
-        viewport = viewport.child(
-            el().key("marquee")
-                .absolute(screen[0], screen[1])
-                .size(screen[2].max(0.0), screen[3].max(0.0))
-                .radius(2.0)
-                .fill(selection.alpha(0.16))
-                .border(1.0, selection),
-        );
-    }
 
     let mut root = el()
         .key("viewer-root")
@@ -1210,7 +1269,7 @@ fn build_dot_grid(
     window_w: f32,
     window_h: f32,
 ) -> El {
-    let (fine, coarse, weight) = grid_levels(s.camera.scale());
+    let (fine, coarse, weight) = grid_levels(s.camera.settled_scale());
     s.camera.set_grid_spacing(fine, coarse);
     let base = rune_color(tokens.muted);
     let mut grid = el()
@@ -1396,11 +1455,13 @@ fn build_controls(s: &ViewerState, tokens: &'static ThemeTokens, window_h: f32) 
             s.camera.zoom_by(1.0 / ZOOM_KEY_STEP, tx);
             s.camera_action_done(tx);
         });
-    let zoom_indicator = text(format!("{:.0}%", s.camera.scale() * 100.0))
+    let zoom_indicator = text(format!("{:.0}%", s.camera.settled_scale() * 100.0))
         .key("zoom-indicator")
         .px(5.0)
+        .w(44.0)
         .font(TextStyle::new(12.0, 600.0))
-        .color(rune_color(tokens.muted));
+        .color(rune_color(tokens.muted))
+        .live_text(&s.camera.live_zoom_label);
     let zoom_in = hud_button("zoom-in", "+", false, tokens)
         .label("Zoom in")
         .on_press(|s: &mut ViewerState, tx: &mut Tx| {
@@ -1614,40 +1675,74 @@ fn sync_marquee_after_camera(s: &mut ViewerState) {
     }
 }
 
+fn finish_camera_wheel(
+    s: &mut ViewerState,
+    change: CameraChange,
+    anchor: [f32; 2],
+    had_menu: bool,
+    marquee: bool,
+    live: bool,
+    tx: &mut Tx,
+) {
+    let live_zoom = matches!(change, CameraChange::ZoomLive(_));
+    if marquee && !live_zoom {
+        sync_marquee_after_camera(s);
+    }
+    let mut commit = had_menu || s.inspect || (marquee && !live_zoom);
+    match change {
+        CameraChange::ZoomCommit(changed) => {
+            commit |= changed;
+            commit |= s.finish_zoom_settle(tx);
+        }
+        CameraChange::ZoomLive(_) => s.arm_zoom_settle(tx),
+        CameraChange::Pan(_) => {}
+    }
+    let anchor_matches_hover = live_zoom && anchor == s.hover_at;
+    if had_menu
+        || s.inspect
+        || (change.changed() && s.pointer_inside && !marquee && !anchor_matches_hover)
+    {
+        commit |= s.refresh_hover_after_camera_changed();
+    }
+    if commit || !live {
+        tx.instant();
+    } else {
+        tx.live_only();
+    }
+}
+
 fn canvas_wheel(s: &mut ViewerState, event: WheelEvent, tx: &mut Tx) -> bool {
     let had_menu = s.context_menu.take().is_some();
     let marquee = s.marquee.is_some();
-    let live = !s.inspect && !had_menu && !marquee;
-    let changed = s.camera.handle_wheel(event, tx, live);
-    if marquee {
-        sync_marquee_after_camera(s);
-        tx.instant();
-    }
-    if had_menu || s.inspect {
-        s.refresh_hover_after_camera(tx);
-        tx.instant();
-    } else if changed && s.pointer_inside && !marquee {
-        s.refresh_hover_after_camera(tx);
-    }
-    changed || had_menu
+    let live = !s.inspect && !had_menu;
+    let change = s.camera.wheel_change(event, live);
+    finish_camera_wheel(
+        s,
+        change,
+        [event.x, event.y],
+        had_menu,
+        marquee,
+        live,
+        tx,
+    );
+    true
 }
 
 fn canvas_magnify(s: &mut ViewerState, event: MagnifyEvent, tx: &mut Tx) -> bool {
     let had_menu = s.context_menu.take().is_some();
     let marquee = s.marquee.is_some();
-    let live = !s.inspect && !had_menu && !marquee;
-    let changed = s.camera.handle_magnify(event, tx, live);
-    if marquee {
-        sync_marquee_after_camera(s);
-        tx.instant();
-    }
-    if had_menu || s.inspect {
-        s.refresh_hover_after_camera(tx);
-        tx.instant();
-    } else if changed && s.pointer_inside && !marquee {
-        s.refresh_hover_after_camera(tx);
-    }
-    changed || had_menu
+    let live = !s.inspect && !had_menu;
+    let change = s.camera.magnify_change(event, live);
+    finish_camera_wheel(
+        s,
+        change,
+        [event.x, event.y],
+        had_menu,
+        marquee,
+        live,
+        tx,
+    );
+    true
 }
 
 fn clear_space_down(s: &mut ViewerState, tx: &mut Tx) {
