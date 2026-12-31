@@ -49,8 +49,10 @@ struct MermaidRasterKey {
 
 struct PreparedMermaidEntry {
     key: u64,
+    #[allow(dead_code)]
     inlined_svg: Option<String>,
     parts: Vec<MermaidPart>,
+    tree: Option<usvg::Tree>,
 }
 
 struct MermaidRasterEntry {
@@ -123,12 +125,13 @@ impl MermaidCache {
             .get(&node_id)
             .is_none_or(|entry| entry.key != key);
         if needs_prepare {
-            let (inlined_svg, parts) = match inline_mermaid_svg(&data.svg, theme, css) {
+            let (inlined_svg, parts, tree) = match inline_mermaid_svg(&data.svg, theme, css) {
                 Ok(inlined) => {
                     let parts = extract_mermaid_parts(&inlined);
-                    (Some(inlined), parts)
+                    let tree = parse_svg_tree(&inlined);
+                    (Some(inlined), parts, tree)
                 }
-                Err(_) => (None, Vec::new()),
+                Err(_) => (None, Vec::new(), None),
             };
             self.prepared.insert(
                 node_id,
@@ -136,6 +139,7 @@ impl MermaidCache {
                     key,
                     inlined_svg,
                     parts,
+                    tree,
                 },
             );
         }
@@ -199,8 +203,10 @@ impl MermaidCache {
         if let Some(cached) = self.raster_get(&key) {
             return cached;
         }
-        let inlined = self.prepared.get(&node_id)?.inlined_svg.clone()?;
-        let pixels = rasterize_svg_to_pixels(&inlined, target_w, target_h);
+        let pixels = {
+            let tree = self.prepared.get(&node_id)?.tree.as_ref()?;
+            rasterize_svg_tree_to_pixels(tree, target_w, target_h)
+        };
         let bytes = if pixels.is_some() {
             (target_w as usize)
                 .saturating_mul(target_h as usize)
@@ -250,7 +256,7 @@ fn mermaid_prepared_key(data: &solidraw_core::MermaidData, theme: Theme, css: &s
     hasher.finish()
 }
 
-fn rasterize_svg_to_pixels(document: &str, width: u32, height: u32) -> Option<Pixels> {
+fn parse_svg_tree(document: &str) -> Option<usvg::Tree> {
     let options = usvg::Options {
         font_family: "Liberation Sans".to_owned(),
         ..usvg::Options::default()
@@ -262,7 +268,10 @@ fn rasterize_svg_to_pixels(document: &str, width: u32, height: u32) -> Option<Pi
             resolve_string: Box::new(|_, _, _| None),
         },
     };
-    let tree = usvg::Tree::from_str(document, &options, &resolvers).ok()?;
+    usvg::Tree::from_str(document, &options, &resolvers).ok()
+}
+
+fn rasterize_svg_tree_to_pixels(tree: &usvg::Tree, width: u32, height: u32) -> Option<Pixels> {
     let size = tree.size();
     if size.width() <= 0.0 || size.height() <= 0.0 {
         return None;
@@ -271,7 +280,7 @@ fn rasterize_svg_to_pixels(document: &str, width: u32, height: u32) -> Option<Pi
     let sy = height as f32 / size.height();
     let mut pixmap = Pixmap::new(width, height)?;
     pixmap.fill(SkiaColor::TRANSPARENT);
-    resvg::render(&tree, Transform::from_scale(sx, sy), &mut pixmap.as_mut());
+    resvg::render(tree, Transform::from_scale(sx, sy), &mut pixmap.as_mut());
     let rgba = pixmap.take_demultiplied();
     Some(Pixels::from_rgba(width, height, rgba))
 }
@@ -827,8 +836,10 @@ impl<'a> Builder<'a> {
 
         if selected {
             let radius = shape_radius(&shape);
-            let ring = 2.0 / self.zoom.max(0.01);
-            container = container.child(rect_border(w, h, radius, self.tokens().selection, ring));
+            container = container.child(
+                rect_border(w, h, radius, self.tokens().selection, 2.0)
+                    .non_scaling_strokes(true),
+            );
         }
 
         out.push(container);
@@ -1654,7 +1665,7 @@ pub fn render_world(s: &ViewerState, graph: &SceneGraph) -> Vec<El> {
         &s.selection_nodes,
         &s.assets,
         &s.mermaid,
-        s.camera.scale(),
+        s.camera.settled_scale(),
         s.engine.project_root(),
     )
     .render_scene()

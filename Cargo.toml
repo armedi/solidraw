@@ -47,6 +47,9 @@ unsafe_code = "forbid"
 [profile.release]
 strip = "symbols"
 
+[profile.dev.package."*"]
+opt-level = 2
+
 [profile.dev.package.resvg]
 opt-level = 3
 
