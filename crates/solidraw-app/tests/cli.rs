@@ -675,6 +675,52 @@ fn copy_examples(source: &Path, destination: &Path) {
     }
 }
 
+fn collect_tsx_files(root: &Path, out: &mut Vec<PathBuf>) {
+    for entry in fs::read_dir(root).unwrap() {
+        let entry = entry.unwrap();
+        let name = entry.file_name();
+        if name == "node_modules" || name == "dist" {
+            continue;
+        }
+        let path = entry.path();
+        if entry.file_type().unwrap().is_dir() {
+            collect_tsx_files(&path, out);
+        } else if path.extension().and_then(|extension| extension.to_str()) == Some("tsx") {
+            out.push(path);
+        }
+    }
+}
+
+#[test]
+fn every_example_checks_with_zero_errors() {
+    let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
+    let mut example_files = Vec::new();
+    collect_tsx_files(&examples, &mut example_files);
+    example_files.sort();
+    assert!(
+        example_files.len() >= 3,
+        "expected at least three example scenes, found {}",
+        example_files.len()
+    );
+
+    let temp = TempDir::new("examples-check");
+    let env = Env::new(temp.path());
+    let root = temp.join("examples");
+    copy_examples(&examples, &root);
+    copy_dir(&vendor_dir(), &root.join("node_modules"));
+
+    for source in &example_files {
+        let relative = source.strip_prefix(&examples).unwrap();
+        let copied = root.join(relative);
+        let path_text = copied.to_str().unwrap();
+        let check = env.run(&root, &["check", path_text, "--json"]);
+        assert_success(&check, &["check", path_text, "--json"]);
+        let report: Value = serde_json::from_str(&stdout(&check)).unwrap();
+        assert_eq!(report["ok"], true, "{relative:?}: {report}");
+        assert_eq!(report["summary"]["errors"], 0, "{relative:?}: {report}");
+    }
+}
+
 #[test]
 fn examples_check_and_export_cleanly_with_matching_typings() {
     let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
