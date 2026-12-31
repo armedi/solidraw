@@ -111,7 +111,7 @@ const RENDER_WRAPPER: &str = r#"(source) => {
 
 const CACHE_CAPACITY: usize = 128;
 const MEMORY_LIMIT_BYTES: usize = 64 * 1024 * 1024;
-const STACK_SIZE_BYTES: usize = 256 * 1024;
+const STACK_SIZE_BYTES: usize = 1024 * 1024;
 const RENDER_TIMEOUT_NANOS: u64 = 5_000_000_000;
 const EMPTY_SOURCE_MESSAGE: &str = "Mermaid source is empty.";
 
