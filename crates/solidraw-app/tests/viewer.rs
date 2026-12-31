@@ -595,6 +595,7 @@ fn wheel_pans_and_modified_wheel_pans_or_zooms_anchored_at_cursor() {
     settle(&mut rt, 2);
 
     let close = |a: f32, b: f32| (a - b).abs() < 0.5;
+    let close_scale = |a: f32, b: f32| (a - b).abs() < 0.01;
     let close2 = |a: [f32; 2], b: [f32; 2]| close(a[0], b[0]) && close(a[1], b[1]);
     let anchor = [420.0_f32, 300.0_f32];
 
@@ -609,7 +610,7 @@ fn wheel_pans_and_modified_wheel_pans_or_zooms_anchored_at_cursor() {
     );
     settle(&mut rt, 2);
     assert!(
-        close(rt.state.camera().scale(), scale_before),
+        close_scale(rt.state.camera().scale(), scale_before),
         "plain precise wheel must not zoom"
     );
     assert!(
@@ -631,7 +632,7 @@ fn wheel_pans_and_modified_wheel_pans_or_zooms_anchored_at_cursor() {
     );
     settle(&mut rt, 2);
     assert!(
-        close(rt.state.camera().scale(), scale_before),
+        close_scale(rt.state.camera().scale(), scale_before),
         "plain notched wheel must not zoom"
     );
     assert!(
@@ -650,7 +651,7 @@ fn wheel_pans_and_modified_wheel_pans_or_zooms_anchored_at_cursor() {
             .touch(true),
     );
     settle(&mut rt, 2);
-    assert!(close(rt.state.camera().scale(), scale_before));
+    assert!(close_scale(rt.state.camera().scale(), scale_before));
     assert!(close2(
         rt.state.camera().pan(),
         [pan_before[0] - 6.0, pan_before[1] + 4.0]
@@ -669,7 +670,7 @@ fn wheel_pans_and_modified_wheel_pans_or_zooms_anchored_at_cursor() {
             .precise(true),
     );
     settle(&mut rt, 2);
-    assert!(close(rt.state.camera().scale(), scale_before));
+    assert!(close_scale(rt.state.camera().scale(), scale_before));
     assert!(close2(
         rt.state.camera().pan(),
         [pan_before[0] + 5.0, pan_before[1] - 7.0]
@@ -689,7 +690,7 @@ fn wheel_pans_and_modified_wheel_pans_or_zooms_anchored_at_cursor() {
             .precise(true),
     );
     settle(&mut rt, 2);
-    assert!(close(rt.state.camera().scale(), scale_before));
+    assert!(close_scale(rt.state.camera().scale(), scale_before));
     assert!(
         close2(
             rt.state.camera().pan(),
@@ -709,7 +710,7 @@ fn wheel_pans_and_modified_wheel_pans_or_zooms_anchored_at_cursor() {
             .precise(true),
     );
     settle(&mut rt, 2);
-    assert!(close(rt.state.camera().scale(), scale_before));
+    assert!(close_scale(rt.state.camera().scale(), scale_before));
     assert!(
         close2(
             rt.state.camera().pan(),
@@ -742,7 +743,7 @@ fn wheel_pans_and_modified_wheel_pans_or_zooms_anchored_at_cursor() {
         settle(&mut rt, 2);
         let expected = (20.0_f32 / 100.0).exp();
         assert!(
-            close(rt.state.camera().scale(), expected),
+            close_scale(rt.state.camera().scale(), expected),
             "smooth modified wheel zoom scale was {}",
             rt.state.camera().scale()
         );
@@ -768,7 +769,7 @@ fn wheel_pans_and_modified_wheel_pans_or_zooms_anchored_at_cursor() {
     );
     settle(&mut rt, 2);
     assert!(
-        close(rt.state.camera().scale(), 1.2),
+        close_scale(rt.state.camera().scale(), 1.2),
         "discrete wheel zoom scale was {}",
         rt.state.camera().scale()
     );
@@ -777,7 +778,7 @@ fn wheel_pans_and_modified_wheel_pans_or_zooms_anchored_at_cursor() {
         rt.state.camera().screen_to_world(anchor)
     ));
     rt.wheel_event(
-        WheelEvent::new(0.0, 0.0)
+        WheelEvent::new(0.0, -20.0)
             .at(anchor[0], anchor[1])
             .mods(Mods {
                 ctrl: true,
@@ -787,7 +788,7 @@ fn wheel_pans_and_modified_wheel_pans_or_zooms_anchored_at_cursor() {
     );
     settle(&mut rt, 2);
     assert!(
-        close(rt.state.camera().scale(), 1.0),
+        close_scale(rt.state.camera().scale(), 1.0),
         "reciprocal notch should return to 1.0, got {}",
         rt.state.camera().scale()
     );
@@ -806,7 +807,7 @@ fn wheel_pans_and_modified_wheel_pans_or_zooms_anchored_at_cursor() {
             .precise(true),
     );
     settle(&mut rt, 2);
-    assert!(close(rt.state.camera().scale(), 1.0));
+    assert!(close_scale(rt.state.camera().scale(), 1.0));
     assert!(close2(rt.state.camera().pan(), [5.0, -7.0]));
 
     // Synthetic Ctrl+wheel magnify and native trackpad pinch both zoom anchored at cursor.
@@ -835,7 +836,7 @@ fn wheel_pans_and_modified_wheel_pans_or_zooms_anchored_at_cursor() {
         rt.magnify_event(event);
         settle(&mut rt, 2);
         assert!(
-            close(rt.state.camera().scale(), expected),
+            close_scale(rt.state.camera().scale(), expected),
             "magnify scale was {} expected {expected}",
             rt.state.camera().scale()
         );
@@ -1058,8 +1059,97 @@ fn space_and_middle_drag_show_grab_cursors_and_focus_loss_clears_space() {
 }
 
 #[test]
-fn figma_zoom_shortcuts_fit_actual_size_selection_and_steps() {
+fn wheel_pan_refreshes_hover_under_a_stationary_pointer() {
+    use rune::WheelEvent;
+    let fixture = Fixture::new("camera-wheel-hover");
+    let mut rt = open_scene(
+        &fixture,
+        r#"
+import { createSignal } from "solid-js";
+export default function Scene() {
+  const [log, setLog] = createSignal("");
+  const add = (name) => () => setLog((value) => value + name + " ");
+  return (
+    <col gap={12}>
+      <text id="log">{log()}</text>
+      <box id="box" w={160} h={80} onPointerOut={add("out")} onPointerLeave={add("leave")} />
+    </col>
+  );
+}
+"#,
+    );
+    let at = center_on_screen(&rt, "box");
+    rt.pointer_move(at[0], at[1]);
+    settle(&mut rt, 2);
+    assert_eq!(text_of(&rt, "log").trim(), "");
+    rt.wheel_event(WheelEvent::new(500.0, 0.0).at(at[0], at[1]).precise(true));
+    settle(&mut rt, 3);
+    let log = text_of(&rt, "log");
+    assert!(
+        log.contains("out") && log.contains("leave"),
+        "wheel pan should refresh hover under the stationary pointer, got {log:?}"
+    );
+}
+
+#[test]
+fn keyboard_camera_actions_refresh_an_active_marquee() {
     use rune::{Key, KeyEvent, Mods};
+    let fixture = Fixture::new("camera-marquee-key");
+    let mut rt = open_scene(
+        &fixture,
+        r#"export default function Scene() {
+  return (
+    <row gap={80}>
+      <box id="a" w={80} h={40} />
+      <box id="b" w={80} h={40} />
+    </row>
+  );
+}
+"#,
+    );
+    rt.state.set_camera(2.0, [50.0, 50.0]);
+    settle(&mut rt, 2);
+    let start = [300.0_f32, 250.0_f32];
+    let end = [500.0_f32, 450.0_f32];
+    assert!(rt.state.hit_test_screen(start).is_none());
+    let start_world = rt.state.camera().point_at_screen(start);
+    rt.pointer_move(start[0], start[1]);
+    rt.pointer_down(start[0], start[1]);
+    rt.pointer_move(end[0], end[1]);
+    settle(&mut rt, 2);
+    rt.key(KeyEvent {
+        key: Key::Text("0".into()),
+        mods: Mods {
+            shift: true,
+            ..Mods::default()
+        },
+    });
+    settle(&mut rt, 3);
+    let end_world = rt.state.camera().point_at_screen(end);
+    let expected = rt
+        .state
+        .camera()
+        .world_rect_to_screen(solidraw_core::Rect::from_corners(start_world, end_world));
+    let marquee = rt
+        .elements()
+        .into_iter()
+        .find(|element| element.key.as_deref() == Some("marquee"))
+        .expect("marquee overlay should remain visible");
+    for index in 0..4 {
+        assert!(
+            (marquee.rect[index] - expected[index]).abs() < 1.0,
+            "marquee rect {:?} should match {:?} after a zoom shortcut",
+            marquee.rect,
+            expected
+        );
+    }
+    rt.pointer_up(end[0], end[1]);
+    settle(&mut rt, 2);
+}
+
+#[test]
+fn figma_zoom_shortcuts_fit_actual_size_selection_and_steps() {
+    use rune::{Key, KeyEvent, Mods, PhysicalKeyCode};
     let fixture = Fixture::new("camera-shortcuts");
     let mut rt = open_scene(
         &fixture,
@@ -1086,7 +1176,7 @@ fn figma_zoom_shortcuts_fit_actual_size_selection_and_steps() {
         ctrl: true,
         ..Mods::default()
     };
-    let close = |a: f32, b: f32| (a - b).abs() < 0.5;
+    let close = |a: f32, b: f32| (a - b).abs() < 0.01;
 
     // Shift+1 fits all content; both the digit and its US shifted character work.
     rt.state.set_camera(2.0, [100.0, -50.0]);
@@ -1137,6 +1227,38 @@ fn figma_zoom_shortcuts_fit_actual_size_selection_and_steps() {
         );
     }
 
+    // Layout base wins over US punctuation: German Shift+9 is ")", not 100%.
+    rt.state.set_camera(1.5, [20.0, 30.0]);
+    settle(&mut rt, 2);
+    let before_wrong_layout = (rt.state.camera().scale(), rt.state.camera().pan());
+    rt.key_with(
+        KeyEvent {
+            key: Key::Text(")".into()),
+            mods: shift,
+        },
+        PhysicalKeyCode::Digit9,
+        Some('9'),
+    );
+    settle(&mut rt, 2);
+    assert_eq!(
+        (rt.state.camera().scale(), rt.state.camera().pan()),
+        before_wrong_layout,
+        "German Shift+9 must not trigger the Shift+0 shortcut"
+    );
+    // German Shift+0 types "=" but has base '0', so it is still 100%.
+    rt.state.set_camera(2.0, [20.0, 30.0]);
+    settle(&mut rt, 2);
+    rt.key_with(
+        KeyEvent {
+            key: Key::Text("=".into()),
+            mods: shift,
+        },
+        PhysicalKeyCode::Digit0,
+        Some('0'),
+    );
+    settle(&mut rt, 3);
+    assert_eq!(rt.state.camera().scale(), 1.0);
+
     // Shift+2 is a no-op when the selection is empty.
     let before_empty = (rt.state.camera().scale(), rt.state.camera().pan());
     rt.key(KeyEvent {
@@ -1150,7 +1272,11 @@ fn figma_zoom_shortcuts_fit_actual_size_selection_and_steps() {
         "Shift+2 with no selection must not move the camera"
     );
 
-    // Shift+2 zooms to a selected node (and centred it).
+    // Shift+2 zooms to a selected node (scale and centering).
+    let b_node = rt.state.node_by_public_id("b").unwrap();
+    let b_rect = rt.state.layout().get(b_node).unwrap().rect;
+    let expected_selection_scale =
+        ((960.0_f32 / b_rect.w as f32).min(704.0_f32 / b_rect.h as f32)).clamp(0.25, 8.0);
     let b = center_on_screen(&rt, "b");
     rt.pointer_move(b[0], b[1]);
     rt.pointer_down(b[0], b[1]);
@@ -1164,6 +1290,11 @@ fn figma_zoom_shortcuts_fit_actual_size_selection_and_steps() {
         mods: shift,
     });
     settle(&mut rt, 3);
+    assert!(
+        close(rt.state.camera().scale(), expected_selection_scale),
+        "Shift+2 scale was {}, expected {expected_selection_scale}",
+        rt.state.camera().scale()
+    );
     let b_center = center_on_screen(&rt, "b");
     assert!(
         (b_center[0] - center[0]).abs() < 3.0 && (b_center[1] - center[1]).abs() < 3.0,
@@ -1237,10 +1368,18 @@ fn shift_2_zooms_to_a_selected_mermaid_part() {
     let scale = (rect.w / data.width).min(rect.h / data.height);
     let offset_x = rect.x + (rect.w - data.width * scale) * 0.5;
     let offset_y = rect.y + (rect.h - data.height * scale) * 0.5;
+    let part_rect = solidraw_core::Rect::new(
+        offset_x + api.rect.x * scale,
+        offset_y + api.rect.y * scale,
+        api.rect.w * scale,
+        api.rect.h * scale,
+    );
     let world_center = [
         (offset_x + (api.rect.x + api.rect.w * 0.5) * scale) as f32,
         (offset_y + (api.rect.y + api.rect.h * 0.5) * scale) as f32,
     ];
+    let expected_scale =
+        ((960.0_f32 / part_rect.w as f32).min(704.0_f32 / part_rect.h as f32)).clamp(0.25, 8.0);
     let at = rt.state.camera().world_to_screen(world_center);
     let (hit_node, hit_part) = rt
         .state
@@ -1263,10 +1402,123 @@ fn shift_2_zooms_to_a_selected_mermaid_part() {
         },
     });
     settle(&mut rt, 3);
+    assert!(
+        (rt.state.camera().scale() - expected_scale).abs() < 0.01,
+        "Shift+2 part scale was {}, expected {expected_scale}",
+        rt.state.camera().scale()
+    );
     let after = rt.state.camera().world_to_screen(world_center);
     assert!(
         (after[0] - 512.0).abs() < 4.0 && (after[1] - 384.0).abs() < 4.0,
         "Shift+2 should center the selected mermaid part, got {after:?}"
+    );
+}
+
+#[test]
+fn shift_2_zooms_to_a_combined_node_and_mermaid_part_selection() {
+    use rune::{Key, KeyEvent, Mods, PhysicalInput};
+    let fixture = Fixture::new("camera-selection-combined");
+    let mut rt = open_scene(
+        &fixture,
+        r##"export default function Scene() {
+  return (
+    <row id="row" gap={120} align="center">
+      <box id="box" w={120} h={60}>Box</box>
+      <mermaid id="diagram" w={320}>{`flowchart LR
+  api[API] --> db[(DB)]`}</mermaid>
+    </row>
+  );
+}
+"##,
+    );
+    let box_node = rt.state.node_by_public_id("box").unwrap();
+    let box_rect = rt.state.layout().get(box_node).unwrap().rect;
+    let diagram = rt.state.node_by_public_id("diagram").unwrap();
+    let (data, rect, parts) = {
+        let state = &rt.state;
+        let data = state
+            .scene()
+            .node(diagram)
+            .unwrap()
+            .mermaid()
+            .unwrap()
+            .clone();
+        let rect = state.layout().get(diagram).unwrap().rect;
+        let parts = state.mermaid_parts(diagram).expect("mermaid parts");
+        (data, rect, parts)
+    };
+    let api = parts
+        .iter()
+        .find(|part| part.kind == solidraw_export::MermaidPartKind::Node && part.id == "api")
+        .expect("api part");
+    let scale = (rect.w / data.width).min(rect.h / data.height);
+    let offset_x = rect.x + (rect.w - data.width * scale) * 0.5;
+    let offset_y = rect.y + (rect.h - data.height * scale) * 0.5;
+    let part_rect = solidraw_core::Rect::new(
+        offset_x + api.rect.x * scale,
+        offset_y + api.rect.y * scale,
+        api.rect.w * scale,
+        api.rect.h * scale,
+    );
+
+    let box_at = rt.state.camera().world_to_screen([
+        (box_rect.x + box_rect.w * 0.5) as f32,
+        (box_rect.y + box_rect.h * 0.5) as f32,
+    ]);
+    rt.pointer_move(box_at[0], box_at[1]);
+    rt.pointer_down(box_at[0], box_at[1]);
+    rt.pointer_up(box_at[0], box_at[1]);
+    settle(&mut rt, 2);
+
+    let part_center = part_rect.center();
+    let part_at = rt
+        .state
+        .camera()
+        .world_to_screen([part_center.x as f32, part_center.y as f32]);
+    let (hit_node, hit_part) = rt
+        .state
+        .mermaid_part_at_screen(part_at)
+        .expect("api part under pointer");
+    assert_eq!(hit_node, diagram);
+    assert_eq!(hit_part.id, "api");
+    rt.physical_input(PhysicalInput::Modifiers(Mods {
+        shift: true,
+        ..Mods::default()
+    }));
+    rt.pointer_move(part_at[0], part_at[1]);
+    rt.pointer_down(part_at[0], part_at[1]);
+    rt.pointer_up(part_at[0], part_at[1]);
+    rt.physical_input(PhysicalInput::Modifiers(Mods::default()));
+    settle(&mut rt, 3);
+
+    rt.state.set_camera(0.5, [100.0, -100.0]);
+    settle(&mut rt, 2);
+    rt.key(KeyEvent {
+        key: Key::Text("2".into()),
+        mods: Mods {
+            shift: true,
+            ..Mods::default()
+        },
+    });
+    settle(&mut rt, 3);
+
+    let union = box_rect.union(&part_rect);
+    let expected_scale =
+        ((960.0_f32 / union.w as f32).min(704.0_f32 / union.h as f32)).clamp(0.25, 8.0);
+    let center = union.center();
+    let expected_pan = [
+        512.0 - center.x as f32 * expected_scale,
+        384.0 - center.y as f32 * expected_scale,
+    ];
+    assert!(
+        (rt.state.camera().scale() - expected_scale).abs() < 0.01,
+        "combined selection scale was {}, expected {expected_scale}",
+        rt.state.camera().scale()
+    );
+    let pan = rt.state.camera().pan();
+    assert!(
+        (pan[0] - expected_pan[0]).abs() < 0.5 && (pan[1] - expected_pan[1]).abs() < 0.5,
+        "combined selection pan was {pan:?}, expected {expected_pan:?}"
     );
 }
 

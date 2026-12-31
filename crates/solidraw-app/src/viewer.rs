@@ -931,10 +931,16 @@ impl ViewerState {
     }
 
     fn camera_action_done(&mut self, tx: &mut Tx) {
+        if self.marquee.is_some() {
+            sync_marquee_after_camera(self);
+            tx.instant();
+        }
         let had_menu = self.context_menu.take().is_some();
         if self.inspect || had_menu {
             self.refresh_hover_after_camera(tx);
             tx.instant();
+        } else if self.pointer_inside && self.marquee.is_none() {
+            self.refresh_hover_after_camera(tx);
         }
     }
 
@@ -1620,6 +1626,8 @@ fn canvas_wheel(s: &mut ViewerState, event: WheelEvent, tx: &mut Tx) -> bool {
     if had_menu || s.inspect {
         s.refresh_hover_after_camera(tx);
         tx.instant();
+    } else if changed && s.pointer_inside && !marquee {
+        s.refresh_hover_after_camera(tx);
     }
     changed || had_menu
 }
@@ -1636,6 +1644,8 @@ fn canvas_magnify(s: &mut ViewerState, event: MagnifyEvent, tx: &mut Tx) -> bool
     if had_menu || s.inspect {
         s.refresh_hover_after_camera(tx);
         tx.instant();
+    } else if changed && s.pointer_inside && !marquee {
+        s.refresh_hover_after_camera(tx);
     }
     changed || had_menu
 }
@@ -1755,11 +1765,15 @@ fn canvas_key(s: &mut ViewerState, event: &KeyEvent, tx: &mut Tx) -> bool {
                 }
             } else if !event.mods.logo {
                 if event.mods.shift {
-                    let shifted_digit = match text.as_str() {
-                        "1" | "!" => Some('1'),
-                        "0" | ")" => Some('0'),
-                        "2" | "@" => Some('2'),
-                        _ => tx.key_base().filter(|base| matches!(base, '0' | '1' | '2')),
+                    let shifted_digit = if let Some(base) = tx.key_base() {
+                        matches!(base, '0' | '1' | '2').then_some(base)
+                    } else {
+                        match text.as_str() {
+                            "1" | "!" => Some('1'),
+                            "0" | ")" => Some('0'),
+                            "2" | "@" => Some('2'),
+                            _ => None,
+                        }
                     };
                     match shifted_digit {
                         Some('1') => {
